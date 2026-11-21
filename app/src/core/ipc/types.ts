@@ -98,3 +98,57 @@ export interface TerminalResizePayload {
   cols: number;
   rows: number;
 }
+
+/**
+ * Detailed GPU diagnostic audit information (TASK-006 / FEAT-SCR03-006).
+ */
+export interface GpuAuditInfo {
+  name: string;
+  vendorId: number;
+  deviceId: number;
+  vramTotalMb: number;
+  vramFreeMb: number;
+  hasVulkan: boolean;
+  vulkanApiVersion: string;
+  isTargetPolaris: boolean;
+}
+
+/**
+ * Detailed CPU diagnostic audit information with vector extensions flags (TASK-006 / FEAT-SCR03-006).
+ */
+export interface CpuAuditInfo {
+  brand: string;
+  physicalCores: number;
+  logicalThreads: number;
+  hasAvx: boolean;
+  hasAvx2: boolean;
+  hasFma: boolean;
+  hasAvx512: boolean;
+}
+
+/**
+ * Sidecar binary integrity and compatibility validation results (TASK-006).
+ */
+export interface BinaryValidationResult {
+  binaryPath: string;
+  exists: boolean;
+  fileSizeBytes: number;
+  isExecutable: boolean;
+  sha256Hash: string;
+  isCompatibleAvx2: boolean;
+  errorMessage?: string | null;
+}
+
+/**
+ * Comprehensive system hardware report returned by cmd_run_hardware_audit (TASK-006).
+ */
+export interface SystemHardwareReport {
+  gpu: GpuAuditInfo;
+  cpu: CpuAuditInfo;
+  totalRamMb: number;
+  freeRamMb: number;
+  binary: BinaryValidationResult;
+  auditTimestamp: string;
+  isOptimalProfile: boolean;
+  scanDurationMs: number;
+}

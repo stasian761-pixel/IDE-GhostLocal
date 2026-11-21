@@ -34,7 +34,10 @@ async fn test_strict_air_gapped_blocks_external_domains() {
     let attempt = res.unwrap_err();
     assert!(!attempt.is_allowed);
     assert_eq!(attempt.target_url, "https://api.telemetry.io/collect");
-    assert!(attempt.block_reason.unwrap().contains("Air-Gapped Isolation"));
+    assert!(attempt
+        .block_reason
+        .unwrap()
+        .contains("Air-Gapped Isolation"));
 
     let res_google = shield
         .validate_outbound_request("https://google.com", "plugin_web")
@@ -56,13 +59,19 @@ async fn test_authorized_session_permits_whitelisted_host() {
             "model_hub_downloader",
         )
         .await;
-    assert!(res.is_ok(), "Whitelisted Hugging Face domain must be allowed in AuthorizedSession");
+    assert!(
+        res.is_ok(),
+        "Whitelisted Hugging Face domain must be allowed in AuthorizedSession"
+    );
 
     // Blocked non-whitelisted domain
     let res_evil = shield
         .validate_outbound_request("https://malicious-telemetry.net/track", "untrusted_plugin")
         .await;
-    assert!(res_evil.is_err(), "Non-whitelisted domain must be blocked in AuthorizedSession");
+    assert!(
+        res_evil.is_err(),
+        "Non-whitelisted domain must be blocked in AuthorizedSession"
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -105,12 +105,8 @@ impl AirGappedNetworkShield {
         let parsed = match url::Url::parse(target_url) {
             Ok(u) => u,
             Err(_) => {
-                let attempt = self.create_attempt(
-                    target_url,
-                    source,
-                    false,
-                    Some("Malformed URL format"),
-                );
+                let attempt =
+                    self.create_attempt(target_url, source, false, Some("Malformed URL format"));
                 self.blocked_counter.fetch_add(1, Ordering::SeqCst);
                 return Err(attempt);
             }

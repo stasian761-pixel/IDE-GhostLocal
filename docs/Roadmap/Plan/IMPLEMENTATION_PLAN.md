@@ -103,13 +103,13 @@ flowchart TD
 > **Главная цель:** Реализовать Киллер-фичу №1 (Hardware Auto-Tuner): скрининг железа, автоматический расчет безопасных параметров инференса под RX 580 (8GB), превентивный OOM-щит, живой Smoke-бенчмарк и генерацию профиля `hardware_profile.json`.  
 > **Контрольные ворота:** `Hardware Gate` (валидация инференса $\ge 25$ т/с на живой RX 580 без падений драйвера).
 
-| ID задачи | Название задачи | Реализуемые фичи | Ссылка на спецификацию задачи |
-| :--- | :--- | :--- | :--- |
-| **TASK-006** | Аппаратный скрининг железа Direct3D/Vulkan (RX 580 8GB VRAM) и Xeon E5-2630 v4 (AVX2), валидация бинарника llama-server.exe | `FEAT-SCR03-006`, `FEAT-SCR05-011`, `FEAT-SCR05-015` | [TASK-006-hardware-audit-vulkan-validator.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-006-hardware-audit-vulkan-validator.md) |
-| **TASK-007** | Селектор моделей, динамический калькулятор VRAM (расчет слоев -ngl, контекстного окна 16k-32k, KV-кэша q8_0) и OOM Shield | `FEAT-SCR03-007`, `FEAT-SCR05-012` | [TASK-007-model-selector-vram-safeguard.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-007-model-selector-vram-safeguard.md) |
-| **TASK-008** | Интерактивный Live Smoke-бенчмарк инференса на живом GPU с замером TTFT, скорости токенов/сек и VRAM телеметрии | `FEAT-SCR03-008`, `FEAT-SCR05-014` | [TASK-008-live-smoke-inference-benchmark.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-008-live-smoke-inference-benchmark.md) |
-| **TASK-009** | Пошаговый контроллер визарда первичной настройки (5 шагов, навигация, валидация) и финализатор аппаратного профиля `hardware_profile.json` | `FEAT-SCR03-005`, `FEAT-SCR03-009` | [TASK-009-wizard-step-controller-finalizer.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-009-wizard-step-controller-finalizer.md) |
-| **TASK-010** | Менеджер локального модельного ряда, регистрация весов GGUF и горячая смена (Hot-Swap) активной модели без перезапуска IDE | `FEAT-SCR05-013` | [TASK-010-model-registry-hot-swap.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-010-model-registry-hot-swap.md) |
+| ID задачи | Название задачи | Реализуемые фичи | Ссылка на спецификацию задачи | Статус |
+| :--- | :--- | :--- | :--- | :---: |
+| **TASK-006** | Аппаратный скрининг железа Direct3D/Vulkan (RX 580 8GB VRAM) и Xeon E5-2630 v4 (AVX2), валидация бинарника llama-server.exe | `FEAT-SCR03-006`, `FEAT-SCR05-011`, `FEAT-SCR05-015` | [TASK-006-hardware-audit-vulkan-validator.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-006-hardware-audit-vulkan-validator.md) | `✅ DEV_VERIFIED` |
+| **TASK-007** | Селектор моделей, динамический калькулятор VRAM (расчет слоев -ngl, контекстного окна 16k-32k, KV-кэша q8_0) и OOM Shield | `FEAT-SCR03-007`, `FEAT-SCR05-012` | [TASK-007-model-selector-vram-safeguard.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-007-model-selector-vram-safeguard.md) | `READY` |
+| **TASK-008** | Интерактивный Live Smoke-бенчмарк инференса на живом GPU с замером TTFT, скорости токенов/сек и VRAM телеметрии | `FEAT-SCR03-008`, `FEAT-SCR05-014` | [TASK-008-live-smoke-inference-benchmark.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-008-live-smoke-inference-benchmark.md) | `READY` |
+| **TASK-009** | Пошаговый контроллер визарда первичной настройки (5 шагов, навигация, валидация) и финализатор аппаратного профиля `hardware_profile.json` | `FEAT-SCR03-005`, `FEAT-SCR03-009` | [TASK-009-wizard-step-controller-finalizer.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-009-wizard-step-controller-finalizer.md) | `READY` |
+| **TASK-010** | Менеджер локального модельного ряда, регистрация весов GGUF и горячая смена (Hot-Swap) активной модели без перезапуска IDE | `FEAT-SCR05-013` | [TASK-010-model-registry-hot-swap.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-010-model-registry-hot-swap.md) | `READY` |
 
 ---
 

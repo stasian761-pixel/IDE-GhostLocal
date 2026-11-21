@@ -1,18 +1,31 @@
-use localghost_core::inference::sidecar::{
-    LlamaServerConfig, LlamaSidecarSupervisor,
-};
+use localghost_core::inference::sidecar::{LlamaServerConfig, LlamaSidecarSupervisor};
 use localghost_core::inference::vulkan_client::{InferenceRequest, StreamTokenChunk};
 
 #[test]
 fn test_llama_server_config_defaults_for_rx580() {
     let config = LlamaServerConfig::default();
-    assert_eq!(config.n_gpu_layers, 28, "Must offload 28 layers for AMD RX 580 8GB");
+    assert_eq!(
+        config.n_gpu_layers, 28,
+        "Must offload 28 layers for AMD RX 580 8GB"
+    );
     assert_eq!(config.ctx_size, 16384, "Context size must be 16k tokens");
     assert_eq!(config.batch_size, 512, "Batch size must be 512");
-    assert_eq!(config.threads, 10, "Threads must match 10 physical cores of Xeon E5-2630 v4");
-    assert_eq!(config.cache_type_k, "q8_0", "KV cache K must be quantized to q8_0");
-    assert_eq!(config.cache_type_v, "q8_0", "KV cache V must be quantized to q8_0");
-    assert_eq!(config.host, "127.0.0.1", "Must bind strictly to loopback interface");
+    assert_eq!(
+        config.threads, 10,
+        "Threads must match 10 physical cores of Xeon E5-2630 v4"
+    );
+    assert_eq!(
+        config.cache_type_k, "q8_0",
+        "KV cache K must be quantized to q8_0"
+    );
+    assert_eq!(
+        config.cache_type_v, "q8_0",
+        "KV cache V must be quantized to q8_0"
+    );
+    assert_eq!(
+        config.host, "127.0.0.1",
+        "Must bind strictly to loopback interface"
+    );
 
     let args = config.build_args();
     assert!(args.contains(&"-ngl".to_string()));
@@ -27,14 +40,24 @@ fn test_llama_server_config_defaults_for_rx580() {
 
 #[test]
 fn test_parse_health_response_variants() {
-    assert!(LlamaSidecarSupervisor::parse_health_response(r#"{"status":"ok"}"#));
-    assert!(LlamaSidecarSupervisor::parse_health_response(r#"{"status":"ready"}"#));
-    assert!(LlamaSidecarSupervisor::parse_health_response(r#"{"status":"loading model"}"#));
+    assert!(LlamaSidecarSupervisor::parse_health_response(
+        r#"{"status":"ok"}"#
+    ));
+    assert!(LlamaSidecarSupervisor::parse_health_response(
+        r#"{"status":"ready"}"#
+    ));
+    assert!(LlamaSidecarSupervisor::parse_health_response(
+        r#"{"status":"loading model"}"#
+    ));
     assert!(LlamaSidecarSupervisor::parse_health_response("ok"));
     assert!(LlamaSidecarSupervisor::parse_health_response("OK\n"));
 
-    assert!(!LlamaSidecarSupervisor::parse_health_response(r#"{"status":"error"}"#));
-    assert!(!LlamaSidecarSupervisor::parse_health_response(r#"{"error":"failed to load weights"}"#));
+    assert!(!LlamaSidecarSupervisor::parse_health_response(
+        r#"{"status":"error"}"#
+    ));
+    assert!(!LlamaSidecarSupervisor::parse_health_response(
+        r#"{"error":"failed to load weights"}"#
+    ));
     assert!(!LlamaSidecarSupervisor::parse_health_response("failed"));
     assert!(!LlamaSidecarSupervisor::parse_health_response(""));
 }

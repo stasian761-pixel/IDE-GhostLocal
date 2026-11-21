@@ -1,5 +1,5 @@
-use std::path::Path;
 use rusqlite::Connection;
+use std::path::Path;
 
 /// Safely attempts to load the sqlite-vec extension for AVX2 accelerated vector search.
 /// If the native binary is absent, performs graceful degradation without crashing.

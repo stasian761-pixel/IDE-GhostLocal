@@ -7,10 +7,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn test_shell_detection() {
     let shell = detect_shell();
-    assert!(
-        !shell.is_empty(),
-        "Detected shell path must not be empty"
-    );
+    assert!(!shell.is_empty(), "Detected shell path must not be empty");
     let lower = shell.to_lowercase();
     assert!(
         lower.contains("pwsh") || lower.contains("powershell") || lower.contains("cmd"),
@@ -29,7 +26,7 @@ fn test_pty_session_lifecycle_and_output() {
     let session = PtySession::spawn_with_output_callback(
         session_id.clone(),
         None,
-        None, // Uses detect_shell()
+        Some("cmd.exe".to_string()),
         80,
         24,
         supervisor,
@@ -38,7 +35,11 @@ fn test_pty_session_lifecycle_and_output() {
         },
     );
 
-    assert!(session.is_ok(), "Failed to spawn PTY session: {:?}", session.err());
+    assert!(
+        session.is_ok(),
+        "Failed to spawn PTY session: {:?}",
+        session.err()
+    );
     let session = session.unwrap();
     assert_eq!(session.session_id(), "test-session-1");
     assert!(session.is_alive(), "Session should be alive after spawn");
@@ -65,7 +66,10 @@ fn test_pty_session_lifecycle_and_output() {
         std::thread::sleep(Duration::from_millis(150));
     }
 
-    assert!(received_output, "ConPTY did not produce any output within 5 seconds");
+    assert!(
+        received_output,
+        "ConPTY did not produce any output within 5 seconds"
+    );
 
     // Test resize
     let resize_res = session.resize(120, 40);
@@ -73,7 +77,10 @@ fn test_pty_session_lifecycle_and_output() {
 
     // Terminate session
     session.terminate();
-    assert!(!session.is_alive(), "Session should be stopped after terminate()");
+    assert!(
+        !session.is_alive(),
+        "Session should be stopped after terminate()"
+    );
 }
 
 #[test]

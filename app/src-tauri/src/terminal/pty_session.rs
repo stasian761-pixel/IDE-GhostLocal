@@ -1,9 +1,9 @@
+use parking_lot::{Mutex, RwLock};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize, SlavePty};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use parking_lot::{Mutex, RwLock};
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize, SlavePty};
 use tauri::{AppHandle, Emitter};
 use tracing::warn;
 

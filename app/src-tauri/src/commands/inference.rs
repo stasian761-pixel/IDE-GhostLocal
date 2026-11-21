@@ -34,15 +34,9 @@ pub async fn cmd_inference_stream(
     let status = supervisor.get_status().await;
     let client = reqwest::Client::new();
 
-    stream_chat_completion(
-        &client,
-        &status.host,
-        status.port,
-        &req,
-        |chunk| {
-            app.emit("inference-token", chunk)
-                .map_err(|e| format!("IPC emit failed: {e}"))
-        },
-    )
+    stream_chat_completion(&client, &status.host, status.port, &req, |chunk| {
+        app.emit("inference-token", chunk)
+            .map_err(|e| format!("IPC emit failed: {e}"))
+    })
     .await
 }

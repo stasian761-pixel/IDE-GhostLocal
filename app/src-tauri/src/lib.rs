@@ -6,6 +6,7 @@ use tauri::{
 };
 
 pub mod commands;
+pub mod hardware;
 pub mod inference;
 pub mod security;
 pub mod storage;
@@ -14,6 +15,7 @@ pub mod telemetry;
 pub mod terminal;
 
 use commands::app_lifecycle::{cmd_get_app_info, cmd_minimize_to_tray, cmd_quit_application};
+use commands::hardware::cmd_run_hardware_audit;
 use commands::inference::{
     cmd_get_sidecar_status, cmd_inference_stream, cmd_start_sidecar, cmd_stop_sidecar,
 };
@@ -44,16 +46,14 @@ pub fn run() {
     };
 
     // Initialize LlamaSidecarSupervisor attached to Win32JobSupervisor
-    let sidecar_supervisor = match LlamaSidecarSupervisor::new(
-        LlamaServerConfig::default(),
-        Some(supervisor.clone()),
-    ) {
-        Ok(sup) => Arc::new(sup),
-        Err(err) => {
-            eprintln!("[CRITICAL] Failed to initialize LlamaSidecarSupervisor: {err}");
-            std::process::exit(1);
-        }
-    };
+    let sidecar_supervisor =
+        match LlamaSidecarSupervisor::new(LlamaServerConfig::default(), Some(supervisor.clone())) {
+            Ok(sup) => Arc::new(sup),
+            Err(err) => {
+                eprintln!("[CRITICAL] Failed to initialize LlamaSidecarSupervisor: {err}");
+                std::process::exit(1);
+            }
+        };
 
     let shield = Arc::new(AirGappedNetworkShield::new());
 
@@ -136,6 +136,7 @@ pub fn run() {
             cmd_terminal_resize,
             cmd_terminal_close,
             cmd_terminal_get_active,
+            cmd_run_hardware_audit,
         ]);
 
     match builder.build(tauri::generate_context!()) {

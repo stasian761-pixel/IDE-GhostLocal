@@ -1,7 +1,7 @@
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -33,7 +33,7 @@ impl Default for LlamaServerConfig {
             n_gpu_layers: 28, // Complete offload of 28 layers for AMD RX 580 (8GB VRAM)
             ctx_size: 16384,  // 16k context window
             batch_size: 512,
-            threads: 10,      // 10 physical cores of Xeon E5-2630 v4 (avoids HT penalty)
+            threads: 10, // 10 physical cores of Xeon E5-2630 v4 (avoids HT penalty)
             cache_type_k: "q8_0".into(),
             cache_type_v: "q8_0".into(),
         }
@@ -146,9 +146,12 @@ impl LlamaSidecarSupervisor {
             cmd.creation_flags(0x08000000);
         }
 
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to execute sidecar binary '{}': {e}", config.binary_path))?;
+        let child = cmd.spawn().map_err(|e| {
+            format!(
+                "Failed to execute sidecar binary '{}': {e}",
+                config.binary_path
+            )
+        })?;
 
         // Assign child process handle to Win32 JobObject
         if let Some(ref supervisor) = self.job_supervisor {

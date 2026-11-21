@@ -4,7 +4,11 @@ use std::path::PathBuf;
 
 fn create_temp_test_dir(prefix: &str) -> PathBuf {
     let mut dir = std::env::temp_dir();
-    dir.push(format!("localghost_test_{}_{}", prefix, uuid::Uuid::new_v4()));
+    dir.push(format!(
+        "localghost_test_{}_{}",
+        prefix,
+        uuid::Uuid::new_v4()
+    ));
     fs::create_dir_all(&dir).expect("Failed to create temp test directory");
     dir
 }
@@ -12,8 +16,8 @@ fn create_temp_test_dir(prefix: &str) -> PathBuf {
 #[test]
 fn test_global_database_initialization_and_pragma_wal() {
     let temp_dir = create_temp_test_dir("global_db");
-    let manager = DatabaseManager::init(temp_dir.clone())
-        .expect("DatabaseManager global init failed");
+    let manager =
+        DatabaseManager::init(temp_dir.clone()).expect("DatabaseManager global init failed");
 
     let conn = manager
         .get_global_conn()
@@ -23,7 +27,11 @@ fn test_global_database_initialization_and_pragma_wal() {
     let journal_mode: String = conn
         .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
         .expect("Failed to read journal_mode");
-    assert_eq!(journal_mode.to_lowercase(), "wal", "Must operate in WAL mode");
+    assert_eq!(
+        journal_mode.to_lowercase(),
+        "wal",
+        "Must operate in WAL mode"
+    );
 
     let foreign_keys: i32 = conn
         .query_row("PRAGMA foreign_keys;", [], |r| r.get(0))
@@ -65,7 +73,11 @@ fn test_global_database_initialization_and_pragma_wal() {
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        assert_eq!(count, 1, "Global table '{}' must exist in app_state.db", table);
+        assert_eq!(
+            count, 1,
+            "Global table '{}' must exist in app_state.db",
+            table
+        );
     }
 
     let _ = fs::remove_dir_all(&temp_dir);
@@ -76,16 +88,22 @@ fn test_project_database_attachment_and_cascade_foreign_keys() {
     let global_temp_dir = create_temp_test_dir("project_db_global");
     let project_temp_dir = create_temp_test_dir("project_dir");
 
-    let manager = DatabaseManager::init(global_temp_dir.clone())
-        .expect("DatabaseManager init failed");
+    let manager =
+        DatabaseManager::init(global_temp_dir.clone()).expect("DatabaseManager init failed");
 
-    assert!(!manager.is_project_attached(), "Initially no project attached");
+    assert!(
+        !manager.is_project_attached(),
+        "Initially no project attached"
+    );
 
     manager
         .attach_project(&project_temp_dir)
         .expect("Attaching project failed");
 
-    assert!(manager.is_project_attached(), "Project must be marked attached");
+    assert!(
+        manager.is_project_attached(),
+        "Project must be marked attached"
+    );
 
     let conn = manager
         .get_project_conn()
@@ -123,7 +141,11 @@ fn test_project_database_attachment_and_cascade_foreign_keys() {
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        assert_eq!(count, 1, "Project table '{}' must exist in project.db", table);
+        assert_eq!(
+            count, 1,
+            "Project table '{}' must exist in project.db",
+            table
+        );
     }
 
     // 2. Test Cascade Deletion: Checkpoints -> Checkpoint Files
@@ -162,8 +184,7 @@ fn test_project_database_attachment_and_cascade_foreign_keys() {
 fn test_zstd_compression_and_decompression_roundtrip() {
     let source_data = b"LocalGhost IDE 100% Offline-First AI Environment. ".repeat(100);
 
-    let compressed = ZstdCompressionEngine::compress(&source_data)
-        .expect("Compression failed");
+    let compressed = ZstdCompressionEngine::compress(&source_data).expect("Compression failed");
 
     assert!(
         compressed.len() < source_data.len(),
@@ -172,10 +193,13 @@ fn test_zstd_compression_and_decompression_roundtrip() {
         source_data.len()
     );
 
-    let decompressed = ZstdCompressionEngine::decompress(&compressed)
-        .expect("Decompression failed");
+    let decompressed =
+        ZstdCompressionEngine::decompress(&compressed).expect("Decompression failed");
 
-    assert_eq!(decompressed, source_data, "Decompressed bytes must match original");
+    assert_eq!(
+        decompressed, source_data,
+        "Decompressed bytes must match original"
+    );
 }
 
 #[test]
@@ -213,7 +237,10 @@ fn test_acid_transaction_rollback_guarantee() {
             |r| r.get(0),
         )
         .unwrap_or(0);
-    assert_eq!(count, 0, "Settings inserted inside rolled back transaction must not persist");
+    assert_eq!(
+        count, 0,
+        "Settings inserted inside rolled back transaction must not persist"
+    );
 
     let _ = fs::remove_dir_all(&temp_dir);
 }

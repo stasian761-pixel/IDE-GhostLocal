@@ -60,7 +60,7 @@
 
 | Задача | Экран / Модуль | Целевые фичи | Применяемые навыки | Статус |
 | :--- | :---: | :--- | :--- | :---: |
-| **[TASK-006](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-006-hardware-audit-vulkan-validator.md)**: Hardware Audit | [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md) | `FEAT-SCR03-006` | `dev-doc-guide`, `hardware-budget`, `design-system`, `doc-updater` | `READY` |
+| **[TASK-006](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-006-hardware-audit-vulkan-validator.md)**: Hardware Audit | [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md) | `FEAT-SCR03-006` | `dev-doc-guide`, `hardware-budget`, `design-system`, `doc-updater` | `✅ DEV_VERIFIED` |
 | **[TASK-007](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-007-model-selector-vram-safeguard.md)**: VRAM Calculator | [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md) | `FEAT-SCR03-007` | `dev-doc-guide`, `hardware-budget`, `design-system`, `doc-updater` | `READY` |
 | **[TASK-008](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-008-live-smoke-inference-benchmark.md)**: Live Smoke Benchmark | [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md) | `FEAT-SCR03-008` | `dev-doc-guide`, `hardware-budget`, `design-system`, `doc-updater` | `READY` |
 | **[TASK-009](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-009-wizard-step-controller-finalizer.md)**: Wizard Step Controller | [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md) | `FEAT-SCR03-005`, `009` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `READY` |

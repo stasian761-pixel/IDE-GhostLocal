@@ -1,6 +1,6 @@
 # TASK-006: Аппаратный скрининг железа Direct3D/Vulkan (RX 580 8GB VRAM) и Xeon E5-2630 v4 (AVX2), валидация бинарника llama-server.exe
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-03: Мастер первичной настройки (Шаг 2)](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md), [SCR-05: Авто-тюнер аппаратных ресурсов](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md)  
 > **Связанные фичи:** [FEAT-SCR03-006: Валидатор и движок аппаратного аудита](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-006-hardware-audit-engine-validator/README.md), [FEAT-SCR05-011: Оптимизатор авто-тюнинга](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR05-011-auto-tune-optimizer/README.md), [FEAT-SCR05-015: Супервизор и восстановление sidecar](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR05-015-sidecar-supervisor-recovery/README.md)  
@@ -387,10 +387,10 @@ INSERT INTO hardware_profiles (
 - Тест обработки отсутствующего файла `llama-server.exe` с формированием внятного русского сообщения об ошибке.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Аппаратный скрининг корректно определяет видеокарту AMD Radeon RX 580 (8192 MB) и поддержку Vulkan 1.3.
-- [ ] **AC-2:** Детектор инструкций CPU подтверждает поддержку AVX2 и блокирует запуск сборок AVX-512.
-- [ ] **AC-3:** Время полного аппаратного аудита системы не превышает 300 мс.
-- [ ] **AC-4:** Результаты аудита успешно сохраняются в SQLite таблицу `hardware_profiles`.
+- [x] **AC-1:** Аппаратный скрининг корректно определяет видеокарту AMD Radeon RX 580 (8192 MB) и поддержку Vulkan 1.3.
+- [x] **AC-2:** Детектор инструкций CPU подтверждает поддержку AVX2 и блокирует запуск сборок AVX-512.
+- [x] **AC-3:** Время полного аппаратного аудита системы не превышает 300 мс.
+- [x] **AC-4:** Результаты аудита успешно сохраняются в SQLite таблицу `hardware_profiles`.
 
 ### 5.4. Требования к Evidence Ledger
 ```powershell
@@ -409,7 +409,7 @@ cargo run --bin hw_audit_cli
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Модуль `HardwareAuditEngine` реализован и интегрирован в команды Tauri IPC.
-- [ ] UI-компонент шага мастера первичной настройки сверстан на Tailwind CSS и протестирован.
-- [ ] Все модульные тесты проверки железа и бинарника пройдены успешно.
-- [ ] Документация в [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md) и [FEAT-SCR03-006](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-006-hardware-audit-engine-validator/README.md) синхронизирована.
+- [x] Модуль `HardwareAuditEngine` реализован и интегрирован в команды Tauri IPC.
+- [x] UI-компонент шага мастера первичной настройки сверстан на Tailwind CSS и протестирован.
+- [x] Все модульные тесты проверки железа и бинарника пройдены успешно.
+- [x] Документация в [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md) и [FEAT-SCR03-006](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-006-hardware-audit-engine-validator/README.md) синхронизирована.
