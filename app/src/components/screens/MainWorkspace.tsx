@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Cpu,
   FileCode,
   FolderTree,
   GitGraph,
@@ -12,12 +13,14 @@ import type React from 'react';
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
 import { StatusBarModelSwitcher } from '../layout/StatusBarModelSwitcher';
+import { ModelRegistryManager } from '../settings/ModelRegistryManager';
 import { PtyTerminal } from '../terminal/PtyTerminal';
 
 export const MainWorkspace: React.FC = () => {
   const activeProjectId = useAppStore((state) => state.activeProjectId);
   const setActiveProject = useAppStore((state) => state.setActiveProject);
   const [isTerminalOpen, setIsTerminalOpen] = useState(true);
+  const [isAutoTunerOpen, setIsAutoTunerOpen] = useState(false);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -101,6 +104,14 @@ export const MainWorkspace: React.FC = () => {
             >
               <GitGraph className="h-4 w-4" />
             </button>
+            <button
+              type="button"
+              onClick={() => setIsAutoTunerOpen(true)}
+              aria-label="Авто-тюнер и менеджер моделей (SCR-05)"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)]"
+            >
+              <Cpu className="h-4 w-4 text-[#5BF0B8]" />
+            </button>
           </div>
 
           <div>
@@ -166,13 +177,22 @@ export const MainWorkspace: React.FC = () => {
           <span>TypeScript / Rust</span>
         </div>
         <div className="flex items-center gap-3">
-          <StatusBarModelSwitcher />
+          <StatusBarModelSwitcher onOpenAutoTuner={() => setIsAutoTunerOpen(true)} />
           <span>•</span>
           <span className="text-[var(--accent)] font-medium">⚡ GPU 31.8 т/с</span>
           <span>•</span>
           <span>Ln 1, Col 1</span>
         </div>
       </div>
+
+      {/* Modal SCR-05: Model Registry & Auto-Tuner */}
+      {isAutoTunerOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6 animate-in fade-in duration-150">
+          <div className="w-full max-w-5xl max-h-[90vh] overflow-y-auto">
+            <ModelRegistryManager onClose={() => setIsAutoTunerOpen(false)} />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

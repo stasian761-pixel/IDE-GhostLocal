@@ -4,7 +4,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { RegisteredModel } from '../../core/ipc/types';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
 
-export const StatusBarModelSwitcher: React.FC = () => {
+export interface StatusBarModelSwitcherProps {
+  onOpenAutoTuner?: () => void;
+}
+
+export const StatusBarModelSwitcher: React.FC<StatusBarModelSwitcherProps> = ({
+  onOpenAutoTuner,
+}) => {
   const {
     models,
     activeModel,
@@ -187,6 +193,22 @@ export const StatusBarModelSwitcher: React.FC = () => {
               >
                 <PowerOff className="w-3.5 h-3.5" />
                 <span>Выгрузить модель из VRAM</span>
+              </button>
+            </div>
+          )}
+
+          {onOpenAutoTuner && (
+            <div className="pt-1.5 mt-1 border-t border-[#1E293B]">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  onOpenAutoTuner();
+                }}
+                className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-mono text-[#5BF0B8] hover:text-white bg-[#142333] hover:bg-[#1A2E44] border border-[#5BF0B8]/30 transition-colors"
+              >
+                <Cpu className="w-3.5 h-3.5 text-[#5BF0B8]" />
+                <span>Менеджер моделей (SCR-05)</span>
               </button>
             </div>
           )}

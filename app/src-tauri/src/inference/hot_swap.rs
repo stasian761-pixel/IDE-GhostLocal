@@ -75,26 +75,24 @@ impl ModelHotSwapDispatcher {
         lock.clone()
     }
 
-    /// Seeds default curated models if the table is currently empty.
+    /// Seeds default curated models if missing from the registry.
     pub fn seed_default_models_if_empty(&self) -> Result<(), String> {
         let conn = self
             .db_manager
             .get_global_conn()
             .map_err(|e| format!("Database connection error: {e}"))?;
 
-        let count: i64 = conn
+        // Check if any model is currently marked active
+        let has_active: bool = conn
             .query_row(
-                "SELECT COUNT(*) FROM model_registry WHERE deleted_at IS NULL",
+                "SELECT COUNT(*) FROM model_registry WHERE is_active = 1 AND deleted_at IS NULL",
                 [],
-                |row| row.get(0),
+                |row| row.get::<_, i64>(0),
             )
-            .unwrap_or(0);
+            .map(|c| c > 0)
+            .unwrap_or(false);
 
-        if count > 0 {
-            return Ok(());
-        }
-
-        info!("[Hot-Swap] Seeding default curated model registry entries");
+        info!("[Hot-Swap] Ensuring default curated models exist in registry (has_active={has_active})");
 
         let default_models = vec![
             (
@@ -105,7 +103,7 @@ impl ModelHotSwapDispatcher {
                 "Q5_K_M",
                 16384i64,
                 28i64,
-                1i64,
+                if has_active { 0i64 } else { 1i64 },
             ),
             (
                 "qwen2.5-coder-14b",
@@ -144,7 +142,8 @@ impl ModelHotSwapDispatcher {
                 "INSERT INTO model_registry (
                     id, model_name, gguf_path, parameter_size, quantization,
                     context_length, n_gpu_layers, is_active, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'), datetime('now'))",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'), datetime('now'))
+                ON CONFLICT(id) DO NOTHING",
                 rusqlite::params![m.0, m.1, m.2, m.3, m.4, m.5, m.6, m.7],
             );
         }

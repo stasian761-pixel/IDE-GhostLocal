@@ -7,6 +7,7 @@ import {
   RotateCw,
   Sparkles,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import type React from 'react';
@@ -14,7 +15,11 @@ import { useEffect, useState } from 'react';
 import type { RegisteredModel } from '../../core/ipc/types';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
 
-export const ModelRegistryManager: React.FC = () => {
+export interface ModelRegistryManagerProps {
+  onClose?: () => void;
+}
+
+export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onClose }) => {
   const {
     models,
     activeModel,
@@ -76,31 +81,44 @@ export const ModelRegistryManager: React.FC = () => {
           </p>
         </div>
 
-        {activeModel && (
-          <div className="flex items-center gap-3 bg-[#131E2C] border border-[#5BF0B8]/40 px-3.5 py-1.5 rounded-lg">
-            <span className="flex h-2.5 w-2.5 relative">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#5BF0B8] opacity-75" />
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#5BF0B8]" />
-            </span>
-            <div className="flex flex-col">
-              <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">
-                Активная модель
+        <div className="flex items-center gap-3">
+          {activeModel && (
+            <div className="flex items-center gap-3 bg-[#131E2C] border border-[#5BF0B8]/40 px-3.5 py-1.5 rounded-lg">
+              <span className="flex h-2.5 w-2.5 relative">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#5BF0B8] opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#5BF0B8]" />
               </span>
-              <span className="text-xs font-semibold text-white font-mono">
-                {activeModel.modelName} ({activeModel.quantization})
-              </span>
+              <div className="flex flex-col">
+                <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">
+                  Активная модель
+                </span>
+                <span className="text-xs font-semibold text-white font-mono">
+                  {activeModel.modelName} ({activeModel.quantization})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleUnload}
+                disabled={isSwapping}
+                title="Выгрузить из VRAM"
+                className="ml-2 p-1.5 rounded hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 transition-colors"
+              >
+                <PowerOff className="w-4 h-4" />
+              </button>
             </div>
+          )}
+
+          {onClose && (
             <button
               type="button"
-              onClick={handleUnload}
-              disabled={isSwapping}
-              title="Выгрузить из VRAM"
-              className="ml-2 p-1.5 rounded hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 transition-colors"
+              onClick={onClose}
+              aria-label="Закрыть менеджер моделей"
+              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-[#1A2534] transition-colors"
             >
-              <PowerOff className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Error alert */}
