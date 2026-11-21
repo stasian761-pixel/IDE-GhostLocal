@@ -249,3 +249,49 @@ export interface BenchmarkFinalReport {
   isPassed: boolean;
   verdictMessage: string;
 }
+
+/**
+ * Persisted hardware specifications in hardware_profile.json (TASK-009).
+ */
+export interface HardwareSpecsRecord {
+  gpuName: string;
+  vramTotalMb: number;
+  vulkanDriverVersion: string;
+  cpuBrand: string;
+  cpuCoresPhysical: number;
+  cpuHasAvx2: boolean;
+  totalRamMb: number;
+}
+
+/**
+ * Active model inference configuration in hardware_profile.json (TASK-009).
+ */
+export interface FinalInferenceConfig {
+  activeModelCode: string;
+  modelFilePath: string;
+  offloadLayers: number;
+  contextSize: number;
+  kvCacheQuant: string;
+  threads: number;
+}
+
+/**
+ * Benchmark metrics snapshot in hardware_profile.json (TASK-009).
+ */
+export interface FinalBenchmarkMetrics {
+  evalTokensPerSec: number;
+  ttftMs: number;
+  peakVramMb: number;
+}
+
+/**
+ * Complete hardware profile structure persisted atomically to hardware_profile.json (TASK-009).
+ */
+export interface FinalHardwareProfile {
+  profileId: string;
+  createdAt: string;
+  hardware: HardwareSpecsRecord;
+  inferenceConfig: FinalInferenceConfig;
+  benchmarkMetrics: FinalBenchmarkMetrics;
+  isAirGappedEnforced: boolean;
+}

@@ -32,6 +32,9 @@ use commands::terminal::{
 use commands::vram::{
     cmd_calculate_vram_fit, cmd_get_model_presets, cmd_save_model_inference_profile,
 };
+use commands::wizard::{
+    cmd_check_wizard_completed, cmd_finalize_setup_wizard, cmd_load_hardware_profile,
+};
 use inference::sidecar::{LlamaServerConfig, LlamaSidecarSupervisor};
 use security::AirGappedNetworkShield;
 use storage::DatabaseManager;
@@ -146,6 +149,9 @@ pub fn run() {
             cmd_get_model_presets,
             cmd_save_model_inference_profile,
             cmd_run_smoke_benchmark,
+            cmd_finalize_setup_wizard,
+            cmd_check_wizard_completed,
+            cmd_load_hardware_profile,
         ]);
 
     match builder.build(tauri::generate_context!()) {

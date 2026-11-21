@@ -1,6 +1,6 @@
 # TASK-009: Пошаговый контроллер визарда первичной настройки (5 шагов, навигация, валидация) и финализатор аппаратного профиля hardware_profile.json
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-03: Мастер первичной настройки](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md), [SCR-01: Экран приветствия](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md)  
 > **Связанные фичи:** [FEAT-SCR03-005: Контроллер шагов мастера настройки](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-005-wizard-step-controller/README.md), [FEAT-SCR03-009: Финализатор профиля железа](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-009-hardware-profile-startup-finalizer/README.md)  
@@ -374,10 +374,10 @@ CREATE TABLE IF NOT EXISTS app_settings (
 - Проверка полного сквозного цикла визарда: от Шага 1 до Шага 5 с появлением `hardware_profile.json` на диске и флага `wizard_completed = 1` в SQLite `app_settings`.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Визард линейно проводит пользователя через все 5 шагов без возможности пропустить валидацию.
-- [ ] **AC-2:** По нажатию на 5-м шаге создается валидный `hardware_profile.json` с полным описанием системы.
-- [ ] **AC-3:** Запись в базе данных `app_settings.wizard_completed` обновляется на `1`.
-- [ ] **AC-4:** После завершения визарда приложение перенаправляет пользователя на главный экран IDE.
+- [x] **AC-1:** Визард линейно проводит пользователя через все 5 шагов без возможности пропустить валидацию.
+- [x] **AC-2:** По нажатию на 5-м шаге создается валидный `hardware_profile.json` с полным описанием системы.
+- [x] **AC-3:** Запись в базе данных `app_settings.wizard_completed` обновляется на `1`.
+- [x] **AC-4:** После завершения визарда приложение перенаправляет пользователя на главный экран IDE.
 
 ### 5.4. Требования к Evidence Ledger
 ```powershell
@@ -392,7 +392,7 @@ Get-Content "$env:APPDATA\LocalGhost\hardware_profile.json" | ConvertFrom-Json
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Модуль `HardwareProfileFinalizer` написан на Rust и протестирован.
-- [ ] Навигационный контроллер визарда и Zustand-стор реализованы в React 19.
-- [ ] Протестирован полный сквозной сценарий первого запуска без интернета.
-- [ ] Документация в [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md) и [FEAT-SCR03-005](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-005-wizard-step-controller/README.md) синхронизирована.
+- [x] Модуль `HardwareProfileFinalizer` написан на Rust и протестирован.
+- [x] Навигационный контроллер визарда и Zustand-стор реализованы в React 19.
+- [x] Протестирован полный сквозной сценарий первого запуска без интернета.
+- [x] Документация в [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md) и [FEAT-SCR03-005](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-005-wizard-step-controller/README.md) синхронизирована.
