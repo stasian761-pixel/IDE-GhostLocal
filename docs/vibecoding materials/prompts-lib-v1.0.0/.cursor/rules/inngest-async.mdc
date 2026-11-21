@@ -1,0 +1,72 @@
+---
+description: Inngest for all async/heavy operations — no direct AI calls or long tasks in tRPC handlers
+alwaysApply: true
+---
+
+# Inngest for Async Operations
+
+## Rule
+
+Any operation that is heavy, slow, or can fail with retry — goes through Inngest, not `await` in a tRPC handler.
+
+**Must use Inngest:**
+- Contract analysis (OCR + AI)
+- Embedding generation (RAG)
+- Email sending
+- Deadline reminders
+- Billing charges
+- Account deletion
+
+```typescript
+// ❌ BAD — long AI call directly in tRPC mutation
+analyze: protectedProcedure
+  .input(...)
+  .mutation(async ({ ctx, input }) => {
+    const result = await callClaude(input.text); // blocks, no retry, no monitoring
+    await db.contract.update(...);
+    return result;
+  }),
+
+// ✅ GOOD — dispatch Inngest event, return immediately
+analyze: protectedProcedure
+  .input(...)
+  .mutation(async ({ ctx, input }) => {
+    await inngest.send({
+      name: "contract.analyze",
+      data: { contractId: input.contractId, userId: ctx.session.user.id },
+    });
+    return { queued: true };
+  }),
+```
+
+## Inngest Function Conventions
+
+```typescript
+// server/inngest/functions/contract-analyze.ts
+export const contractAnalyze = inngest.createFunction(
+  {
+    id: "contract-analyze",
+    retries: 3,
+    // Hard ceiling: if single analysis costs > $0.50 — it's a bug
+  },
+  { event: "contract.analyze" },
+  async ({ event, step }) => {
+    const text = await step.run("extract-text", () => extractText(event.data.contractId));
+    const result = await step.run("analyze-ai", () => analyzeWithClaude(text));
+    await step.run("save-result", () => saveAnalysis(result));
+  },
+);
+```
+
+## Naming Convention for Inngest Events
+
+Format: `domain.action` (dot-separated)
+
+| Event | Purpose |
+|---|---|
+| `contract.analyze` | OCR + AI analysis |
+| `contract.embed` | Chunking + embeddings |
+| `deadline.remind` | Send deadline reminder |
+| `billing.remind` | Pre-charge payment reminder (cron, D-2) |
+| `billing.charge` | Recurring charge attempt |
+| `account.delete` | Async account cleanup |

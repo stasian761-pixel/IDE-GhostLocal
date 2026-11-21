@@ -1,0 +1,53 @@
+---
+description: Prisma usage conventions — when to use ORM vs $queryRaw, pgvector rules
+globs: **/*.ts
+alwaysApply: false
+---
+
+# Prisma Query Patterns
+
+## General Rule
+
+Use Prisma ORM methods for all DB operations. `$queryRaw` / `$executeRaw` is **only allowed** for pgvector operations (vector similarity search, vector inserts).
+
+```typescript
+// ❌ BAD — raw SQL for a regular query
+const user = await db.$queryRaw`SELECT * FROM users WHERE id = ${userId}`;
+
+// ✅ GOOD — Prisma ORM
+const user = await db.user.findUniqueOrThrow({ where: { id: userId } });
+```
+
+## pgvector: Use $queryRaw with Tagged Template (Parameterized)
+
+```typescript
+// ✅ GOOD — parameterized, safe from injection
+const chunks = await db.$queryRaw<ContractChunk[]>`
+  SELECT id, content, 1 - (embedding <=> ${embedding}::vector) AS similarity
+  FROM contract_chunks
+  WHERE contract_id = ${contractId}
+  ORDER BY similarity DESC
+  LIMIT ${limit}
+`;
+
+// ❌ BAD — string interpolation, SQL injection risk
+const query = `SELECT ... WHERE contract_id = '${contractId}'`;
+await db.$queryRawUnsafe(query);
+```
+
+Always use tagged template literals (`$queryRaw\`...\``) — never `$queryRawUnsafe`.
+
+## Error Handling
+
+```typescript
+// Use findUniqueOrThrow / findFirstOrThrow when the record must exist
+// Prisma throws PrismaClientKnownRequestError with code P2025 if not found
+const contract = await db.contract.findUniqueOrThrow({
+  where: { id: contractId, userId: ctx.session.user.id }, // always scope by userId
+});
+
+// Use findUnique when absence is a valid state
+const existing = await db.contract.findUnique({ where: { id } });
+if (!existing) return null;
+```
+

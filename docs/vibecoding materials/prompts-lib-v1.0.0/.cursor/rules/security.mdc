@@ -1,0 +1,130 @@
+---
+description: Security requirements — auth, IDOR prevention, S3, webhooks, rate limiting, headers, secrets
+alwaysApply: true
+---
+
+# Security Requirements
+
+Full spec: `security.md` in the project root.
+
+## Authorization — IDOR Prevention
+
+**Always** scope DB queries by `userId`. Querying by resource `id` alone is an IDOR vulnerability.
+
+```typescript
+// ❌ BAD — any authenticated user can access any contract
+await db.contract.findUniqueOrThrow({ where: { id: contractId } });
+
+// ✅ GOOD
+await db.contract.findUniqueOrThrow({
+  where: { id: contractId, userId: ctx.session.user.id },
+});
+```
+
+For destructive operations (delete, update) — check ownership at the service level too, not only in the query.
+
+## Passwords
+
+- Hashing: **Argon2id** via `@node-rs/argon2`, parameters: `memoryCost: 19456, timeCost: 2, parallelism: 1`
+- Min length: 8, max length: 128 (prevents DoS via slow hashing)
+- Never set salt manually — the library generates it
+
+## One-Time Tokens (magic links, reset, OTP)
+
+```typescript
+// Generate
+const token = crypto.randomBytes(32).toString("hex");
+
+// Verify
+where: { token, expires_at: { gt: new Date() }, used_at: null }
+
+// On use — mark, don't delete
+await db.token.update({ where: { token }, data: { used_at: new Date() } });
+```
+
+- On invalid/expired token → return **4xx without explanation** (don't reveal if expired or already used)
+- On new token generation — invalidate previous active tokens of the same type
+
+| Token type | TTL |
+|---|---|
+| Magic link (bot → site) | 5 min |
+| Password reset | 30 min |
+| Email verification | 24 h |
+| Telegram link OTP | 15 min |
+
+## S3 File Storage
+
+- Bucket is **private** — no public access
+- S3 object names are **UUID**, never the original filename from the user
+- Read the first ~4100 bytes for magic byte validation **before** uploading to S3
+- Download: generate a **presigned GET URL** (TTL 15 min) only after verifying `userId`
+- Save to DB only **after** successful S3 upload
+
+## Webhook Signature Verification
+
+Verify the signature **before** any processing. Wrong or missing signature → **400**, no informative error.
+
+```typescript
+// app/api/webhooks/robokassa/route.ts
+export async function POST(req: Request) {
+  const isValid = verifyRobokassaSignature(req);
+  if (!isValid) return new Response(null, { status: 400 });
+  // only then process
+}
+```
+
+For Telegram webhook: verify `X-Telegram-Bot-Api-Secret-Token` header.
+
+## Rate Limiting
+
+Return **429** with `Retry-After` header on limit exceeded.
+
+| Endpoint | Limit | Window | Key |
+|---|---|---|---|
+| Sign in | 10 | 15 min | IP |
+| Sign up | 5 | 1 h | IP |
+| Forgot password | 3 | 1 h | IP |
+| Heavy AI ops (analyze) | 10 | 1 h | user_id |
+| Chat questions | 30 | 1 min | user_id |
+| Telegram file upload | 5 | 1 min | telegram_user_id |
+
+## Security Headers
+
+Set in `next.config.ts` for all responses:
+
+```typescript
+headers: [
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+  { key: "Content-Security-Policy", value: "..." },
+]
+```
+
+CORS: allowed origin is only the app domain — never `*`.
+
+## Input Validation
+
+- Validate all API inputs with Zod **before** any business logic
+- Text fields must have `maxLength` in Zod schema — prevents oversized payloads
+- File format: explicit whitelist (`pdf`, `docx`, `jpg`, `png`), not blacklist
+
+## Secrets
+
+- Secrets only via env variables, never hardcoded, never committed
+- `.env`, `.env.local` → in `.gitignore`
+- `BETTER_AUTH_SECRET` and similar → minimum 32 random bytes: `openssl rand -base64 32`
+- Different values for dev / staging / production
+
+## Account Deletion
+
+1. **Immediately**: `deleted_at = now()` + invalidate all sessions
+2. **Async within 24h** (Inngest `account.delete`): delete S3 files, embeddings, DB cascade
+3. **Retain**: `payment_history` for 5 years (legal requirement); clear PII fields, set `user_id = NULL`
+4. Block login after deletion: check `deleted_at` on every auth attempt
+
+## Telegram Bot
+
+- Bot middleware verifies `ctx.from.id` matches `telegram_user_id` in DB
+- Unknown `telegram_user_id` → prompt to register, return no data

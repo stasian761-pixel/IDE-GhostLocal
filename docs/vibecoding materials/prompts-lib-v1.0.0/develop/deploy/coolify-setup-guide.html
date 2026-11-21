@@ -1,0 +1,1413 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Coolify Setup — Интерактивный гайд</title>
+<style>
+  :root {
+    --bg: #0a0e1a;
+    --bg-elevated: #11172a;
+    --bg-card: #161d33;
+    --bg-code: #0d1424;
+    --border: #1f2942;
+    --border-hover: #2d3a5c;
+    --text: #e6edf7;
+    --text-dim: #8b96b3;
+    --text-muted: #5d6885;
+    --accent: #6ee7ff;
+    --accent-2: #a78bfa;
+    --accent-glow: rgba(110, 231, 255, 0.15);
+    --success: #34d399;
+    --warning: #fbbf24;
+    --danger: #f87171;
+    --gradient: linear-gradient(135deg, #6ee7ff 0%, #a78bfa 100%);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    min-height: 100vh;
+    background-image:
+      radial-gradient(at 20% 0%, rgba(110, 231, 255, 0.08) 0px, transparent 50%),
+      radial-gradient(at 80% 100%, rgba(167, 139, 250, 0.08) 0px, transparent 50%);
+    background-attachment: fixed;
+  }
+
+  .container {
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 48px 24px 120px;
+  }
+
+  /* HEADER */
+  .hero {
+    text-align: center;
+    margin-bottom: 48px;
+  }
+
+  .hero .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--text-dim);
+    font-weight: 500;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    margin-bottom: 20px;
+  }
+
+  .hero .badge::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    background: var(--success);
+    border-radius: 50%;
+    box-shadow: 0 0 8px var(--success);
+  }
+
+  .hero h1 {
+    font-size: clamp(32px, 5vw, 48px);
+    font-weight: 800;
+    line-height: 1.1;
+    margin-bottom: 16px;
+    background: var(--gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    letter-spacing: -0.02em;
+  }
+
+  .hero p {
+    font-size: 18px;
+    color: var(--text-dim);
+    max-width: 640px;
+    margin: 0 auto;
+  }
+
+  /* PROGRESS */
+  .progress-wrap {
+    margin: 32px 0 24px;
+    padding: 16px 20px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .progress-text {
+    font-size: 14px;
+    color: var(--text-dim);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .progress-text strong {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .progress-bar {
+    flex: 1;
+    height: 6px;
+    background: var(--bg-code);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    background: var(--gradient);
+    width: 0%;
+    transition: width 0.4s ease;
+    box-shadow: 0 0 12px var(--accent-glow);
+  }
+
+  /* TABS */
+  .tabs-sticky {
+    position: sticky;
+    top: 16px;
+    z-index: 50;
+    margin: 24px 0 32px;
+  }
+
+  .tabs {
+    display: flex;
+    gap: 4px;
+    padding: 6px;
+    background: rgba(17, 23, 42, 0.85);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3);
+  }
+
+  .tab {
+    flex: 1;
+    padding: 12px 16px;
+    background: transparent;
+    border: none;
+    color: var(--text-dim);
+    font-size: 14px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    border-radius: 10px;
+    transition: all 0.2s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .tab:hover { color: var(--text); background: var(--bg-card); }
+
+  .tab.active {
+    background: var(--bg-card);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--accent), 0 0 20px var(--accent-glow);
+  }
+
+  .tab svg { width: 16px; height: 16px; }
+
+  /* STEPS */
+  .step {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    margin-bottom: 16px;
+    overflow: hidden;
+    transition: border-color 0.2s ease;
+  }
+
+  .step:hover { border-color: var(--border-hover); }
+
+  .step.completed { border-color: rgba(52, 211, 153, 0.4); }
+
+  .step-header {
+    padding: 18px 22px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .step-num {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 15px;
+    flex-shrink: 0;
+    transition: all 0.2s ease;
+  }
+
+  .step.completed .step-num {
+    background: var(--success);
+    border-color: var(--success);
+    color: var(--bg);
+  }
+
+  .step.completed .step-num::after { content: '✓'; font-size: 18px; }
+  .step.completed .step-num span { display: none; }
+
+  .step-title {
+    flex: 1;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .step.completed .step-title {
+    text-decoration: line-through;
+    color: var(--text-muted);
+  }
+
+  .step-toggle {
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    transition: transform 0.2s ease;
+  }
+
+  .step.open .step-toggle { transform: rotate(180deg); }
+
+  .step-body {
+    max-height: 0;
+    overflow: hidden;
+    transition: max-height 0.35s ease;
+  }
+
+  .step.open .step-body { max-height: 4000px; }
+
+  .step-content { padding: 0 22px 22px 74px; }
+
+  .step-content p { color: var(--text-dim); margin-bottom: 14px; font-size: 15px; }
+
+  .step-content p strong { color: var(--text); }
+
+  .step-content .lead {
+    font-size: 16px;
+    color: var(--text);
+    margin-bottom: 16px;
+  }
+
+  /* CODE BLOCK */
+  .code-block {
+    position: relative;
+    background: var(--bg-code);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    margin: 12px 0 16px;
+    overflow: hidden;
+  }
+
+  .code-block-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    background: rgba(255, 255, 255, 0.02);
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-weight: 500;
+  }
+
+  .code-block-header .lang {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .code-block-header .lang::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .copy-btn {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-family: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .copy-btn:hover {
+    color: var(--text);
+    border-color: var(--accent);
+    background: var(--accent-glow);
+  }
+
+  .copy-btn.copied {
+    color: var(--success);
+    border-color: var(--success);
+  }
+
+  pre {
+    margin: 0;
+    padding: 14px 16px;
+    overflow-x: auto;
+    font-family: "SF Mono", Menlo, Monaco, Consolas, "Courier New", monospace;
+    font-size: 13px;
+    line-height: 1.55;
+    color: #e6edf7;
+  }
+
+  code { font-family: inherit; }
+
+  /* Inline code */
+  p code, li code {
+    background: var(--bg-code);
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 13px;
+    color: var(--accent);
+    border: 1px solid var(--border);
+    font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+  }
+
+  /* Syntax tokens (basic) */
+  .tok-comment { color: #5d6885; font-style: italic; }
+  .tok-string { color: #a5d6ff; }
+  .tok-keyword { color: #ff7b72; }
+  .tok-flag { color: #d2a8ff; }
+  .tok-cmd { color: #79c0ff; }
+  .tok-var { color: #ffa657; }
+
+  /* CALLOUT */
+  .callout {
+    padding: 14px 16px;
+    border-radius: 10px;
+    margin: 14px 0;
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .callout-icon {
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+  }
+
+  .callout-info {
+    background: rgba(110, 231, 255, 0.08);
+    border: 1px solid rgba(110, 231, 255, 0.25);
+    color: var(--text);
+  }
+
+  .callout-info .callout-icon { color: var(--accent); }
+
+  .callout-warn {
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid rgba(251, 191, 36, 0.25);
+    color: var(--text);
+  }
+
+  .callout-warn .callout-icon { color: var(--warning); }
+
+  .callout-danger {
+    background: rgba(248, 113, 113, 0.08);
+    border: 1px solid rgba(248, 113, 113, 0.3);
+    color: var(--text);
+  }
+
+  .callout-danger .callout-icon { color: var(--danger); }
+
+  .callout-success {
+    background: rgba(52, 211, 153, 0.08);
+    border: 1px solid rgba(52, 211, 153, 0.3);
+    color: var(--text);
+  }
+
+  .callout-success .callout-icon { color: var(--success); }
+
+  .callout strong { color: var(--text); }
+
+  /* OS-specific content */
+  .os-content { display: none; }
+  .os-content.active { display: block; }
+
+  /* MARK DONE BUTTON */
+  .mark-done {
+    margin-top: 8px;
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid var(--border);
+    padding: 9px 16px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .mark-done:hover {
+    background: var(--accent-glow);
+    border-color: var(--accent);
+  }
+
+  .step.completed .mark-done {
+    color: var(--success);
+    border-color: rgba(52, 211, 153, 0.4);
+  }
+
+  .step.completed .mark-done::before { content: '↺ '; }
+  .mark-done::before { content: '✓ '; }
+
+  /* TROUBLESHOOTING */
+  .section-header {
+    margin: 56px 0 20px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .section-header h2 {
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .section-header h2::before {
+    content: '';
+    width: 4px;
+    height: 22px;
+    background: var(--gradient);
+    border-radius: 2px;
+  }
+
+  .section-header p {
+    color: var(--text-dim);
+    font-size: 14px;
+    margin-top: 8px;
+  }
+
+  /* TROUBLE CARD - same as step but always collapsible */
+  .trouble {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-bottom: 12px;
+    overflow: hidden;
+  }
+
+  .trouble-header {
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .trouble-header:hover { background: rgba(255, 255, 255, 0.02); }
+
+  .trouble-icon {
+    color: var(--warning);
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+
+  .trouble-title {
+    flex: 1;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .trouble-toggle {
+    color: var(--text-muted);
+    transition: transform 0.2s ease;
+  }
+
+  .trouble.open .trouble-toggle { transform: rotate(180deg); }
+
+  .trouble-body {
+    max-height: 0;
+    overflow: hidden;
+    transition: max-height 0.35s ease;
+  }
+
+  .trouble.open .trouble-body { max-height: 1500px; }
+
+  .trouble-content { padding: 0 18px 18px 46px; }
+
+  .trouble-content p { color: var(--text-dim); margin-bottom: 10px; font-size: 14px; }
+
+  /* FOOTER */
+  .footer {
+    margin-top: 64px;
+    padding-top: 24px;
+    border-top: 1px solid var(--border);
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  .footer a {
+    color: var(--accent);
+    text-decoration: none;
+    margin: 0 8px;
+  }
+
+  .footer a:hover { text-decoration: underline; }
+
+  /* Form-like input style for placeholders */
+  .placeholder {
+    display: inline-block;
+    background: rgba(255, 123, 114, 0.12);
+    color: #ff9d96;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 0.92em;
+    border: 1px dashed rgba(255, 123, 114, 0.35);
+  }
+
+  /* Mobile */
+  @media (max-width: 640px) {
+    .container { padding: 24px 16px 80px; }
+    .hero h1 { font-size: 32px; }
+    .hero p { font-size: 15px; }
+    .step-content { padding: 0 16px 18px 16px; }
+    .step-header { padding: 14px 16px; }
+    .tab { font-size: 13px; padding: 10px 8px; }
+    .tab .tab-label { display: none; }
+    .tab svg { width: 18px; height: 18px; }
+    .trouble-content { padding: 0 16px 16px 16px; }
+  }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: var(--bg); }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--border-hover); }
+
+  pre::-webkit-scrollbar { height: 6px; }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <!-- HERO -->
+  <section class="hero">
+    <span class="badge">Self-hosted PaaS · Безопасная установка</span>
+    <h1>Coolify Setup Guide</h1>
+    <p>Поднимем безопасный VPS с Coolify за 10 минут — с cloud-init, SSH туннелем и хардэнингом. Шаги ниже подстраиваются под твою ОС.</p>
+  </section>
+
+  <!-- PROGRESS -->
+  <div class="progress-wrap">
+    <div class="progress-text">Прогресс <strong id="progressCount">0</strong> / <span id="progressTotal">9</span></div>
+    <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+  </div>
+
+  <!-- OS TABS -->
+  <div class="tabs-sticky">
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-os="macos" role="tab">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z"/></svg>
+        <span class="tab-label">macOS</span>
+      </button>
+      <button class="tab" data-os="linux" role="tab">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.99.99 0 0 0-.265.5c-.149.71-.122 1.252.143 1.69.249.418.61.673 1.054.86.451.18 1.001.286 1.605.404.59.13 1.123.422 1.524.798.401.376.626.766.661.967.046.302-.045.564-.245.74-.18.156-.466.224-.81.222-.5-.003-1.013-.117-1.39-.235-.336-.103-.617-.184-.886-.146-.273.04-.464.245-.557.583-.183.66-.198 1.246-.135 1.62.063.385.27.612.523.694.467.156 1.106.026 1.674-.183.42-.155.84-.341 1.265-.45 1.262-.32 2.598-.292 4.06-.292 1.398 0 2.7.07 4.001.301.353.061.74.205 1.142.367.402.16.83.353 1.265.521.502.193.969.34 1.327.255.348-.087.567-.279.658-.519.179-.45.158-1.084-.024-1.717-.092-.328-.288-.522-.557-.555-.265-.033-.561.057-.918.176-.385.13-.802.234-1.408.236-.336.001-.617-.068-.812-.222-.196-.155-.295-.412-.245-.74.035-.2.26-.59.661-.966.401-.377.94-.667 1.524-.798.604-.118 1.155-.225 1.605-.405.444-.187.806-.442 1.054-.86.265-.438.292-.98.143-1.69a1.034 1.034 0 0 0-.265-.5c.123-.804-.009-1.657-.287-2.489-.59-1.77-1.83-3.47-2.716-4.521-.75-1.067-.974-1.927-1.05-3.02-.066-1.49.999-5.965-3.226-6.298A4.523 4.523 0 0 0 12.504 0z"/></svg>
+        <span class="tab-label">Linux</span>
+      </button>
+      <button class="tab" data-os="windows" role="tab">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M0 3.449L9.75 2.1v9.451H0m10.949-9.602L24 0v11.4H10.949M0 12.6h9.75v9.451L0 20.699M10.949 12.6H24V24l-13.051-1.851"/></svg>
+        <span class="tab-label">Windows</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ============ STEPS ============ -->
+
+  <!-- STEP 1: SSH KEY -->
+  <article class="step open" data-step="1">
+    <div class="step-header">
+      <div class="step-num"><span>1</span></div>
+      <div class="step-title">Создай SSH-ключ</div>
+      <div class="step-toggle">▾</div>
+    </div>
+    <div class="step-body">
+      <div class="step-content">
+        <p class="lead">SSH-ключ — это <strong>цифровой пропуск</strong> на сервер. Состоит из двух файлов: приватный (никому не показываем) и публичный (его положим на сервер).</p>
+
+        <p>Команда ниже создаст ключ в стандартной папке <code>.ssh</code> в твоём профиле. <code>-C "coolify-server"</code> — просто метка, чтобы потом понимать, для чего этот ключ.</p>
+
+        <div class="callout callout-info">
+          <span class="callout-icon">i</span>
+          <div>
+            <strong>Эти два значения можно менять под себя:</strong>
+            <ul style="margin: 6px 0 0 18px; padding: 0;">
+              <li><code>-f ~/.ssh/id_ed25519_vps</code> — путь и имя файла ключа. Если у тебя несколько серверов, удобно давать им осмысленные имена: <code>~/.ssh/coolify_prod</code>, <code>~/.ssh/vps-hetzner</code>, <code>~/.ssh/timeweb-2026</code>.</li>
+              <li><code>-C "coolify-server"</code> — это просто <em>комментарий</em> внутри файла ключа, видимый при просмотре. Можно вписать что угодно: <code>"my-vps-2026"</code>, email, <code>"production"</code>.</li>
+            </ul>
+            <div style="margin-top: 8px;"><strong>Важно:</strong> если поменял имя файла — используй <em>то же</em> имя в шаге 2 (при выводе ключа) и в шаге 6 (в строке <code>IdentityFile</code> конфига SSH). Иначе SSH не найдёт ключ.</div>
+          </div>
+        </div>
+
+        <!-- macOS -->
+        <div class="os-content active" data-os="macos">
+          <p><strong>Открой Terminal</strong> (Spotlight → «Terminal») и выполни:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · macOS</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh-keygen</span> <span class="tok-flag">-t</span> ed25519 <span class="tok-flag">-C</span> <span class="tok-string">"coolify-server"</span> <span class="tok-flag">-f</span> ~/.ssh/id_ed25519_vps</pre>
+          </div>
+        </div>
+
+        <!-- Linux -->
+        <div class="os-content" data-os="linux">
+          <p><strong>Открой Терминал</strong> (Ctrl+Alt+T на большинстве дистрибутивов) и выполни:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · Linux</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh-keygen</span> <span class="tok-flag">-t</span> ed25519 <span class="tok-flag">-C</span> <span class="tok-string">"coolify-server"</span> <span class="tok-flag">-f</span> ~/.ssh/id_ed25519_vps</pre>
+          </div>
+        </div>
+
+        <!-- Windows -->
+        <div class="os-content" data-os="windows">
+          <p><strong>Открой PowerShell</strong> (Win+S → введи «PowerShell» → запусти) и выполни:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">powershell · Windows</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh-keygen</span> <span class="tok-flag">-t</span> ed25519 <span class="tok-flag">-C</span> <span class="tok-string">"coolify-server"</span> <span class="tok-flag">-f</span> <span class="tok-var">$env:USERPROFILE</span>\.ssh\id_ed25519_vps</pre>
+          </div>
+          <div class="callout callout-info">
+            <span class="callout-icon">i</span>
+            <div>Если <code>ssh-keygen</code> не найден — включи компонент в <strong>Settings → Apps → Optional Features → OpenSSH Client</strong>.</div>
+          </div>
+        </div>
+
+        <div class="callout callout-info">
+          <span class="callout-icon">i</span>
+          <div>На вопрос про <strong>passphrase</strong> жми <strong>Enter</strong> (без пароля) или придумай парольную фразу для дополнительной защиты ключа.</div>
+        </div>
+
+        <div class="callout callout-danger">
+          <span class="callout-icon">!</span>
+          <div><strong>Не теряй приватный ключ</strong> (файл <code>id_ed25519_vps</code> без <code>.pub</code>). Если потеряешь — попасть на сервер будет невозможно, придётся пересоздавать VPS.</div>
+        </div>
+
+        <button class="mark-done">Готово, иду дальше</button>
+      </div>
+    </div>
+  </article>
+
+  <!-- STEP 2: GET PUBLIC KEY -->
+  <article class="step" data-step="2">
+    <div class="step-header">
+      <div class="step-num"><span>2</span></div>
+      <div class="step-title">Скопируй публичный ключ</div>
+      <div class="step-toggle">▾</div>
+    </div>
+    <div class="step-body">
+      <div class="step-content">
+        <p class="lead">Публичный ключ — файл с расширением <code>.pub</code>. Его содержимое мы вставим в скрипт cloud-init, чтобы сервер «знал» нашу машину и пускал нас.</p>
+
+        <!-- macOS -->
+        <div class="os-content active" data-os="macos">
+          <p>Выведи ключ в терминал:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · macOS</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">cat</span> ~/.ssh/id_ed25519_vps.pub</pre>
+          </div>
+          <p>Или сразу скопируй в буфер обмена:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · macOS</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">pbcopy</span> &lt; ~/.ssh/id_ed25519_vps.pub</pre>
+          </div>
+        </div>
+
+        <!-- Linux -->
+        <div class="os-content" data-os="linux">
+          <p>Выведи ключ в терминал:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · Linux</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">cat</span> ~/.ssh/id_ed25519_vps.pub</pre>
+          </div>
+          <p>Или скопируй в буфер (потребуется <code>xclip</code> или <code>wl-copy</code> для Wayland):</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · Linux</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">xclip</span> <span class="tok-flag">-selection</span> clipboard &lt; ~/.ssh/id_ed25519_vps.pub</pre>
+          </div>
+        </div>
+
+        <!-- Windows -->
+        <div class="os-content" data-os="windows">
+          <p>Выведи ключ в PowerShell:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">powershell · Windows</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">Get-Content</span> <span class="tok-var">$env:USERPROFILE</span>\.ssh\id_ed25519_vps.pub</pre>
+          </div>
+          <p>Или сразу в буфер обмена:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">powershell · Windows</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">Get-Content</span> <span class="tok-var">$env:USERPROFILE</span>\.ssh\id_ed25519_vps.pub | <span class="tok-cmd">Set-Clipboard</span></pre>
+          </div>
+        </div>
+
+        <div class="callout callout-success">
+          <span class="callout-icon">✓</span>
+          <div>Ключ должен начинаться на <code>ssh-ed25519</code> и быть одной длинной строкой. Скопируй её целиком — пригодится в следующем шаге.</div>
+        </div>
+
+        <button class="mark-done">Готово, иду дальше</button>
+      </div>
+    </div>
+  </article>
+
+  <!-- STEP 3: EDIT cloud-init -->
+  <article class="step" data-step="3">
+    <div class="step-header">
+      <div class="step-num"><span>3</span></div>
+      <div class="step-title">Подготовь файл cloud-init</div>
+      <div class="step-toggle">▾</div>
+    </div>
+    <div class="step-body">
+      <div class="step-content">
+        <p class="lead">Cloud-init — это <strong>сценарий первой загрузки</strong> сервера. Хостинг сам прочитает его и поставит Docker, Coolify, фаервол, fail2ban — без твоего участия.</p>
+
+        <p>Открой файл <code>cloud-init-coolify.yaml</code> (он лежит рядом с гайдом) в любом редакторе и найди блок:</p>
+
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">yaml</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-keyword">users</span>:
+  - <span class="tok-keyword">name</span>: <span class="tok-var">myuser</span>           <span class="tok-comment"># ← замени на любое имя без пробелов</span>
+    <span class="tok-keyword">ssh_authorized_keys</span>:
+      - ssh-ed25519 AAAAC3Nza...   <span class="tok-comment"># ← вставь свой публичный ключ из шага 2</span></pre>
+        </div>
+
+        <p>Меняешь только две вещи:</p>
+        <ol style="margin: 4px 0 14px 22px; color: var(--text-dim); font-size: 15px;">
+          <li><code>myuser</code> → имя пользователя на сервере (например <code>alex</code>). Запомни его — пригодится дальше.</li>
+          <li>Длинную строку с ключом замени на свой публичный ключ целиком.</li>
+        </ol>
+
+        <div class="callout callout-info">
+          <span class="callout-icon">i</span>
+          <div><strong>Опционально:</strong> в секции «Docker Hub авторизация» можно вписать логин и токен Docker Hub — это снимет rate-limit при скачивании образов. Если не вписать — тоже всё работает.</div>
+        </div>
+
+        <div class="callout callout-warn">
+          <span class="callout-icon">!</span>
+          <div>Сохраняй файл в формате <strong>YAML</strong> — без табов, только пробелы для отступов. Иначе cloud-init не отработает.</div>
+        </div>
+
+        <button class="mark-done">Готово, иду дальше</button>
+      </div>
+    </div>
+  </article>
+
+  <!-- STEP 4: CREATE VPS -->
+  <article class="step" data-step="4">
+    <div class="step-header">
+      <div class="step-num"><span>4</span></div>
+      <div class="step-title">Создай VPS и вставь cloud-init</div>
+      <div class="step-toggle">▾</div>
+    </div>
+    <div class="step-body">
+      <div class="step-content">
+        <p class="lead">Идём в панель хостинга и создаём виртуальный сервер с готовым сценарием. Через 5–10 минут он будет полностью настроен.</p>
+
+        <p><strong>Шаги в любой панели:</strong></p>
+        <ol style="margin: 4px 0 14px 22px; color: var(--text-dim); font-size: 15px;">
+          <li>Создай новый VPS.</li>
+          <li>ОС → <strong>Ubuntu 24.04 LTS</strong> (или 22.04).</li>
+          <li>Тариф → минимум <strong>2 ГБ RAM и 2 vCPU</strong>.</li>
+          <li>Найди поле <strong>Cloud-init / User Data</strong> и вставь туда содержимое файла <code>cloud-init-coolify.yaml</code> целиком.</li>
+          <li>Запусти создание.</li>
+        </ol>
+
+        <p><strong>Где это поле у популярных хостингов:</strong></p>
+        <ol style="margin: 4px 0 14px 22px; color: var(--text-dim); font-size: 15px;">
+          <li><strong>Timeweb Cloud:</strong> при создании сервера, раздел «Cloud-init».</li>
+          <li><strong>DigitalOcean:</strong> «User Data» при создании Droplet.</li>
+          <li><strong>Hetzner:</strong> «Cloud-config» при создании сервера.</li>
+          <li><strong>AWS EC2:</strong> Advanced Details → User Data.</li>
+        </ol>
+
+        <div class="callout callout-warn">
+          <span class="callout-icon">!</span>
+          <div>Не выбирай <strong>пароль</strong> вместо SSH-ключа — в cloud-init root и пароли отключены, ты просто не сможешь войти.</div>
+        </div>
+
+        <button class="mark-done">VPS создан</button>
+      </div>
+    </div>
+  </article>
+
+  <!-- STEP 5: WAIT -->
+  <article class="step" data-step="5">
+    <div class="step-header">
+      <div class="step-num"><span>5</span></div>
+      <div class="step-title">Подожди 5–10 минут</div>
+      <div class="step-toggle">▾</div>
+    </div>
+    <div class="step-body">
+      <div class="step-content">
+        <p class="lead">Сейчас сервер сам ставит обновления, Docker, Coolify, настраивает UFW и Fail2ban. Это занимает время — налей чай.</p>
+
+        <p>Признаки того, что установка идёт штатно:</p>
+        <ol style="margin: 4px 0 14px 22px; color: var(--text-dim); font-size: 15px;">
+          <li>В панели хостинга у сервера статус «Running» / «Активен».</li>
+          <li>Сервер отвечает на ping (если хостинг разрешает ICMP).</li>
+        </ol>
+
+        <div class="callout callout-info">
+          <span class="callout-icon">i</span>
+          <div>Хочешь увидеть лог установки? Можно подключиться по SSH (как только сервер ответит) и выполнить <code>tail -f /var/log/coolify-install.log</code>. Но проще просто подождать.</div>
+        </div>
+
+        <button class="mark-done">Сервер готов</button>
+      </div>
+    </div>
+  </article>
+
+  <!-- STEP 6: SSH CONFIG -->
+  <article class="step" data-step="6">
+    <div class="step-header">
+      <div class="step-num"><span>6</span></div>
+      <div class="step-title">Настрой SSH-туннель в конфиге</div>
+      <div class="step-toggle">▾</div>
+    </div>
+    <div class="step-body">
+      <div class="step-content">
+        <p class="lead">Coolify <strong>специально не открыт</strong> в интернет — он висит на <code>localhost</code> сервера. Чтобы зайти в админку, мы <strong>«прокидываем» порт</strong> сервера к себе на компьютер через SSH.</p>
+
+        <p>Это делается один раз — добавляем «алиас» <code>coolify-server</code> в конфиг SSH.</p>
+
+        <!-- macOS -->
+        <div class="os-content active" data-os="macos">
+          <p>Открой (или создай) файл <code>~/.ssh/config</code>:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · macOS</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">mkdir</span> <span class="tok-flag">-p</span> ~/.ssh &amp;&amp; <span class="tok-cmd">nano</span> ~/.ssh/config</pre>
+          </div>
+          <p>Вставь блок ниже (замени <span class="placeholder">YOUR_SERVER_IP</span> на IP сервера из панели хостинга и <span class="placeholder">myuser</span> на имя из шага 3):</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">ssh config</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-keyword">Host</span> coolify-server
+    <span class="tok-keyword">HostName</span> <span class="tok-var">YOUR_SERVER_IP</span>
+    <span class="tok-keyword">User</span> <span class="tok-var">myuser</span>
+    <span class="tok-keyword">IdentityFile</span> ~/.ssh/id_ed25519_vps
+    <span class="tok-keyword">LocalForward</span> 8000 localhost:8000</pre>
+          </div>
+          <p>Сохрани: <code>Ctrl+O</code> → <code>Enter</code> → <code>Ctrl+X</code>.</p>
+        </div>
+
+        <!-- Linux -->
+        <div class="os-content" data-os="linux">
+          <p>Открой (или создай) файл <code>~/.ssh/config</code>:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · Linux</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">mkdir</span> <span class="tok-flag">-p</span> ~/.ssh &amp;&amp; <span class="tok-cmd">nano</span> ~/.ssh/config</pre>
+          </div>
+          <p>Вставь блок ниже (замени <span class="placeholder">YOUR_SERVER_IP</span> на IP сервера и <span class="placeholder">myuser</span> на имя из шага 3):</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">ssh config</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-keyword">Host</span> coolify-server
+    <span class="tok-keyword">HostName</span> <span class="tok-var">YOUR_SERVER_IP</span>
+    <span class="tok-keyword">User</span> <span class="tok-var">myuser</span>
+    <span class="tok-keyword">IdentityFile</span> ~/.ssh/id_ed25519_vps
+    <span class="tok-keyword">LocalForward</span> 8000 localhost:8000</pre>
+          </div>
+          <p>Сохрани: <code>Ctrl+O</code> → <code>Enter</code> → <code>Ctrl+X</code>.</p>
+        </div>
+
+        <!-- Windows -->
+        <div class="os-content" data-os="windows">
+          <p>В PowerShell создай папку <code>.ssh</code> (если нет) и открой <code>config</code> в Блокноте:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">powershell · Windows</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">New-Item</span> <span class="tok-flag">-ItemType</span> Directory <span class="tok-flag">-Force</span> <span class="tok-flag">-Path</span> <span class="tok-var">$env:USERPROFILE</span>\.ssh | <span class="tok-cmd">Out-Null</span>
+<span class="tok-cmd">notepad</span> <span class="tok-var">$env:USERPROFILE</span>\.ssh\config</pre>
+          </div>
+          <p>Блокнот спросит «создать новый файл?» — соглашайся. Вставь блок ниже (замени <span class="placeholder">YOUR_SERVER_IP</span>, <span class="placeholder">myuser</span> и <span class="placeholder">ИМЯ</span> — это имя твоего пользователя Windows):</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">ssh config</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-keyword">Host</span> coolify-server
+    <span class="tok-keyword">HostName</span> <span class="tok-var">YOUR_SERVER_IP</span>
+    <span class="tok-keyword">User</span> <span class="tok-var">myuser</span>
+    <span class="tok-keyword">IdentityFile</span> C:\Users\<span class="tok-var">ИМЯ</span>\.ssh\id_ed25519_vps
+    <span class="tok-keyword">LocalForward</span> 8000 localhost:8000</pre>
+          </div>
+          <p>Сохрани (<code>Ctrl+S</code>) и закрой Блокнот.</p>
+          <div class="callout callout-warn">
+            <span class="callout-icon">!</span>
+            <div>Если Блокнот сохранит как <code>config.txt</code> — переименуй файл, убрав <code>.txt</code>. Проверь, что у тебя в Проводнике включено «Показывать расширения файлов».</div>
+          </div>
+        </div>
+
+        <div class="callout callout-info">
+          <span class="callout-icon">i</span>
+          <div><code>LocalForward 8000 localhost:8000</code> означает: «когда я открываю <code>localhost:8000</code> у себя — отправляй это по защищённому каналу на порт 8000 сервера».</div>
+        </div>
+
+        <button class="mark-done">Конфиг сохранён</button>
+      </div>
+    </div>
+  </article>
+
+  <!-- STEP 7: CONNECT -->
+  <article class="step" data-step="7">
+    <div class="step-header">
+      <div class="step-num"><span>7</span></div>
+      <div class="step-title">Подключись к серверу</div>
+      <div class="step-toggle">▾</div>
+    </div>
+    <div class="step-body">
+      <div class="step-content">
+        <p class="lead">Теперь имя <code>coolify-server</code> работает как закладка — туннель поднимется автоматически.</p>
+
+        <!-- macOS -->
+        <div class="os-content active" data-os="macos">
+          <p>В Terminal:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · macOS</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh</span> coolify-server</pre>
+          </div>
+        </div>
+
+        <!-- Linux -->
+        <div class="os-content" data-os="linux">
+          <p>В Терминале:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · Linux</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh</span> coolify-server</pre>
+          </div>
+        </div>
+
+        <!-- Windows -->
+        <div class="os-content" data-os="windows">
+          <p>В PowerShell:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">powershell · Windows</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh</span> coolify-server</pre>
+          </div>
+        </div>
+
+        <p>При первом подключении система спросит:</p>
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">prompt</span><button class="copy-btn">Копировать</button></div>
+<pre>The authenticity of host '...' can't be established.
+Are you sure you want to continue connecting (yes/no)? <span class="tok-string">yes</span></pre>
+        </div>
+        <p>Напечатай <code>yes</code> и нажми Enter — это нормально, ты подтверждаешь, что доверяешь именно этому серверу.</p>
+
+        <div class="callout callout-warn">
+          <span class="callout-icon">!</span>
+          <div><strong>Не закрывай это окно!</strong> Пока оно открыто — туннель к Coolify работает. Закрыл терминал — туннель умер.</div>
+        </div>
+
+        <button class="mark-done">Я внутри</button>
+      </div>
+    </div>
+  </article>
+
+  <!-- STEP 8: OPEN COOLIFY -->
+  <article class="step" data-step="8">
+    <div class="step-header">
+      <div class="step-num"><span>8</span></div>
+      <div class="step-title">Открой Coolify в браузере</div>
+      <div class="step-toggle">▾</div>
+    </div>
+    <div class="step-body">
+      <div class="step-content">
+        <p class="lead">Не закрывая SSH-сессию из шага 7, открой браузер и зайди по адресу:</p>
+
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">url</span><button class="copy-btn">Копировать</button></div>
+<pre>http://localhost:8000</pre>
+        </div>
+
+        <p>Если всё ок — увидишь страницу регистрации Coolify. Создай первого администратора (email + пароль) и попадёшь в дашборд.</p>
+
+        <div class="callout callout-success">
+          <span class="callout-icon">✓</span>
+          <div>Coolify работает! Этот пользователь — владелец инстанса, сохрани его данные.</div>
+        </div>
+
+        <div class="callout callout-danger">
+          <span class="callout-icon">!</span>
+          <div>Если страница не открывается — проверь, что SSH-сессия из шага 7 ещё активна. Без неё порт закрыт и Coolify недоступен.</div>
+        </div>
+
+        <button class="mark-done">Зашёл в Coolify</button>
+      </div>
+    </div>
+  </article>
+
+  <!-- STEP 9: THIS MACHINE -->
+  <article class="step" data-step="9">
+    <div class="step-header">
+      <div class="step-num"><span>9</span></div>
+      <div class="step-title">Настрой «This Machine» в Coolify</div>
+      <div class="step-toggle">▾</div>
+    </div>
+    <div class="step-body">
+      <div class="step-content">
+        <p class="lead">Чтобы деплоить приложения <strong>на этот же сервер</strong>, нужно добавить его в Coolify как целевой сервер. SSH-ключ Coolify уже добавлен скриптом — остаётся только заполнить форму.</p>
+
+        <p><strong>Внутри Coolify (в браузере):</strong></p>
+        <ol style="margin: 4px 0 14px 22px; color: var(--text-dim); font-size: 15px;">
+          <li>Перейди в <strong>Settings → Servers → Add Server</strong>.</li>
+          <li>Выбери опцию <strong>«This Machine»</strong>.</li>
+          <li>Заполни поля:
+            <ul style="margin-top: 6px;">
+              <li><strong>User:</strong> <code>myuser</code> (имя из шага 3, <strong>не</strong> root)</li>
+              <li><strong>Port:</strong> <code>22</code></li>
+              <li><strong>IP:</strong> <code>host.docker.internal</code></li>
+            </ul>
+          </li>
+          <li>Нажми <strong>Validate Server</strong>.</li>
+        </ol>
+
+        <div class="callout callout-success">
+          <span class="callout-icon">✓</span>
+          <div>Coolify готов к работе. Можно создавать проекты, подключать репозитории и деплоить.</div>
+        </div>
+
+        <button class="mark-done">Закончил</button>
+      </div>
+    </div>
+  </article>
+
+  <!-- ============ TROUBLESHOOTING ============ -->
+  <div class="section-header">
+    <h2>Troubleshooting</h2>
+    <p>Самые частые проблемы и быстрые решения.</p>
+  </div>
+
+  <div class="trouble">
+    <div class="trouble-header">
+      <span class="trouble-icon">⚠</span>
+      <div class="trouble-title">localhost:8000 не открывается в браузере</div>
+      <span class="trouble-toggle">▾</span>
+    </div>
+    <div class="trouble-body">
+      <div class="trouble-content">
+        <p>Скорее всего, SSH-туннель оборвался. Проверь, что окно из шага 7 всё ещё открыто и не выдало ошибок.</p>
+        <p><strong>Проверить активные SSH процессы на порт 8000:</strong></p>
+
+        <div class="os-content active" data-os="macos">
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · macOS</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ps</span> aux | <span class="tok-cmd">grep</span> <span class="tok-string">"ssh.*8000"</span></pre>
+          </div>
+        </div>
+        <div class="os-content" data-os="linux">
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · Linux</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ps</span> aux | <span class="tok-cmd">grep</span> <span class="tok-string">"ssh.*8000"</span></pre>
+          </div>
+        </div>
+        <div class="os-content" data-os="windows">
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">powershell · Windows</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">Get-NetTCPConnection</span> <span class="tok-flag">-LocalPort</span> 8000</pre>
+          </div>
+        </div>
+
+        <p>Если ничего нет — переподключись:</p>
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">bash / powershell</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh</span> coolify-server</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="trouble">
+    <div class="trouble-header">
+      <span class="trouble-icon">⚠</span>
+      <div class="trouble-title">Permission denied (publickey) при ssh</div>
+      <span class="trouble-toggle">▾</span>
+    </div>
+    <div class="trouble-body">
+      <div class="trouble-content">
+        <p>Сервер не принимает твой ключ. Возможные причины:</p>
+        <ol style="margin: 4px 0 10px 22px; color: var(--text-dim); font-size: 14px;">
+          <li>В <code>cloud-init-coolify.yaml</code> вставлен не тот ключ или с лишними пробелами/переносами.</li>
+          <li>В <code>~/.ssh/config</code> указан неверный путь к приватному ключу (<code>IdentityFile</code>).</li>
+          <li>На Linux/macOS у файла ключа неправильные права. Исправь:</li>
+        </ol>
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">bash · macOS/Linux</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">chmod</span> 600 ~/.ssh/id_ed25519_vps
+<span class="tok-cmd">chmod</span> 644 ~/.ssh/id_ed25519_vps.pub</pre>
+        </div>
+        <p>Если не помогло — посмотри подробный лог:</p>
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">bash / powershell</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh</span> <span class="tok-flag">-vvv</span> coolify-server</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="trouble">
+    <div class="trouble-header">
+      <span class="trouble-icon">⚠</span>
+      <div class="trouble-title">REMOTE HOST IDENTIFICATION HAS CHANGED!</div>
+      <span class="trouble-toggle">▾</span>
+    </div>
+    <div class="trouble-body">
+      <div class="trouble-content">
+        <p>Это случается, если ты пересоздал сервер с тем же IP. SSH помнит старый «отпечаток» и боится подмены. Удали запись:</p>
+
+        <div class="os-content active" data-os="macos">
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · macOS</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh-keygen</span> <span class="tok-flag">-R</span> <span class="tok-var">YOUR_SERVER_IP</span>
+<span class="tok-cmd">ssh-keygen</span> <span class="tok-flag">-R</span> coolify-server</pre>
+          </div>
+        </div>
+        <div class="os-content" data-os="linux">
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">bash · Linux</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh-keygen</span> <span class="tok-flag">-R</span> <span class="tok-var">YOUR_SERVER_IP</span>
+<span class="tok-cmd">ssh-keygen</span> <span class="tok-flag">-R</span> coolify-server</pre>
+          </div>
+        </div>
+        <div class="os-content" data-os="windows">
+          <div class="code-block">
+            <div class="code-block-header"><span class="lang">powershell · Windows</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">ssh-keygen</span> <span class="tok-flag">-R</span> <span class="tok-var">YOUR_SERVER_IP</span>
+<span class="tok-cmd">ssh-keygen</span> <span class="tok-flag">-R</span> coolify-server</pre>
+          </div>
+        </div>
+
+        <p>Замени <span class="placeholder">YOUR_SERVER_IP</span> на реальный IP. После этого можно подключаться заново.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="trouble">
+    <div class="trouble-header">
+      <span class="trouble-icon">⚠</span>
+      <div class="trouble-title">Порт 8000 случайно открыт наружу</div>
+      <span class="trouble-toggle">▾</span>
+    </div>
+    <div class="trouble-body">
+      <div class="trouble-content">
+        <p>На сервере выполни:</p>
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">bash · на сервере</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">docker</span> ps <span class="tok-flag">--format</span> <span class="tok-string">"table {{.Names}}\t{{.Ports}}"</span> | <span class="tok-cmd">grep</span> coolify</pre>
+        </div>
+        <p>Должно быть <code>127.0.0.1:8000-&gt;8080/tcp</code>. Если видишь <code>0.0.0.0:8000</code> — конфиг Coolify не применился. Смотри лог:</p>
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">bash · на сервере</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">cat</span> /var/log/coolify-install.log | <span class="tok-cmd">tail</span> <span class="tok-flag">-50</span></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="trouble">
+    <div class="trouble-header">
+      <span class="trouble-icon">⚠</span>
+      <div class="trouble-title">Coolify висит / не отвечает после установки</div>
+      <span class="trouble-toggle">▾</span>
+    </div>
+    <div class="trouble-body">
+      <div class="trouble-content">
+        <p>Подключись по SSH к серверу и перезапусти контейнер:</p>
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">bash · на сервере</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">cd</span> /data/coolify/source
+<span class="tok-cmd">sudo</span> docker compose <span class="tok-flag">-f</span> docker-compose.yml <span class="tok-flag">-f</span> docker-compose.prod.yml restart coolify</pre>
+        </div>
+        <p>Посмотреть свежие логи:</p>
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">bash · на сервере</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">tail</span> <span class="tok-flag">-f</span> /var/log/coolify-install.log</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="trouble">
+    <div class="trouble-header">
+      <span class="trouble-icon">⚠</span>
+      <div class="trouble-title">Validate Server (This Machine) фейлится</div>
+      <span class="trouble-toggle">▾</span>
+    </div>
+    <div class="trouble-body">
+      <div class="trouble-content">
+        <p>Проверь, что:</p>
+        <ol style="margin: 4px 0 10px 22px; color: var(--text-dim); font-size: 14px;">
+          <li><strong>User</strong> — это имя из cloud-init (не <code>root</code>).</li>
+          <li><strong>IP</strong> — именно <code>host.docker.internal</code>, без <code>http://</code>.</li>
+          <li>Порт <code>22</code>, не другой.</li>
+        </ol>
+        <p>На сервере убедись, что Coolify-ключ есть в authorized_keys:</p>
+        <div class="code-block">
+          <div class="code-block-header"><span class="lang">bash · на сервере</span><button class="copy-btn">Копировать</button></div>
+<pre><span class="tok-cmd">cat</span> ~/.ssh/authorized_keys | <span class="tok-cmd">grep</span> coolify</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FOOTER -->
+  <div class="footer">
+    <p>
+      <a href="https://coolify.io/docs" target="_blank" rel="noopener">Coolify Docs</a>·
+      <a href="https://github.com/coollabsio/coolify" target="_blank" rel="noopener">GitHub</a>·
+      <a href="https://discord.gg/coolify" target="_blank" rel="noopener">Discord</a>
+    </p>
+    <p style="margin-top: 10px;">Прогресс сохраняется автоматически в браузере.</p>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  // ===== TABS =====
+  const tabs = document.querySelectorAll('.tab');
+  const osContents = document.querySelectorAll('.os-content');
+
+  function setOS(os) {
+    tabs.forEach(t => t.classList.toggle('active', t.dataset.os === os));
+    osContents.forEach(c => c.classList.toggle('active', c.dataset.os === os));
+    try { localStorage.setItem('coolify-os', os); } catch (e) {}
+  }
+
+  tabs.forEach(t => t.addEventListener('click', () => setOS(t.dataset.os)));
+
+  // Detect OS on first load
+  let savedOS = null;
+  try { savedOS = localStorage.getItem('coolify-os'); } catch (e) {}
+  if (!savedOS) {
+    const ua = navigator.userAgent.toLowerCase();
+    if (ua.includes('mac')) savedOS = 'macos';
+    else if (ua.includes('win')) savedOS = 'windows';
+    else if (ua.includes('linux')) savedOS = 'linux';
+    else savedOS = 'macos';
+  }
+  setOS(savedOS);
+
+  // ===== STEPS: open/close + mark done =====
+  const steps = document.querySelectorAll('.step');
+  const total = steps.length;
+  document.getElementById('progressTotal').textContent = total;
+
+  function getDone() {
+    try {
+      return JSON.parse(localStorage.getItem('coolify-done') || '[]');
+    } catch (e) { return []; }
+  }
+  function setDone(arr) {
+    try { localStorage.setItem('coolify-done', JSON.stringify(arr)); } catch (e) {}
+  }
+
+  function updateProgress() {
+    const done = getDone();
+    document.getElementById('progressCount').textContent = done.length;
+    document.getElementById('progressFill').style.width = (done.length / total * 100) + '%';
+  }
+
+  // Apply saved state
+  const doneInit = getDone();
+  steps.forEach(step => {
+    const num = step.dataset.step;
+    if (doneInit.includes(num)) {
+      step.classList.add('completed');
+      step.classList.remove('open');
+    }
+  });
+  updateProgress();
+
+  steps.forEach(step => {
+    const header = step.querySelector('.step-header');
+    header.addEventListener('click', (e) => {
+      step.classList.toggle('open');
+    });
+
+    const btn = step.querySelector('.mark-done');
+    if (btn) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const num = step.dataset.step;
+        let done = getDone();
+        if (step.classList.contains('completed')) {
+          step.classList.remove('completed');
+          done = done.filter(x => x !== num);
+        } else {
+          step.classList.add('completed');
+          step.classList.remove('open');
+          if (!done.includes(num)) done.push(num);
+          // Open next step
+          const next = step.nextElementSibling;
+          if (next && next.classList.contains('step')) {
+            next.classList.add('open');
+            // Wait for the previous step's collapse animation to fully finish,
+            // then scroll to the header of the next step accounting for sticky tabs.
+            setTimeout(() => {
+              const STICKY_OFFSET = 90; // sticky tabs (~74px) + breathing room
+              const rect = next.getBoundingClientRect();
+              const targetY = window.scrollY + rect.top - STICKY_OFFSET;
+              window.scrollTo({ top: targetY, behavior: 'smooth' });
+            }, 380);
+          }
+        }
+        setDone(done);
+        updateProgress();
+      });
+    }
+  });
+
+  // ===== TROUBLESHOOTING: open/close =====
+  document.querySelectorAll('.trouble').forEach(t => {
+    t.querySelector('.trouble-header').addEventListener('click', () => {
+      t.classList.toggle('open');
+    });
+  });
+
+  // ===== COPY BUTTONS =====
+  document.querySelectorAll('.copy-btn').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const block = btn.closest('.code-block');
+      const pre = block.querySelector('pre');
+      const text = pre.innerText;
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = '✓ Скопировано';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove('copied');
+        }, 1500);
+      } catch (err) {
+        // Fallback
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        btn.textContent = '✓ Скопировано';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = 'Копировать';
+          btn.classList.remove('copied');
+        }, 1500);
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>

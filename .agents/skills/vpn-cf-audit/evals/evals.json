@@ -1,0 +1,42 @@
+{
+  "skill_name": "vpn-cf-audit",
+  "evals": [
+    {
+      "id": 1,
+      "name": "full_chain_audit_with_active_happ",
+      "prompt": "/vpn-verify проверь полную цепочку прохождения трафика к нашему серверу 132.243.29.40, пинги, таймауты и Cloudflare туннели без отключения Happ",
+      "expected_output": "Полный аудит по 4 итерациям, Evidence Ledger с замерами TCP/TLS хэндшейков, статусом Xray/Cloudflared, доступностью Gemini и подтверждением, что Happ не отключался.",
+      "assertions": [
+        "happ_zero_downtime_maintained",
+        "all_4_iterations_covered",
+        "tcp_handshake_ports_checked",
+        "gemini_api_reachability_verified",
+        "evidence_ledger_rendered"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "gemini_antigravity_streaming_stress_test",
+      "prompt": "/vpn-verify --gemini почему у меня периодически зависает стриминг ответа в Antigravity и отваливается Gemini?",
+      "expected_output": "Целевой анализ проблемы 100-секундного таймаута Cloudflare, MTU фрагментации в туннеле WireGuard WARP (1280 vs 1500), согласования ALPN h2 и утечек DNS на 77.88.8.8 с пошаговыми фиксами.",
+      "assertions": [
+        "cloudflare_100s_timeout_explained",
+        "mtu_1280_rule_specified",
+        "dns_leak_yandex_flagged",
+        "alpn_h2_analyzed"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "vps_reality_and_ports_diagnostics",
+      "prompt": "Проверь сервер 132.243.29.40, порты 443 и 2053, маскировку Reality под yahoo.com и работу BBR",
+      "expected_output": "SSH-диагностика сервера 132.243.29.40 через verify_vps.py, проверка статуса сервисов, слушающих портов, параметров sysctl BBR и валидности Reality dest.",
+      "assertions": [
+        "ssh_vps_inspected",
+        "reality_ports_443_2053_verified",
+        "bbr_status_reported",
+        "xray_config_analyzed"
+      ]
+    }
+  ]
+}

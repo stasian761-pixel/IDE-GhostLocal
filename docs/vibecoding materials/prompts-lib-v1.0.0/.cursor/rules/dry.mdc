@@ -1,0 +1,78 @@
+---
+alwaysApply: true
+---
+# DRY — Don't Repeat Yourself
+
+## General Rule
+
+If the same logic appears in **2+ places** — extract it. The threshold is low because this codebase has tightly coupled domains (billing, AI, auth) where divergence causes bugs.
+
+## Where to Put Shared Code
+
+| What | Where |
+|---|---|
+| Plan/credit checks | `server/lib/plan-gate.ts` |
+| AI model factory (OpenRouter client) | `server/lib/ai.ts` |
+| Prisma client singleton | `server/lib/db.ts` |
+| Zod enum schemas (Role, Plan, Style) | `lib/schemas/contract.ts` |
+| Date/deadline utilities | `lib/utils/date.ts` |
+| S3 upload/download helpers | `server/lib/storage.ts` |
+| Error factories (TRPCError wrappers) | `server/lib/errors.ts` |
+| UI utility: `cn()` | `lib/utils.ts` |
+
+## tRPC: Extract Shared Procedure Logic
+
+```typescript
+// ❌ BAD — same userId scoping repeated in every procedure
+const contract = await db.contract.findUniqueOrThrow({
+  where: { id: input.contractId, userId: ctx.session.user.id },
+});
+// ... 10 procedures later, same 3 lines
+
+// ✅ GOOD — shared helper
+// server/lib/contract-queries.ts
+export async function getContractForUser(contractId: string, userId: string) {
+  return db.contract.findUniqueOrThrow({
+    where: { id: contractId, userId },
+  });
+}
+```
+
+## React: Extract Repeated UI Patterns
+
+When the same markup + logic appears in 2+ components — extract a component or hook.
+
+```tsx
+// ❌ BAD — risk badge rendered identically in 3 places
+<span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", {
+  "bg-green-100 text-green-800": risk === "low",
+  "bg-yellow-100 text-yellow-800": risk === "medium",
+  "bg-red-100 text-red-800": risk === "high",
+})}>
+  {riskLabel[risk]}
+</span>
+
+// ✅ GOOD — one component
+// components/ui/risk-badge.tsx
+export function RiskBadge({ level }: { level: "low" | "medium" | "high" }) { ... }
+```
+
+## AI Calls: Never Construct the OpenRouter Client Twice
+
+```typescript
+// ❌ BAD — client created inline in every function
+const openrouter = createOpenAI({ baseURL: "...", apiKey: process.env.OPENROUTER_API_KEY });
+const model = openrouter("anthropic/claude-sonnet-4-6");
+
+// ✅ GOOD — import from shared module
+// server/lib/ai.ts
+export const claudeSonnet = openrouter("anthropic/claude-sonnet-4-6");
+export const geminiFlash = openrouter("google/gemini-2.0-flash-001");
+```
+
+## Exception: Don't Over-Abstract
+
+Don't extract if:
+- Used only once and unlikely to be reused
+- The abstraction makes the code harder to read than the duplication
+- It couples two unrelated domains just to save lines

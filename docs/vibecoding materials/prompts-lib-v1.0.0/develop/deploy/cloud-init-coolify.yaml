@@ -1,0 +1,470 @@
+#cloud-config
+# =============================================================================
+# Cloud-init: Security + Coolify for Timeweb Cloud (ASCII only version)
+# =============================================================================
+#
+# WARNING: REPLACE REQUIRED:
+# 1. myuser -> your username (in users and final_message sections)
+# 2. YOUR_SSH_PUBLIC_KEY_HERE -> your SSH public key (in ssh_authorized_keys)
+#
+# KEY: OPTIONAL (to avoid Docker Hub rate limit):
+# 3. DOCKERHUB_USERNAME and DOCKERHUB_PASSWORD in "Docker Hub auth" section
+#    If not filled - will work, but with Docker Hub rate limit
+#    Create token: https://hub.docker.com/settings/security
+#
+# How to create and get your SSH key:
+#   ssh-keygen -t ed25519 -C "your_email@example.com" -f ~/.ssh/id_ed25519_vps
+#   cat ~/.ssh/id_ed25519_vps.pub
+#
+# Should look like:
+#   ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... your_email@example.com
+# =============================================================================
+
+users:
+  - name: myuser                          # <- Replace with your username
+    groups: [sudo, docker]
+    shell: /bin/bash
+    sudo: ['ALL=(ALL) NOPASSWD:ALL']
+    lock_passwd: true
+    ssh_authorized_keys:                  # <- INSERT YOUR PUBLIC SSH KEY
+      - YOUR_SSH_PUBLIC_KEY_HERE
+
+
+ssh_pwauth: false
+disable_root: true
+
+package_update: true
+package_upgrade: true
+
+packages:
+  - ufw
+  - fail2ban
+  - unattended-upgrades
+  - curl
+  - wget
+  - git
+  - htop
+
+write_files:
+  # Fail2ban
+  - path: /etc/fail2ban/jail.local
+    content: |
+      [DEFAULT]
+      bantime = 3600
+      findtime = 600
+      maxretry = 3
+      banaction = ufw
+      
+      [sshd]
+      enabled = true
+      port = ssh
+      logpath = /var/log/auth.log
+      maxretry = 3
+    permissions: '0644'
+
+  # Sysctl hardening
+  - path: /etc/sysctl.d/99-security.conf
+    content: |
+      net.ipv4.conf.all.rp_filter = 1
+      net.ipv4.conf.all.accept_redirects = 0
+      net.ipv4.conf.all.send_redirects = 0
+      net.ipv4.tcp_syncookies = 1
+      net.ipv4.icmp_echo_ignore_broadcasts = 1
+    permissions: '0644'
+
+  # SSH hardening
+  - path: /etc/ssh/sshd_config.d/99-hardening.conf
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      MaxAuthTries 3
+      X11Forwarding no
+    permissions: '0644'
+
+  # ==========================================================================
+  # Auto-upgrades (security updates only) - OPTIONAL, can be removed
+  # ==========================================================================
+  # To disable: delete from this comment to "# === END AUTO-UPGRADES ==="
+  # Also remove "unattended-upgrades" from packages section above
+  #
+  # Why enabled by default:
+  #   - Only security patches, not major upgrades
+  #   - Ubuntu LTS updates are well-tested
+  #   - Unpatched server is a bigger risk than rare update issues
+  # Risk: Very rarely a security patch may require reboot
+  # To disable later: sudo dpkg-reconfigure unattended-upgrades
+  # --------------------------------------------------------------------------
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    permissions: '0644'
+  # === END AUTO-UPGRADES ===
+
+runcmd:
+  # Sysctl
+  - sysctl -p /etc/sysctl.d/99-security.conf
+  
+  # UFW Firewall
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow 22/tcp
+  - ufw allow 80/tcp
+  - ufw allow 443/tcp
+  # Port 8000 NOT open - access only via SSH tunnel
+  - ufw --force enable
+  
+  # Fail2ban
+  - systemctl enable fail2ban
+  - systemctl restart fail2ban
+  
+  # SSH
+  - systemctl restart sshd
+  
+  # Add host.docker.internal for Coolify "This Machine" (Linux doesn't have it by default)
+  - echo "127.0.0.1 host.docker.internal" >> /etc/hosts
+  
+  # ==============================================================
+  # Docker installation (BEFORE Coolify for login capability)
+  # ==============================================================
+  - |
+    echo "=== Docker installation ===" > /var/log/docker-install.log
+    date >> /var/log/docker-install.log
+    
+    if ! command -v docker &> /dev/null; then
+      echo "Installing Docker..." >> /var/log/docker-install.log
+      curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+      sh /tmp/get-docker.sh >> /var/log/docker-install.log 2>&1
+      rm /tmp/get-docker.sh
+      echo "OK: Docker installed" >> /var/log/docker-install.log
+    else
+      echo "WARNING: Docker already installed" >> /var/log/docker-install.log
+    fi
+    
+    date >> /var/log/docker-install.log
+  
+  # ==============================================================
+  # Docker Hub authorization (optional)
+  # ==============================================================
+  - |
+    # Docker Hub credentials (to avoid rate limit)
+    # OPTIONAL: Replace empty strings with your credentials
+    # Create token: https://hub.docker.com/settings/security
+    # If left empty - will work with Docker Hub rate limit
+    DOCKERHUB_USERNAME=""  # Replace with "your_dockerhub_username" or leave ""
+    DOCKERHUB_PASSWORD=""  # Replace with password or token (token recommended)
+    
+    echo "=== Docker Hub login ===" > /var/log/docker-login.log
+    date >> /var/log/docker-login.log
+    
+    if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_PASSWORD" ]; then
+      echo "Logging into Docker Hub..." >> /var/log/docker-login.log
+      echo "$DOCKERHUB_PASSWORD" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin >> /var/log/docker-login.log 2>&1
+      if [ $? -eq 0 ]; then
+        echo "OK: Docker Hub login successful" >> /var/log/docker-login.log
+        docker info | grep Username >> /var/log/docker-login.log 2>&1
+      else
+        echo "ERROR: Docker Hub login failed" >> /var/log/docker-login.log
+      fi
+    else
+      echo "WARNING: Docker Hub credentials not provided, skipping login" >> /var/log/docker-login.log
+      echo "   This may cause rate limit issues when pulling images" >> /var/log/docker-login.log
+    fi
+    
+    date >> /var/log/docker-login.log
+  
+  # ==============================================================
+  # Coolify installation with retry logic
+  # ==============================================================
+  - |
+    echo "=== Coolify installation started ===" > /var/log/coolify-install.log
+    date >> /var/log/coolify-install.log
+    
+    # Wait 5 seconds for system stabilization
+    sleep 5
+    
+    # Installation attempt with retry (up to 3 times)
+    MAX_RETRIES=3
+    RETRY_COUNT=0
+    SUCCESS=false
+    
+    while [ $RETRY_COUNT -lt $MAX_RETRIES ] && [ "$SUCCESS" = "false" ]; do
+      RETRY_COUNT=$((RETRY_COUNT + 1))
+      echo "Attempt $RETRY_COUNT of $MAX_RETRIES..." >> /var/log/coolify-install.log
+      
+      if curl -fsSL https://cdn.coollabs.io/coolify/install.sh | bash >> /var/log/coolify-install.log 2>&1; then
+        SUCCESS=true
+        echo "OK: Coolify installed successfully on attempt $RETRY_COUNT" >> /var/log/coolify-install.log
+      else
+        echo "ERROR: Attempt $RETRY_COUNT failed" >> /var/log/coolify-install.log
+        if [ $RETRY_COUNT -lt $MAX_RETRIES ]; then
+          echo "Waiting 30 seconds before retry..." >> /var/log/coolify-install.log
+          sleep 30
+        fi
+      fi
+    done
+    
+    if [ "$SUCCESS" = "false" ]; then
+      echo "ERROR: Coolify installation failed after $MAX_RETRIES attempts" >> /var/log/coolify-install.log
+      echo "Please install manually: curl -fsSL https://cdn.coollabs.io/coolify/install.sh | bash" >> /var/log/coolify-install.log
+    fi
+    
+    date >> /var/log/coolify-install.log
+    echo "=== Coolify installation finished ===" >> /var/log/coolify-install.log
+  
+  # ==============================================================
+  # Fix permissions for Coolify deployments
+  # (Coolify helper container needs write access to /data/coolify)
+  # ==============================================================
+  - |
+    echo "=== Fixing Coolify permissions ===" >> /var/log/coolify-install.log
+    date >> /var/log/coolify-install.log
+    
+    if [ -d /data/coolify ]; then
+      # Give full write permissions to /data/coolify for helper container
+      # This is required because Coolify uses: sudo echo '...' | tee file
+      # where tee runs without sudo and needs write access
+      chmod -R 777 /data/coolify
+      echo "OK: Set chmod -R 777 /data/coolify" >> /var/log/coolify-install.log
+    else
+      echo "WARNING: /data/coolify not found, skipping permissions fix" >> /var/log/coolify-install.log
+    fi
+    
+    date >> /var/log/coolify-install.log
+    echo "=== Coolify permissions fixed ===" >> /var/log/coolify-install.log
+  
+  # ==============================================================
+  # Configure Coolify for localhost-only access
+  # (secure access only via SSH tunnel)
+  # ==============================================================
+  - |
+    echo "=== Configuring Coolify for localhost only ===" >> /var/log/coolify-install.log
+    date >> /var/log/coolify-install.log
+    
+    # Wait for Coolify to fully start (with check)
+    MAX_WAIT=60
+    WAIT_COUNT=0
+    echo "Waiting for docker-compose.prod.yml to be created..." >> /var/log/coolify-install.log
+    
+    while [ $WAIT_COUNT -lt $MAX_WAIT ] && [ ! -f /data/coolify/source/docker-compose.prod.yml ]; do
+      sleep 1
+      WAIT_COUNT=$((WAIT_COUNT + 1))
+    done
+    
+    if [ ! -f /data/coolify/source/docker-compose.prod.yml ]; then
+      echo "WARNING: docker-compose.prod.yml not found after waiting ${MAX_WAIT}s" >> /var/log/coolify-install.log
+      echo "   Skipping localhost configuration" >> /var/log/coolify-install.log
+      exit 0
+    fi
+    
+    echo "Found docker-compose.prod.yml after ${WAIT_COUNT}s" >> /var/log/coolify-install.log
+    
+    # File exists, continue configuration
+    if [ -f /data/coolify/source/docker-compose.prod.yml ]; then
+      echo "Found docker-compose.prod.yml, modifying..." >> /var/log/coolify-install.log
+      
+      # Make backup
+      cp /data/coolify/source/docker-compose.prod.yml /data/coolify/source/docker-compose.prod.yml.backup
+      
+      # Change port to localhost only (127.0.0.1:8000 instead of 0.0.0.0:8000)
+      sed -i 's/- "${APP_PORT:-8000}:8080"/- "127.0.0.1:${APP_PORT:-8000}:8080"/' /data/coolify/source/docker-compose.prod.yml
+      
+      # Check that replacement was successful
+      if grep -q '127.0.0.1:${APP_PORT:-8000}' /data/coolify/source/docker-compose.prod.yml; then
+        echo "OK: Port binding changed to localhost" >> /var/log/coolify-install.log
+      else
+        echo "ERROR: Failed to modify port binding, sed replacement didn't work" >> /var/log/coolify-install.log
+        echo "WARNING: Coolify will be accessible from outside!" >> /var/log/coolify-install.log
+        exit 1
+      fi
+      
+      echo "Modified docker-compose.prod.yml:" >> /var/log/coolify-install.log
+      grep -A 2 "ports:" /data/coolify/source/docker-compose.prod.yml >> /var/log/coolify-install.log
+      
+      # Restart Coolify with new settings
+      echo "Restarting Coolify with new configuration..." >> /var/log/coolify-install.log
+      
+      if cd /data/coolify/source 2>/dev/null; then
+        docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate coolify >> /var/log/coolify-install.log 2>&1
+        
+        if [ $? -eq 0 ]; then
+          # Wait for container to start and check healthcheck
+          echo "Waiting for Coolify to become healthy..." >> /var/log/coolify-install.log
+          sleep 10
+          
+          # Check that container is running on correct port
+          if docker ps --format "{{.Names}}\t{{.Ports}}" | grep -q "coolify.*127.0.0.1:8000"; then
+            echo "OK: Coolify configured for localhost only (127.0.0.1:8000)" >> /var/log/coolify-install.log
+            echo "   Container is running and healthy" >> /var/log/coolify-install.log
+            echo "   Access via SSH tunnel: ssh -L 8000:localhost:8000 user@server" >> /var/log/coolify-install.log
+          else
+            echo "WARNING: Coolify started but port binding verification failed" >> /var/log/coolify-install.log
+            echo "   Check manually: docker ps | grep coolify" >> /var/log/coolify-install.log
+          fi
+        else
+          echo "ERROR: Failed to restart Coolify with docker compose" >> /var/log/coolify-install.log
+        fi
+      else
+        echo "ERROR: Cannot cd to /data/coolify/source" >> /var/log/coolify-install.log
+      fi
+    else
+      echo "WARNING: docker-compose.prod.yml not found, skipping configuration" >> /var/log/coolify-install.log
+    fi
+    
+    date >> /var/log/coolify-install.log
+    echo "=== Coolify localhost configuration finished ===" >> /var/log/coolify-install.log
+  
+  # ==============================================================
+  # Configure Docker network for Coolify SSH access to host
+  # ==============================================================
+  - |
+    echo "=== Configuring Docker network for Coolify SSH access ===" >> /var/log/coolify-install.log
+    date >> /var/log/coolify-install.log
+    
+    # Wait for coolify network to be created
+    sleep 5
+    
+    # Get gateway IP of coolify network
+    COOLIFY_GATEWAY=$(docker network inspect coolify | grep '"Gateway"' | head -1 | awk -F'"' '{print $4}')
+    echo "Coolify network gateway: $COOLIFY_GATEWAY" >> /var/log/coolify-install.log
+    
+    if [ -n "$COOLIFY_GATEWAY" ]; then
+      # Modify docker-compose.yml to use correct gateway instead of host-gateway
+      sed -i "s/host.docker.internal:host-gateway/host.docker.internal:$COOLIFY_GATEWAY/g" /data/coolify/source/docker-compose.yml
+      
+      echo "OK: Updated docker-compose.yml with gateway: $COOLIFY_GATEWAY" >> /var/log/coolify-install.log
+      
+      # Get coolify subnet for firewall rule
+      COOLIFY_SUBNET=$(docker network inspect coolify | grep '"Subnet"' | head -1 | awk -F'"' '{print $4}')
+      echo "Coolify network subnet: $COOLIFY_SUBNET" >> /var/log/coolify-install.log
+      
+      # Allow SSH access from Docker coolify network
+      if [ -n "$COOLIFY_SUBNET" ]; then
+        # UFW rule (for easy management)
+        ufw allow from $COOLIFY_SUBNET to any port 22
+        # iptables rule (at the beginning of chain for reliability)
+        iptables -I INPUT -s $COOLIFY_SUBNET -j ACCEPT
+        echo "OK: Added firewall rules for Coolify subnet: $COOLIFY_SUBNET" >> /var/log/coolify-install.log
+      fi
+      
+      # Restart Coolify with new settings (force-recreate to apply extra_hosts)
+      cd /data/coolify/source
+      docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate coolify >> /var/log/coolify-install.log 2>&1
+      
+      # Wait for container to start
+      sleep 10
+      
+      echo "OK: Coolify restarted with new network configuration" >> /var/log/coolify-install.log
+    else
+      echo "WARNING: Failed to modify docker-compose.yml" >> /var/log/coolify-install.log
+    fi
+    
+    date >> /var/log/coolify-install.log
+    echo "=== Docker network configuration finished ===" >> /var/log/coolify-install.log
+  
+  # ==============================================================
+  # Add Coolify SSH key to authorized_keys for "This Machine"
+  # ==============================================================
+  - |
+    echo "=== Adding Coolify SSH key to authorized_keys ===" >> /var/log/coolify-install.log
+    date >> /var/log/coolify-install.log
+    
+    # Wait for Coolify to create its key
+    sleep 5
+    
+    # Find Coolify key (name is generated randomly)
+    COOLIFY_KEY_FILE=$(ls /data/coolify/ssh/keys/ssh_key@* 2>/dev/null | head -1)
+    
+    if [ -n "$COOLIFY_KEY_FILE" ] && [ -f "$COOLIFY_KEY_FILE" ]; then
+      echo "Found Coolify SSH key: $COOLIFY_KEY_FILE" >> /var/log/coolify-install.log
+      
+      # Extract public key from private
+      COOLIFY_PUBLIC_KEY=$(ssh-keygen -y -f "$COOLIFY_KEY_FILE")
+      
+      if [ -n "$COOLIFY_PUBLIC_KEY" ]; then
+        # Get username from users section
+        SSH_USER=$(awk '/^users:/,/^[^ ]/ {if ($1 == "name:" && $2 != "") print $2}' /etc/cloud/cloud.cfg.d/99-installer.cfg 2>/dev/null | head -1)
+        
+        # If not found - try other methods
+        if [ -z "$SSH_USER" ]; then
+          SSH_USER=$(getent passwd 1000 | cut -d: -f1)
+        fi
+        
+        echo "Target user: $SSH_USER" >> /var/log/coolify-install.log
+        
+        # Add key to target user's authorized_keys
+        if [ -n "$SSH_USER" ] && id "$SSH_USER" &>/dev/null; then
+          USER_HOME=$(getent passwd "$SSH_USER" | cut -d: -f6)
+          
+          # Check that key doesn't exist yet
+          if ! grep -q "$COOLIFY_PUBLIC_KEY" "$USER_HOME/.ssh/authorized_keys" 2>/dev/null; then
+            echo "$COOLIFY_PUBLIC_KEY coolify" >> "$USER_HOME/.ssh/authorized_keys"
+            echo "OK: Added Coolify public key to $USER_HOME/.ssh/authorized_keys" >> /var/log/coolify-install.log
+          else
+            echo "WARNING: Coolify public key already exists in authorized_keys" >> /var/log/coolify-install.log
+          fi
+        else
+          echo "ERROR: Could not determine target user" >> /var/log/coolify-install.log
+        fi
+      else
+        echo "ERROR: Failed to extract public key from $COOLIFY_KEY_FILE" >> /var/log/coolify-install.log
+      fi
+    else
+      echo "WARNING: Coolify SSH key not found in /data/coolify/ssh/keys/" >> /var/log/coolify-install.log
+    fi
+    
+    date >> /var/log/coolify-install.log
+    echo "=== Coolify SSH key configuration finished ===" >> /var/log/coolify-install.log
+  
+  # Installation check
+  - |
+    echo "=== System status ===" >> /var/log/coolify-install.log
+    docker ps >> /var/log/coolify-install.log 2>&1 || echo "Docker not available" >> /var/log/coolify-install.log
+
+final_message: |
+  ============================================================
+   OK: Server ready!
+   
+   SECURITY: SSH ACCESS:
+      SSH key only - password authentication disabled
+      Connect: ssh myuser@YOUR_SERVER_IP
+   
+   SECURITY: COOLIFY ACCESS (only via SSH tunnel):
+   
+   Coolify configured on 127.0.0.1:8000 - accessible only from inside.
+   
+   1. Add to ~/.ssh/config (on your computer):
+      Host coolify-server
+          HostName YOUR_SERVER_IP
+          User myuser
+          IdentityFile ~/.ssh/id_ed25519_vps
+          LocalForward 8000 localhost:8000
+   
+   2. Connect:
+      ssh coolify-server
+   
+   3. Open in browser (while SSH connection is active):
+      http://localhost:8000
+   
+   NOTE: Check installation status:
+      cat /var/log/docker-install.log    (Docker install)
+      cat /var/log/docker-login.log      (Docker Hub login)
+      cat /var/log/coolify-install.log   (Coolify install + all settings)
+      docker ps                           (Containers - should be 127.0.0.1:8000)
+      docker exec coolify getent hosts host.docker.internal  (check host.docker.internal)
+   
+   SECURE: Port 8000 accessible only via localhost - secure!
+   
+   KEY: "This Machine" setup in Coolify (ALL AUTOMATIC!):
+      1. Open Coolify via SSH tunnel: http://localhost:8000
+      2. Settings -> Servers -> Choose Server Type -> "This Machine"
+      3. Specify: Port=22, User=myuser (your name)
+      4. Validate Server
+      
+   OK: Coolify SSH key already added to ~/.ssh/authorized_keys
+   OK: host.docker.internal already configured
+   OK: Docker network and firewall already configured
+   OK: /data/coolify permissions fixed (chmod 777 for helper container)
+   
+   Everything should work "out of the box"!
+  ============================================================

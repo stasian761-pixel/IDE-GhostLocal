@@ -1,0 +1,113 @@
+// Prisma-модели для хранения событий и suppression от Unisender Go.
+// Куда положить: добавь модели в существующий prisma/schema.prisma.
+
+// ─── Каждое событие из webhook'а ─────────────────────────────────────────────
+// Не "последний статус письма", а ИСТОРИЯ. Письмо может проходить
+// accepted → sent → delivered → opened → clicked, и каждый шаг — отдельная строка.
+//
+// Метрики (open-rate, click-rate, bounce-rate) считаются агрегацией по этой
+// таблице, а не отдельным полем в модели Email.
+
+model EmailEvent {
+  id String @id @default(cuid())
+
+  // Идентификаторы из Unisender Go
+  jobId       String   @map("job_id")
+  email       String
+  status      String   // delivered | opened | clicked | unsubscribed | subscribed | soft_bounced | hard_bounced | spam | accepted | sent
+  eventTime   DateTime @map("event_time") // event_time из webhook в UTC
+
+  // Контекст письма
+  campaignId  String?  @map("campaign_id") // global_metadata.campaign_id
+  userId      String?  @map("user_id")     // recipient.metadata.user_id если передавал
+  templateId  String?  @map("template_id")
+  tags        String[] // если передавал в email/send
+
+  // Метаданные
+  metadata    Json?    // recipient.metadata + global_metadata
+  url         String?  // для status="clicked" — на какую ссылку
+
+  // Детальная информация о доставке (если webhook регистрировался с delivery_info=1)
+  deliveryStatus    String?  @map("delivery_status")    // ok_delivered, err_user_unknown и т.д.
+  destinationResponse String? @map("destination_response") // ответ SMTP-сервера получателя
+  userAgent         String?  @map("user_agent")
+  ip                String?
+
+  // Метаданные нашей стороны
+  receivedAt  DateTime @default(now()) @map("received_at") // когда мы получили webhook
+
+  // Связь с User (опционально)
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@unique([jobId, email, status, eventTime])
+  @@index([email])
+  @@index([jobId])
+  @@index([campaignId])
+  @@index([eventTime])
+  @@index([userId])
+  @@map("email_events")
+}
+
+// ─── Локальный кэш suppression-list ──────────────────────────────────────────
+// Обновляется webhook'ами (unsubscribed, hard_bounced, spam) + cron sync с
+// `suppression/list`.
+//
+// Проверять перед отправкой: WHERE email = $1 AND active = true.
+// Если найдено — не отправлять (или показать форму "Точно?").
+
+model EmailSuppression {
+  id String @id @default(cuid())
+
+  email   String  @unique
+  cause   String  // unsubscribed | complained | unavailable | blocked | hard_bounced
+  source  String  // user | system | subscriber
+  reason  String? // для нашей внутренней пометки
+  active  Boolean @default(true)
+
+  // Метаданные
+  firstSeenAt   DateTime  @default(now()) @map("first_seen_at")
+  lastUpdatedAt DateTime  @updatedAt      @map("last_updated_at")
+  unsuppressedAt DateTime? @map("unsuppressed_at") // когда сняли (если сняли)
+
+  @@index([active])
+  @@index([cause])
+  @@map("email_suppressions")
+}
+
+// ─── (Опционально) сохранять отправки на нашей стороне ───────────────────────
+// Если нужно знать "сколько писем уходит, какие шаблоны популярны" — заведи
+// отдельную модель. Не дублируй то, что есть в Unisender Go (там 45 дней через
+// event-dump CSV).
+
+model EmailDelivery {
+  id String @id @default(cuid())
+
+  jobId       String   @unique @map("job_id")
+  recipients  String[] // email-адреса, которым реально отправили (без failed_emails)
+  failedEmails Json?   @map("failed_emails") // что вернулось в failed_emails
+  templateId  String?  @map("template_id")
+  campaignId  String?  @map("campaign_id")
+  tags        String[]
+  subject     String
+  fromEmail   String   @map("from_email")
+  fromName    String?  @map("from_name")
+
+  // Кто инициировал
+  triggeredBy String?  @map("triggered_by") // user.id, "system:cron", "system:event:user_registered"
+  idempotencyKey String? @unique @map("idempotency_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([campaignId])
+  @@index([createdAt])
+  @@index([templateId])
+  @@map("email_deliveries")
+}
+
+// ─── Расширение существующей модели User ─────────────────────────────────────
+// Добавь связь, если хочешь смотреть события писем для конкретного юзера.
+//
+// model User {
+//   ...
+//   emailEvents EmailEvent[]
+// }

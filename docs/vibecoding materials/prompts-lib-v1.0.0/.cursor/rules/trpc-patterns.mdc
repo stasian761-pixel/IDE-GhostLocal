@@ -1,0 +1,58 @@
+---
+description: tRPC architecture conventions — where business logic lives, validation, Route Handler exceptions
+alwaysApply: true
+---
+
+# tRPC Patterns
+
+## Business Logic Location
+
+All business logic goes through tRPC procedures, NOT Route Handlers.
+
+Route Handlers (`app/api/*/route.ts`) are allowed **only** for:
+- Webhook receivers: `/api/webhooks/robokassa`, `/api/webhooks/*`
+- Inngest endpoint: `/api/inngest`
+- File upload endpoint (multipart): `/api/upload`
+
+Everything else — use tRPC.
+
+```typescript
+// ❌ BAD — business logic in Route Handler
+// app/api/contracts/analyze/route.ts
+export async function POST(req: Request) {
+  const { contractId } = await req.json();
+  await analyzeContract(contractId); // should be in tRPC
+}
+
+// ✅ GOOD — tRPC procedure
+// server/routers/contract.ts
+export const contractRouter = router({
+  analyze: protectedProcedure
+    .input(z.object({ contractId: z.string().cuid() }))
+    .mutation(async ({ ctx, input }) => {
+      await inngest.send({ name: "contract.analyze", data: input });
+    }),
+});
+```
+
+## Input Validation
+
+Every tRPC procedure input **must** be validated with Zod. No raw `req.body` or untyped input.
+
+```typescript
+// ❌ BAD
+.mutation(async ({ input }) => { /* input is any */ })
+
+// ✅ GOOD
+.input(z.object({
+  contractId: z.string().cuid(),
+  role: z.enum(["client", "contractor", "investor", "partner"]),
+}))
+.mutation(async ({ input }) => { /* input is typed */ })
+```
+
+## Auth
+
+- `publicProcedure` — only for auth pages and public data
+- `protectedProcedure` — everything that requires a logged-in user
+- Never access `ctx.session` without using `protectedProcedure`

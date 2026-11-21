@@ -1,0 +1,64 @@
+---
+description: Zod schemas as source of truth — derive TypeScript types from Zod, never duplicate
+globs: "**/*.ts,**/*.tsx"
+alwaysApply: false
+---
+
+# Zod as Source of Truth
+
+## Rule
+
+TypeScript types for forms, API inputs, and domain objects are **derived from Zod schemas** via `z.infer<>`. Never define a type manually and then write a Zod schema that mirrors it.
+
+```typescript
+// ❌ BAD — type and schema are duplicated, can drift apart
+type AnalyzeInput = {
+  contractId: string;
+  role: "client" | "contractor" | "investor" | "partner";
+};
+const analyzeInputSchema = z.object({
+  contractId: z.string(),
+  role: z.enum(["client", "contractor", "investor", "partner"]),
+});
+
+// ✅ GOOD — single source, type is derived
+export const analyzeInputSchema = z.object({
+  contractId: z.string().cuid(),
+  role: z.enum(["client", "contractor", "investor", "partner"]),
+});
+export type AnalyzeInput = z.infer<typeof analyzeInputSchema>;
+```
+
+## Where Schemas Live
+
+- **tRPC input schemas** — inline in `.input(z.object({...}))` or in `server/schemas/`
+- **Form schemas** — in `lib/schemas/` or co-located with the form component
+- **Shared domain schemas** — in `lib/schemas/` (e.g., `PlanSchema`, `RoleSchema`, `StyleSchema`)
+
+## Shared Enums
+
+Define enum schemas once and reuse:
+
+```typescript
+// lib/schemas/contract.ts
+export const ContractRoleSchema = z.enum(["client", "contractor", "investor", "partner"]);
+export type ContractRole = z.infer<typeof ContractRoleSchema>;
+
+export const SummaryStyleSchema = z.enum(["formal", "plain", "investor"]);
+export type SummaryStyle = z.infer<typeof SummaryStyleSchema>;
+
+// "pack" is NOT a plan value — it's a one-time purchase that increments pack_balance.
+// The user's plan field stays "free" / "start" / "business" regardless of pack_balance.
+export const PlanSchema = z.enum(["free", "start", "business"]);
+export type Plan = z.infer<typeof PlanSchema>;
+```
+
+## react-hook-form Integration
+
+```typescript
+import { zodResolver } from "@hookform/resolvers/zod";
+
+const form = useForm<AnalyzeInput>({
+  resolver: zodResolver(analyzeInputSchema),
+});
+```

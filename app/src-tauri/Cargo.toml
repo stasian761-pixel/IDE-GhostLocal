@@ -1,0 +1,51 @@
+[package]
+name = "localghost-core"
+version = "0.1.0"
+description = "LocalGhost IDE Core Desktop Host"
+edition = "2021"
+
+[lib]
+name = "localghost_core"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "localghost"
+path = "src/main.rs"
+
+[dependencies]
+tauri = { version = "2.1.0", features = ["tray-icon", "image-ico"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.40", features = ["full"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_System_ProcessStatus",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "1.0"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+tokio-stream = "0.1"
+futures-util = "0.3"
+url = "2.5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+uuid = { version = "1.10", features = ["v4", "serde"] }
+rusqlite = { version = "0.32", features = ["bundled", "blob", "uuid", "chrono", "functions", "load_extension"] }
+r2d2 = "0.8"
+r2d2_sqlite = "0.25"
+zstd = "0.13"
+parking_lot = "0.12"
+portable-pty = "0.8"
+
+[build-dependencies]
+tauri-build = { version = "2.1.0", features = [] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

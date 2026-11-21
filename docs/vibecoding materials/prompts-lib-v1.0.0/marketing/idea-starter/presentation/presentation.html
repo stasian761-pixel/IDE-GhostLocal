@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Как найти идею проекта</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@400;600;800&family=Space+Grotesk:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0a0f0d;
+    --bg2:#0e1512;
+    --ink:#e9f3ef;
+    --muted:#7f928c;
+    --acc:#00ff9c;
+    --acc2:#39d0ff;
+    --warn:#ffd23f;
+    --bad:#ff5d6c;
+    --line:rgba(255,255,255,.10);
+    --card:rgba(255,255,255,.035);
+    --cam-w:clamp(300px,22vw,380px); /* ширина зоны под вебку справа */
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:
+      radial-gradient(1200px 700px at 80% -10%, rgba(0,255,156,.10), transparent 60%),
+      radial-gradient(900px 600px at -10% 110%, rgba(57,208,255,.08), transparent 55%),
+      var(--bg);
+    color:var(--ink);
+    font-family:'Space Grotesk',system-ui,sans-serif;
+    cursor:default;
+    overflow:hidden;
+  }
+  .deck{height:100vh;width:100vw;position:relative}
+  .slide{
+    position:absolute;inset:0;
+    display:none;
+    flex-direction:column;
+    justify-content:center;
+    padding:6vh 8vw;
+    padding-right:calc(var(--cam-w) + 4vw); /* контент держится слева от зоны вебки */
+    animation:fade .35s ease;
+  }
+  .slide.active{display:flex}
+  @keyframes fade{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+
+  .kicker{
+    font-family:'Space Mono',monospace;
+    color:var(--acc);
+    letter-spacing:.22em;
+    text-transform:uppercase;
+    font-size:.82rem;
+    margin-bottom:1.4rem;
+  }
+  h1{font-family:'Unbounded',sans-serif;font-weight:800;line-height:1.02;letter-spacing:-.01em}
+  h2{font-family:'Unbounded',sans-serif;font-weight:600;font-size:clamp(1.7rem,3.6vw,2.9rem);line-height:1.08;letter-spacing:-.01em;margin-bottom:2rem}
+  .lead{font-size:clamp(1.05rem,1.7vw,1.45rem);color:var(--muted);max-width:60ch;line-height:1.5}
+  strong{color:var(--ink)}
+  .acc{color:var(--acc)}
+  .acc2{color:var(--acc2)}
+
+  /* title */
+  .title h1{font-size:clamp(2.6rem,7vw,6rem)}
+  .title .sub{margin-top:1.8rem;font-size:clamp(1.05rem,2vw,1.5rem);color:var(--muted);max-width:42ch;line-height:1.45}
+  .title .pill{display:inline-flex;align-self:flex-start;gap:.6rem;align-items:center;margin-top:2.4rem;border:1px solid var(--line);border-radius:999px;padding:.6rem 1.1rem;font-family:'Space Mono',monospace;font-size:.85rem;color:var(--acc)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 12px var(--acc)}
+
+  /* bullets */
+  ul.b{list-style:none;display:flex;flex-direction:column;gap:1.05rem;max-width:64ch}
+  ul.b li{position:relative;padding-left:1.9rem;font-size:clamp(1.02rem,1.6vw,1.35rem);line-height:1.4;color:var(--ink)}
+  ul.b li::before{content:"→";position:absolute;left:0;color:var(--acc);font-family:'Space Mono',monospace}
+  ul.b li span{color:var(--muted)}
+
+  /* cards row */
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:1.3rem;margin-top:.6rem}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:1.6rem 1.5rem;display:flex;flex-direction:column;gap:.7rem}
+  .card .num{font-family:'Space Mono',monospace;color:var(--acc);font-size:.9rem}
+  .card h3{font-family:'Unbounded',sans-serif;font-weight:600;font-size:1.18rem;line-height:1.12}
+  .card p{color:var(--muted);font-size:.98rem;line-height:1.45}
+  .card .cmd{margin-top:auto;font-family:'Space Mono',monospace;font-size:.82rem;color:var(--acc2);border-top:1px dashed var(--line);padding-top:.8rem}
+
+  /* slide 2 — приоритетные блоки */
+  .essentials{display:grid;grid-template-columns:1fr 1fr;gap:1.4rem;margin-top:.3rem}
+  .ess{position:relative;background:linear-gradient(160deg,rgba(0,255,156,.09),rgba(0,255,156,.02));border:1px solid rgba(0,255,156,.34);border-radius:18px;padding:1.7rem 1.6rem;display:flex;flex-direction:column;gap:.65rem;box-shadow:0 0 50px rgba(0,255,156,.06)}
+  .ess .tag{font-family:'Space Mono',monospace;font-size:.74rem;letter-spacing:.16em;text-transform:uppercase;color:var(--acc)}
+  .ess h3{font-family:'Unbounded',sans-serif;font-weight:600;font-size:clamp(1.35rem,2.3vw,2rem);line-height:1.04}
+  .ess p{color:var(--muted);font-size:1.01rem;line-height:1.45}
+  .secondary{margin-top:1.5rem;display:flex;gap:1rem;align-items:baseline;color:#6f7d79;font-size:.98rem;line-height:1.5;max-width:74ch;border-left:2px solid var(--line);padding-left:1.1rem}
+  .secondary .lbl{flex:none;font-family:'Space Mono',monospace;font-size:.68rem;letter-spacing:.14em;text-transform:uppercase;color:#62706c;white-space:nowrap;border:1px solid var(--line);border-radius:999px;padding:.22rem .65rem}
+  .secondary b{color:#9fb0ab;font-weight:500}
+  .ask{font-family:'Space Mono',monospace;font-size:.9rem;line-height:1.55;color:var(--ink);background:rgba(0,255,156,.06);border:1px solid var(--line);border-radius:12px;padding:1rem 1.1rem;margin-top:.2rem}
+
+  .two{display:grid;grid-template-columns:1.1fr .9fr;gap:3vw;align-items:center}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:1.7rem}
+  .panel .label{font-family:'Space Mono',monospace;font-size:.78rem;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin-bottom:1rem}
+
+  .flow{display:flex;flex-direction:column;gap:.55rem;font-family:'Space Mono',monospace;font-size:1rem}
+  .flow .step{background:rgba(0,255,156,.06);border:1px solid var(--line);border-radius:10px;padding:.7rem .9rem}
+  .flow .arrow{color:var(--acc);text-align:center;font-size:.9rem}
+
+  /* accordion */
+  ul.acc-list{list-style:none;display:flex;flex-direction:column;gap:.9rem;max-width:72ch}
+  ul.acc-list li{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card)}
+  .exp-head{cursor:pointer;padding:1.1rem 1.3rem;display:flex;align-items:center;gap:1rem;font-size:clamp(1rem,1.5vw,1.25rem);font-weight:500}
+  .exp-head .q{font-family:'Space Mono',monospace;color:var(--acc)}
+  .exp-head .chev{margin-left:auto;color:var(--muted);transition:transform .25s}
+  li.open .exp-head .chev{transform:rotate(90deg)}
+  .exp{max-height:0;opacity:0;transition:max-height .3s ease,opacity .3s ease,padding .3s ease;padding:0 1.3rem;color:var(--muted);line-height:1.5}
+  li.open .exp{max-height:240px;opacity:1;padding:0 1.3rem 1.2rem}
+  .exp em{color:var(--ink);font-style:normal}
+
+  /* verdict chips */
+  .chips{display:flex;gap:1rem;margin-top:1.8rem;flex-wrap:wrap}
+  .chip{font-family:'Space Mono',monospace;border:1px solid var(--line);border-radius:999px;padding:.55rem 1.1rem;font-size:.92rem}
+  .chip.go{color:var(--acc);border-color:rgba(0,255,156,.4)}
+  .chip.pivot{color:var(--warn);border-color:rgba(255,210,63,.4)}
+  .chip.nogo{color:var(--bad);border-color:rgba(255,93,108,.4)}
+
+  .big{font-family:'Unbounded',sans-serif;font-weight:600;font-size:clamp(1.6rem,3.4vw,2.8rem);line-height:1.16;max-width:20ch}
+  .big .acc{display:inline}
+
+  .note{margin-top:2rem;font-family:'Space Mono',monospace;font-size:.85rem;color:var(--muted);border-left:2px solid var(--acc);padding-left:1rem;max-width:56ch;line-height:1.5}
+
+  .cmdlist{display:flex;flex-direction:column;gap:.7rem;font-family:'Space Mono',monospace;font-size:1rem;margin-top:.4rem}
+  .cmdlist .row{display:flex;gap:1.2rem;align-items:baseline}
+  .cmdlist .c{color:var(--acc);min-width:11ch}
+  .cmdlist .d{color:var(--muted);font-family:'Space Grotesk',sans-serif;font-size:.98rem}
+
+  /* footer counter */
+  .counter{position:fixed;top:2.4vh;right:2.5vw;font-family:'Space Mono',monospace;font-size:.8rem;color:var(--muted);letter-spacing:.1em}
+  .brand{position:fixed;bottom:2.2vh;left:2.5vw;font-family:'Space Mono',monospace;font-size:.8rem;color:var(--muted);letter-spacing:.1em}
+  .progress{position:fixed;top:0;left:0;height:3px;background:var(--acc);box-shadow:0 0 10px var(--acc);transition:width .3s}
+
+  .hint{position:fixed;bottom:2.2vh;left:50%;transform:translateX(-50%);font-family:'Space Mono',monospace;font-size:.72rem;color:#4f5f5a}
+
+  @media print{
+    body{overflow:visible}
+    .slide{display:flex!important;page-break-after:always;height:100vh;position:relative}
+    .counter,.brand,.hint,.progress{display:none}
+    li.open .exp,.exp{max-height:none;opacity:1;padding:0 1.3rem 1.2rem}
+  }
+  @media(max-width:760px){
+    .cards{grid-template-columns:1fr}.two{grid-template-columns:1fr;gap:2rem}
+  }
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<div class="deck">
+
+  <!-- 1 -->
+  <section class="slide active title">
+    <h1>Как найти<br>идею проекта</h1>
+    <div class="sub">Не ждём озарение в душе. Ищем идею системно — и делаем это вместе с ИИ-агентом, который ведёт за руку и сам копает интернет.</div>
+    <div class="pill"><span class="dot"></span> от «у меня ничего нет» до брифа для разработки</div>
+  </section>
+
+  <!-- 2 — развилка: зачем проект -->
+  <section class="slide">
+    <div class="kicker">Слайд 01 · зачем тебе проект</div>
+    <h2>Сначала — <span class="acc">зачем</span> ты его делаешь</h2>
+    <div class="cards">
+      <div class="card">
+        <div class="num">01</div>
+        <h3>На монетизацию</h3>
+        <p>Продукт, который приносит деньги. Решаешь чужую боль, за которую готовы платить.</p>
+        <div class="cmd">← фокус курса</div>
+      </div>
+      <div class="card">
+        <div class="num">02</div>
+        <h3>Для себя / компании</h3>
+        <p>Закрываешь свою задачу: автоматизируешь рутину, экономишь время и деньги бизнесу.</p>
+        <div class="cmd">свой бизнес</div>
+      </div>
+      <div class="card">
+        <div class="num">03</div>
+        <h3>На заказ · фриланс</h3>
+        <p>Делаешь проекты клиентам за деньги. Идею приносит заказчик — твоя ценность в исполнении.</p>
+        <div class="cmd">идея — от клиента</div>
+      </div>
+    </div>
+    <div class="note">Путь на заказ — самый простой: идею приносит клиент. Сейчас коротко разберём путь для себя и компании, а дальше — главное: продукт на монетизацию.</div>
+  </section>
+
+  <!-- 3 — путь для себя/компании -->
+  <section class="slide">
+    <div class="kicker">Путь 2 · для себя и компании</div>
+    <h2>Проект <span class="acc">для себя</span> или компании</h2>
+    <div class="two">
+      <ul class="b">
+        <li><strong>Выпиши все задачи</strong>, которые делаешь руками — рутину, которая не автоматизирована</li>
+        <li>Отметь, что <strong>повторяется чаще всего</strong> и съедает больше времени</li>
+        <li><strong>Отдай список ИИ</strong> — пусть проанализирует и предложит, что ускорить или упростить</li>
+        <li>На выходе — <strong>идеи мини-проектов</strong>, которые экономят твоё время и деньги бизнесу</li>
+      </ul>
+      <div class="panel">
+        <div class="label">Скажи ИИ</div>
+        <div class="ask">«Вот задачи, которые я делаю руками каждую неделю: … Проанализируй и предложи, какие можно автоматизировать или упростить небольшим приложением.»</div>
+      </div>
+    </div>
+    <div class="note">Тут не нужна готовность рынка платить — ценность уже в экономии времени и денег. А боль ты знаешь лучше всех: она твоя собственная.</div>
+  </section>
+
+  <!-- 4 -->
+  <section class="slide">
+    <div class="kicker">Слайд 02 · что такое идея</div>
+    <h2>Главное в идее — <span class="acc">боль</span>,<br>за которую <span class="acc">платят</span></h2>
+    <div class="essentials">
+      <div class="ess">
+        <div class="tag">Главное · 1</div>
+        <h3>Чужая боль</h3>
+        <p>Проблема, которая реально мешает людям жить или работать. Нет боли — нет продукта.</p>
+      </div>
+      <div class="ess">
+        <div class="tag">Главное · 2</div>
+        <h3>Готовность платить</h3>
+        <p>За решение этой боли уже отдают деньги, время или нервы. Есть деньги в теме — есть бизнес.</p>
+      </div>
+    </div>
+    <div class="secondary">
+      <span><b>Тема, в которой ты ориентируешься</b> — чтобы понимать, как решать эту боль. Уметь кодить не обязательно: реализацию закрывает вайбкодинг.</span>
+    </div>
+  </section>
+
+  <!-- 3 -->
+  <section class="slide">
+    <div class="kicker">Слайд 03 · с чего ты стартуешь</div>
+    <h2>Три точки входа</h2>
+    <div class="cards">
+      <div class="card">
+        <div class="num">A</div>
+        <h3>Ничего нет</h3>
+        <p>Нет даже направления. Стартуем от себя — от навыков и опыта.</p>
+        <div class="cmd">идём со слайда A →</div>
+      </div>
+      <div class="card">
+        <div class="num">B</div>
+        <h3>Есть направление</h3>
+        <p>Знаешь сферу или нишу, но не идею. Ищем боль внутри неё.</p>
+        <div class="cmd">идём со слайда B →</div>
+      </div>
+      <div class="card">
+        <div class="num">C</div>
+        <h3>Есть идея</h3>
+        <p>Гипотеза уже в голове. Не строим — сначала проверяем.</p>
+        <div class="cmd">идём со слайда C →</div>
+      </div>
+    </div>
+    <div class="note">Где бы ты ни начал — дальше все сходятся в одну воронку: проверка → аудитория → бриф.</div>
+  </section>
+
+  <!-- 4 -->
+  <section class="slide">
+    <div class="kicker">Сценарий A · ничего нет</div>
+    <h2>Начни <span class="acc">с себя</span></h2>
+    <ul class="b">
+      <li>Выпиши, <strong>что ты умеешь и знаешь</strong>: профессия, хобби, прошлый опыт, к кому есть доступ</li>
+      <li>Спроси: <strong>какую услугу или сервис</strong> можно собрать на этих навыках?</li>
+      <li>Где этот навык <strong>экономит людям время, деньги или нервы</strong> — там и идея</li>
+      <li>ИИ-агент задаёт правильные вопросы и предлагает <strong>5–7 ниш под тебя</strong></li>
+    </ul>
+    <div class="note">Пример: «я бухгалтер» → сервис, который объясняет фрилансерам налоги простым языком. Навык + чужая боль.<br>Команда (доп.): <span class="acc2">/idea-niche</span></div>
+  </section>
+
+  <!-- 5 -->
+  <section class="slide">
+    <div class="kicker">Сценарий B · есть направление</div>
+    <h2>Иди <span class="acc">в нишу за болью</span></h2>
+    <ul class="b">
+      <li>Направление — это ещё не идея. Идея — это <strong>конкретная боль</strong> внутри него</li>
+      <li>Слушай, на что люди <strong>жалуются, что делают руками</strong>, за что уже платят</li>
+      <li>Ищи, где <strong>«костыли»</strong>: таблицы, чаты, ручная рутина — там зреет продукт</li>
+      <li>ИИ-ресёрч прочёсывает форумы и обсуждения и приносит тебе <strong>список реальных болей</strong></li>
+    </ul>
+    <div class="note">Пример: ниша «фитнес» → боль «тренеры ведут клиентов в заметках и теряют их». Вот это уже идея.<br>Команды (доп.): <span class="acc2">/idea-niche → /idea-audience</span></div>
+  </section>
+
+  <!-- 6 -->
+  <section class="slide">
+    <div class="kicker">Сценарий C · есть идея</div>
+    <h2>Не строй. <span class="acc">Сначала проверь</span></h2>
+    <ul class="b">
+      <li>Самая дорогая ошибка — <strong>месяцами пилить то, что никому не нужно</strong></li>
+      <li>Идея в голове всегда звучит гениально. Проверка возвращает на землю</li>
+      <li>Задача — <strong>найти причины провала ДО</strong>, а не после запуска</li>
+      <li>ИИ-агент работает как <strong>честный аналитик</strong>, а не как группа поддержки</li>
+    </ul>
+    <div class="note">Переходим к универсальному шагу для всех трёх сценариев — валидации.<br>Команда (доп.): <span class="acc2">/idea-check</span></div>
+  </section>
+
+  <!-- 7 -->
+  <section class="slide">
+    <div class="kicker">Слайд 07 · валидация</div>
+    <h2>Проверка идеи: <span class="acc">3 вопроса</span></h2>
+    <ul class="acc-list">
+      <li>
+        <div class="exp-head"><span class="q">01</span> Проблема вообще существует? <span class="chev">›</span></div>
+        <div class="exp">Не «звучит логично», а <em>есть доказательства</em>: люди жалуются, ищут решение, делают что-то руками. Если боли нет — продукта нет.</div>
+      </li>
+      <li>
+        <div class="exp-head"><span class="q">02</span> На этом можно заработать? <span class="chev">›</span></div>
+        <div class="exp">Сколько <em>уже платят</em> за похожее? Почему уходят от конкурентов? Реальна ли твоя цена? Нет денег в нише — нет бизнеса.</div>
+      </li>
+      <li>
+        <div class="exp-head"><span class="q">03</span> Почему сейчас и почему ты? <span class="chev">›</span></div>
+        <div class="exp">Что изменилось, что делает это возможным <em>именно сегодня</em>? У какого сегмента болит острее всего? В чём твоё преимущество?</div>
+      </li>
+    </ul>
+    <div class="chips">
+      <div class="chip go">GO — делаем</div>
+      <div class="chip pivot">PIVOT — меняем угол</div>
+      <div class="chip nogo">NO-GO — стоп</div>
+    </div>
+  </section>
+
+  <!-- 8 -->
+  <section class="slide">
+    <div class="kicker">Слайд 08 · аудитория</div>
+    <h2>Кому это <span class="acc">продавать</span></h2>
+    <div class="two">
+      <ul class="b">
+        <li>Идея прошла проверку → находим <strong>конкретные сегменты</strong> клиентов</li>
+        <li>Не «всем», а тем, у кого <strong>болит сильнее всего</strong> и кто <strong>готов платить</strong></li>
+        <li>У каждого сегмента — свой портрет, бюджет и способ принятия решения</li>
+        <li>ИИ-агент оценивает размер рынка и приносит <strong>топ-3 сегмента</strong></li>
+      </ul>
+      <div class="panel">
+        <div class="label">Главный вопрос</div>
+        <div class="big">У кого болит так, что он <span class="acc">достанет кошелёк</span> сегодня?</div>
+        <div class="note" style="margin-top:1.4rem">Команда (доп.): <span class="acc2">/idea-icp</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9 -->
+  <section class="slide">
+    <div class="kicker">Слайд 09 · реальные боли</div>
+    <h2>Подслушать, <span class="acc">а не угадать</span></h2>
+    <ul class="b">
+      <li>Самые честные слова о боли — <strong>не в опросах, а в реальных обсуждениях</strong></li>
+      <li>Reddit, форумы, отзывы, профильные чаты — там люди <strong>ругаются без прикрас</strong></li>
+      <li>Забираешь <strong>их же формулировки</strong> — это язык для будущего лендинга и рекламы</li>
+      <li>Ищешь сигналы: «я бы заплатил за…», «достало, что…», «пользуюсь Х, но…»</li>
+    </ul>
+    <div class="note">AI-ресёрч делает это за тебя: собирает цитаты с источниками и ранжирует боли по тому, за что реально платят.<br>Команда (доп.): <span class="acc2">/idea-audience</span></div>
+  </section>
+
+  <!-- 10 -->
+  <section class="slide">
+    <div class="kicker">Слайд 10 · бриф</div>
+    <h2>Собери <span class="acc">бриф для агента</span></h2>
+    <div class="two">
+      <ul class="b">
+        <li>Всё найденное складывается в <strong>один документ</strong> — описание продукта</li>
+        <li>Проблема, аудитория, фичи, монетизация, MVP — по полочкам</li>
+        <li>Это <strong>не питч ради красоты</strong>, а ТЗ, по которому ИИ-агент построит MVP</li>
+        <li>Обязательный блок: <strong>«почему не просто ChatGPT?»</strong></li>
+      </ul>
+      <div class="panel">
+        <div class="label">Главный фильтр продукта</div>
+        <div class="big">Если это <span class="acc">решает обычный чат</span> — продукта пока нет.</div>
+        <div class="note" style="margin-top:1.4rem">Команда (доп.): <span class="acc2">/idea-brief</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 11 -->
+  <section class="slide">
+    <div class="kicker">Слайд 11 · зачем агент</div>
+    <h2>Почему <span class="acc">с ИИ-агентом</span></h2>
+    <ul class="b">
+      <li><strong>Задаёт вопросы за тебя</strong> — ты просто отвечаешь, он ведёт по шагам</li>
+      <li><strong>Копает интернет</strong> — то, на что у тебя ушли бы дни, делает за минуты</li>
+      <li><strong>Не льстит</strong> — если идея слабая, говорит прямо (если правильно попросить)</li>
+      <li><strong>Складывает результат в файлы</strong> — каждый шаг сохраняется и идёт в следующий</li>
+    </ul>
+    <div class="note">Ты остаёшься тем, кто принимает решения. Агент — это твой неутомимый ассистент-ресёрчер.</div>
+  </section>
+
+  <!-- 12 -->
+  <section class="slide">
+    <div class="kicker">Слайд 12 · опционально</div>
+    <h2>Пара слов про <span class="acc">MCP</span></h2>
+    <div class="two">
+      <ul class="b">
+        <li>MCP — это <strong>дополнительные «руки»</strong> для агента</li>
+        <li>Дают доступ к <strong>живому поиску, Reddit, данным</strong> — ресёрч глубже и точнее</li>
+        <li><strong>Не обязательно</strong>: всё работает и на встроенном поиске</li>
+      </ul>
+      <div class="panel">
+        <div class="label">Просто решай</div>
+        <div class="big">Хочешь глубже — <span class="acc">подключил</span>. Не хочешь — <span class="acc2">и так едет</span>.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 13 -->
+  <section class="slide">
+    <div class="kicker">Слайд 13 · дополнение</div>
+    <h2>Готовый сетап в Cursor</h2>
+    <div class="lead" style="margin-bottom:1.6rem">Принцип выше инструмента. Но чтобы не собирать промпты руками — есть готовая конфигурация: одна команда ведёт за руку по всей воронке.</div>
+    <div class="cmdlist">
+      <div class="row"><span class="c">/idea</span><span class="d">весь путь за руку — агент сам спросит, где ты</span></div>
+      <div class="row"><span class="c">/idea-niche</span><span class="d">стадия 1 — поиск ниши от твоих навыков</span></div>
+      <div class="row"><span class="c">/idea-check</span><span class="d">стадия 2 — честная проверка идеи</span></div>
+      <div class="row"><span class="c">/idea-icp</span><span class="d">стадия 3 — кому продавать</span></div>
+      <div class="row"><span class="c">/idea-audience</span><span class="d">стадия 4 — реальные боли сегмента</span></div>
+      <div class="row"><span class="c">/idea-brief</span><span class="d">стадия 5 — бриф продукта для разработки</span></div>
+    </div>
+  </section>
+
+  <!-- 14 -->
+  <section class="slide title">
+    <div class="kicker">Итог</div>
+    <h1 style="font-size:clamp(2rem,5vw,4rem)">Идея — это<br>не магия, а <span class="acc">процесс</span></h1>
+    <div class="sub">Навык × боль × деньги → проверка → аудитория → бриф.<br>Делаешь по шагам, вместе с агентом — и доходишь до продукта, который кому-то реально нужен.</div>
+    <div class="pill"><span class="dot"></span> открой <span style="color:var(--acc2)">/idea</span> в Cursor и попробуй прямо сейчас</div>
+  </section>
+
+</div>
+
+<div class="counter" id="counter">1 / 16</div>
+
+<script>
+  let current = 0;
+  const slides = document.querySelectorAll('.slide');
+  const counter = document.getElementById('counter');
+  const progress = document.getElementById('progress');
+  function show(n){
+    slides.forEach((s,i)=>s.classList.toggle('active', i===n));
+    counter.textContent = `${n+1} / ${slides.length}`;
+    progress.style.width = ((n+1)/slides.length*100)+'%';
+  }
+  document.addEventListener('keydown', e=>{
+    if(e.key==='ArrowRight'||e.key==='ArrowDown'||e.key===' '){ current=Math.min(current+1,slides.length-1); show(current); e.preventDefault(); }
+    if(e.key==='ArrowLeft'||e.key==='ArrowUp'){ current=Math.max(current-1,0); show(current); e.preventDefault(); }
+  });
+  document.querySelectorAll('.exp-head').forEach(h=>{
+    h.addEventListener('click', ()=>{
+      const li=h.parentElement;
+      const wasOpen=li.classList.contains('open');
+      li.closest('ul').querySelectorAll('li').forEach(x=>x.classList.remove('open'));
+      if(!wasOpen) li.classList.add('open');
+    });
+  });
+  show(0);
+</script>
+</body>
+</html>

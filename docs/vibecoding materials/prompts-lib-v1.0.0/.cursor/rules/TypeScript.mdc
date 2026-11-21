@@ -1,0 +1,67 @@
+---
+alwaysApply: true
+---
+
+# TypeScript + Next.js
+
+## Code Style & Structure
+### TypeScript Defaults
+- Use TypeScript strict mode with `strict: true` in `tsconfig.json` — enables `strictNullChecks`, `noImplicitAny`, and other safety checks.
+- Use `const` by default; `let` only when reassignment is needed. Never use `var`.
+- Use `interface` for object shapes that may be extended and `type` for unions, intersections, and mapped types.
+- Prefer `unknown` over `any` — it forces type narrowing before use and catches bugs at compile time.
+- Avoid `any` — use `unknown` with type guards when the type is truly unknown.
+- Use discriminated unions for state management over boolean flags.
+- Prefer small, focused functions under 30 lines. Extract helpers when logic grows.
+- Use `readonly` for arrays and properties that should not be mutated.
+- Prefer explicit return types on exported functions for documentation and faster type-checking.
+
+### Zod & Prisma as Source of Truth
+
+```typescript
+// ✅ ALWAYS: Infer types from Zod schemas for tRPC and business logic
+export const RoleSchema = z.enum(["client", "contractor", "investor"]);
+export type Role = z.infer<typeof RoleSchema>;
+
+// ✅ ALWAYS: Use Prisma types for database records
+import type { Contract, User } from "@prisma/client";
+
+// ❌ NEVER: Manual `as const` dictionaries or duplicating types if they exist in Zod/Prisma
+const ROLE = { CLIENT: "client" } as const;
+type Role = "client" | "contractor";
+```
+
+## Biome (linter + formatter)
+
+This project uses **Biome** instead of ESLint + Prettier.
+
+- Local: `biome check --write .`
+- CI: `biome ci .` (strict, no auto-fix)
+- Imports are auto-sorted via `organizeImports` — no separate plugin needed.
+
+## Styling
+## Tailwind CSS
+
+- Use `cn()` (clsx + twMerge) for conditional class merging.
+- Design tokens via `@theme` directive in CSS — `tailwind.config.ts` is legacy in Tailwind v4.
+
+## Next.js 15 — App Router
+
+- Page params are **async**: `{ params: Promise<{ slug: string }>, searchParams: Promise<Record<string, string>> }`.
+- Default to Server Components; mark Client Components with `'use client'`.
+- Use `notFound()` and `redirect()` from `next/navigation` — not manual `Response`.
+- Type Route Handlers: `export async function GET(req: NextRequest): Promise<NextResponse<ApiResponse>>`.
+
+## TanStack Query
+
+- Query keys: hierarchical — `["contracts"]`, `["contracts", id]`, `["contracts", id, "chat"]`.
+- `staleTime: Infinity` for static data; short for volatile.
+- `enabled` to gate queries on conditions (auth, dependent data).
+- Invalidate after mutations: `queryClient.invalidateQueries({ queryKey: [...] })`.
+
+## React Hook Form
+
+- Always use `zodResolver` — forms are validated by Zod schema.
+- `register()` for native inputs, `Controller` for controlled components.
+- `useFormContext` + `FormProvider` for nested components — no prop drilling.
+- `watch()` sparingly — prefer `useWatch()` for isolated re-renders.

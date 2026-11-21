@@ -1,0 +1,12 @@
+---
+description: Grammy bot conventions
+globs: ["src/bot/**/*.ts"]
+---
+# Grammy Bot Rules
+- Use grammY library (not Telegraf)
+- All handlers in src/bot/handlers/
+- Use Composer for grouping related handlers
+- Always handle errors with bot.catch()
+- Use sessions for user state storage
+- Commands must be registered in bot/commands/index.ts
+- Never hardcode bot token, use process.env.BOT_TOKEN

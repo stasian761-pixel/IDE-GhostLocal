@@ -1,0 +1,23 @@
+{
+  "skill_name": "hypothesis",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "/hypothesis Мобильное приложение для домашних кондитеров 'BakeCost Pro': автоматический расчет себестоимости тортов с учетом упека, потерь при зачистке, расхода упаковки и амортизации печи. Подписка 490 руб/мес или разовая покупка 2990 руб. Мое главное сомнение: не проще ли кондитерам продолжать считать все в Excel и калькуляторе на телефоне?",
+      "expected_output": "Verdict Card with SIGNAL, BIGGEST ASSUMPTION, FASTEST EXPERIMENT and 3 levels of deep analysis challenging the Excel habit vs mobile ergonomics.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "/hypothesis B2B платформа на основе искусственного интеллекта, которая автоматически рефакторит устаревший легаси-код на COBOL и Fortran в современный TypeScript/Node.js для банков. Стоимость: $50,000 за проект внедрения.",
+      "expected_output": "Verdict Card with rigorous audit of enterprise sales cycle, liability for banking transactions, and security concerns.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "/hypothesis Социальная сеть и маркетплейс домашней еды 'Соседский пирог': жильцы многоквартирного дома могут готовить лишние порции ужина и продавать соседям через приложение с комиссией 15%.",
+      "expected_output": "Verdict Card showing NO-GO or heavy PIVOT due to SanPiN/health regulations, trust barriers, micro-logistics, and unit economics.",
+      "files": []
+    }
+  ]
+}

@@ -1,0 +1,491 @@
+use rusqlite::{Connection, Result};
+
+/// Applies baseline schema migrations for the global database (app_state.db).
+/// Total: 17 domain tables + schema_migrations.
+pub fn apply_global_migrations(conn: &mut Connection) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("Failed to start global migration transaction: {e}"))?;
+
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 1. users
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            email TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 2. app_settings
+        CREATE TABLE IF NOT EXISTS app_settings (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            setting_key TEXT NOT NULL,
+            setting_value TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 3. custom_keybindings
+        CREATE TABLE IF NOT EXISTS custom_keybindings (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            command_id TEXT NOT NULL,
+            key_sequence TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 4. project_templates
+        CREATE TABLE IF NOT EXISTS project_templates (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT,
+            template_archive_path TEXT NOT NULL,
+            tech_stack TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 5. kickstart_presets
+        CREATE TABLE IF NOT EXISTS kickstart_presets (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            prompt_template TEXT NOT NULL,
+            target_language TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 6. projects
+        CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            path TEXT NOT NULL COLLATE NOCASE,
+            default_branch TEXT NOT NULL DEFAULT 'main',
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            last_opened_at TEXT NOT NULL DEFAULT (datetime('now')),
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 7. hardware_profiles
+        CREATE TABLE IF NOT EXISTS hardware_profiles (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            profile_name TEXT NOT NULL,
+            gpu_name TEXT NOT NULL,
+            gpu_vram_total_mb INTEGER NOT NULL,
+            gpu_backend TEXT NOT NULL CHECK (gpu_backend IN ('vulkan', 'cpu_avx2')),
+            cpu_threads_recommended INTEGER NOT NULL,
+            optimal_layers_offload INTEGER NOT NULL,
+            tokens_per_second_smoke REAL NOT NULL DEFAULT 0.0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 8. model_registry
+        CREATE TABLE IF NOT EXISTS model_registry (
+            id TEXT PRIMARY KEY,
+            model_name TEXT NOT NULL,
+            gguf_path TEXT NOT NULL,
+            parameter_size TEXT NOT NULL,
+            quantization TEXT NOT NULL,
+            context_length INTEGER NOT NULL,
+            n_gpu_layers INTEGER NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 9. download_tasks
+        CREATE TABLE IF NOT EXISTS download_tasks (
+            id TEXT PRIMARY KEY,
+            model_name TEXT NOT NULL,
+            source_url TEXT NOT NULL,
+            destination_path TEXT NOT NULL,
+            total_bytes INTEGER NOT NULL,
+            downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+            sha256_expected TEXT,
+            sha256_actual TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 10. download_chunks
+        CREATE TABLE IF NOT EXISTS download_chunks (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            start_byte INTEGER NOT NULL,
+            end_byte INTEGER NOT NULL,
+            is_completed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 11. installed_extensions
+        CREATE TABLE IF NOT EXISTS installed_extensions (
+            id TEXT PRIMARY KEY,
+            extension_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            install_path TEXT NOT NULL,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            network_shield_approved INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 12. extension_audit_logs
+        CREATE TABLE IF NOT EXISTS extension_audit_logs (
+            id TEXT PRIMARY KEY,
+            extension_id TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            target_resource TEXT,
+            was_blocked INTEGER NOT NULL DEFAULT 0,
+            details TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 13. ai_skills
+        CREATE TABLE IF NOT EXISTS ai_skills (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            system_prompt TEXT NOT NULL,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 14. mcp_servers
+        CREATE TABLE IF NOT EXISTS mcp_servers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            command TEXT NOT NULL,
+            args_json TEXT NOT NULL DEFAULT '[]',
+            env_json TEXT NOT NULL DEFAULT '{}',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 15. mcp_tools
+        CREATE TABLE IF NOT EXISTS mcp_tools (
+            id TEXT PRIMARY KEY,
+            server_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            description TEXT,
+            input_schema_json TEXT NOT NULL,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 16. usage_events
+        CREATE TABLE IF NOT EXISTS usage_events (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            project_id TEXT,
+            event_type TEXT NOT NULL,
+            model_version TEXT,
+            tokens_input INTEGER NOT NULL DEFAULT 0,
+            tokens_output INTEGER NOT NULL DEFAULT 0,
+            processing_ms INTEGER NOT NULL DEFAULT 0,
+            cost_micros INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 17. usage_daily_aggregates
+        CREATE TABLE IF NOT EXISTS usage_daily_aggregates (
+            id TEXT PRIMARY KEY,
+            stat_date TEXT NOT NULL,
+            total_tokens INTEGER NOT NULL DEFAULT 0,
+            total_cost_micros INTEGER NOT NULL DEFAULT 0,
+            session_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
+        ",
+    )
+    .map_err(|e| format!("Error applying global migrations: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit global migration transaction: {e}"))?;
+    Ok(())
+}
+
+/// Applies baseline schema migrations for the project database (<project>/.localghost/project.db).
+/// Total: 19 domain tables + schema_migrations.
+pub fn apply_project_migrations(conn: &mut Connection) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("Failed to start project migration transaction: {e}"))?;
+
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 1. workspace_settings
+        CREATE TABLE IF NOT EXISTS workspace_settings (
+            id TEXT PRIMARY KEY,
+            setting_key TEXT NOT NULL,
+            setting_value TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 2. workspace_ui_sessions
+        CREATE TABLE IF NOT EXISTS workspace_ui_sessions (
+            id TEXT PRIMARY KEY,
+            active_file_path TEXT,
+            cursor_line INTEGER NOT NULL DEFAULT 1,
+            cursor_column INTEGER NOT NULL DEFAULT 1,
+            open_tabs_json TEXT NOT NULL DEFAULT '[]',
+            terminal_state_json TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 3. git_project_configs
+        CREATE TABLE IF NOT EXISTS git_project_configs (
+            id TEXT PRIMARY KEY,
+            user_name TEXT,
+            user_email TEXT,
+            default_remote TEXT NOT NULL DEFAULT 'origin',
+            precommit_shield_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 4. checkpoints
+        CREATE TABLE IF NOT EXISTS checkpoints (
+            id TEXT PRIMARY KEY,
+            message TEXT NOT NULL,
+            trigger_type TEXT NOT NULL CHECK (trigger_type IN ('ai_step', 'manual', 'git_commit', 'pre_build')),
+            total_files INTEGER NOT NULL DEFAULT 0,
+            compressed_size_bytes INTEGER NOT NULL DEFAULT 0,
+            git_commit_hash TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 5. checkpoint_files
+        CREATE TABLE IF NOT EXISTS checkpoint_files (
+            id TEXT PRIMARY KEY,
+            checkpoint_id TEXT NOT NULL REFERENCES checkpoints(id) ON DELETE CASCADE,
+            file_path TEXT NOT NULL COLLATE NOCASE,
+            file_hash_sha256 TEXT NOT NULL,
+            compressed_blob BLOB NOT NULL,
+            original_size_bytes INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 6. rollback_events
+        CREATE TABLE IF NOT EXISTS rollback_events (
+            id TEXT PRIMARY KEY,
+            checkpoint_id TEXT NOT NULL REFERENCES checkpoints(id) ON DELETE SET NULL,
+            files_restored INTEGER NOT NULL,
+            elapsed_ms INTEGER NOT NULL,
+            trigger_shortcut TEXT NOT NULL DEFAULT 'Ctrl+Alt+Z',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 7. chat_sessions
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT 'Диалог с AI-ассистентом',
+            model_id TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 8. agent_messages
+        CREATE TABLE IF NOT EXISTS agent_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system', 'subagent')),
+            content TEXT NOT NULL,
+            tokens_count INTEGER NOT NULL DEFAULT 0,
+            model_version TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 9. subagent_runs
+        CREATE TABLE IF NOT EXISTS subagent_runs (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+            subagent_role TEXT NOT NULL CHECK (subagent_role IN ('coder', 'reviewer', 'orchestrator')),
+            status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+            verdict TEXT CHECK (verdict IN ('REVIEW_PASSED', 'REVIEW_FAILED', NULL)),
+            test_results_json TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 10. learned_rules
+        CREATE TABLE IF NOT EXISTS learned_rules (
+            id TEXT PRIMARY KEY,
+            rule_category TEXT NOT NULL,
+            rule_text TEXT NOT NULL,
+            trigger_pattern TEXT NOT NULL,
+            confidence_score REAL NOT NULL DEFAULT 1.0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            upvotes INTEGER NOT NULL DEFAULT 0,
+            downvotes INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 11. indexed_files
+        CREATE TABLE IF NOT EXISTS indexed_files (
+            id TEXT PRIMARY KEY,
+            file_path TEXT NOT NULL COLLATE NOCASE,
+            file_hash TEXT NOT NULL,
+            last_indexed_at TEXT NOT NULL,
+            language TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 12. code_chunks
+        CREATE TABLE IF NOT EXISTS code_chunks (
+            id TEXT PRIMARY KEY,
+            file_id TEXT NOT NULL REFERENCES indexed_files(id) ON DELETE CASCADE,
+            chunk_index INTEGER NOT NULL,
+            symbol_name TEXT,
+            chunk_type TEXT NOT NULL,
+            content TEXT NOT NULL,
+            start_line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 13. chunk_embeddings
+        CREATE TABLE IF NOT EXISTS chunk_embeddings (
+            id TEXT PRIMARY KEY,
+            chunk_id TEXT NOT NULL REFERENCES code_chunks(id) ON DELETE CASCADE,
+            model_name TEXT NOT NULL DEFAULT 'nomic-embed-text-v1.5',
+            dimensions INTEGER NOT NULL DEFAULT 768,
+            embedding_blob BLOB,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 14. rule_conflicts
+        CREATE TABLE IF NOT EXISTS rule_conflicts (
+            id TEXT PRIMARY KEY,
+            rule_a_id TEXT NOT NULL REFERENCES learned_rules(id) ON DELETE CASCADE,
+            rule_b_id TEXT NOT NULL REFERENCES learned_rules(id) ON DELETE CASCADE,
+            conflict_description TEXT NOT NULL,
+            resolved INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 15. episodic_memory_events
+        CREATE TABLE IF NOT EXISTS episodic_memory_events (
+            id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            context_snapshot_json TEXT NOT NULL,
+            correction_text TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 16. debug_breakpoints
+        CREATE TABLE IF NOT EXISTS debug_breakpoints (
+            id TEXT PRIMARY KEY,
+            file_path TEXT NOT NULL COLLATE NOCASE,
+            line_number INTEGER NOT NULL,
+            condition TEXT,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 17. debug_launch_configs
+        CREATE TABLE IF NOT EXISTS debug_launch_configs (
+            id TEXT PRIMARY KEY,
+            config_name TEXT NOT NULL,
+            adapter_type TEXT NOT NULL,
+            program_path TEXT NOT NULL,
+            args_json TEXT NOT NULL DEFAULT '[]',
+            env_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 18. debug_watch_expressions
+        CREATE TABLE IF NOT EXISTS debug_watch_expressions (
+            id TEXT PRIMARY KEY,
+            expression TEXT NOT NULL,
+            last_evaluated_value TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        -- 19. ai_crash_diagnostics
+        CREATE TABLE IF NOT EXISTS ai_crash_diagnostics (
+            id TEXT PRIMARY KEY,
+            crash_signal TEXT NOT NULL,
+            call_stack TEXT NOT NULL,
+            suggested_fix TEXT,
+            was_applied INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
+        ",
+    )
+    .map_err(|e| format!("Error applying project migrations: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit project migration transaction: {e}"))?;
+    Ok(())
+}

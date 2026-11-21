@@ -1,0 +1,36 @@
+{
+  "mcpServers": {
+    "server-sequential-thinking": {
+      "command": "npx",
+      "args": [
+        "@modelcontextprotocol/server-sequential-thinking"
+      ]
+    },
+    "brave-search": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-brave-search"
+      ],
+      "env": {
+        "BRAVE_API_KEY": "ВСТАВЬ_СЮДА_КЛЮЧ_BRAVE"
+      }
+    },
+    "tavily-mcp": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "tavily-mcp@0.1.2"
+      ],
+      "env": {
+        "TAVILY_API_KEY": "ВСТАВЬ_СЮДА_КЛЮЧ_TAVILY"
+      }
+    },
+    "reddit": {
+      "command": "uvx",
+      "args": [
+        "mcp-server-reddit"
+      ]
+    }
+  }
+}

@@ -1,0 +1,8 @@
+---
+description: Auto-attached when editing Prisma schema
+globs: ["prisma/**/*.prisma"]
+---
+- Always add createdAt and updatedAt to every model
+- Use snake_case for field names
+- After schema changes, remind user: npx prisma migrate dev
+- Add indexes for frequently queried fields

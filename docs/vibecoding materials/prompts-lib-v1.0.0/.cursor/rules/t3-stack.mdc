@@ -1,0 +1,12 @@
+---
+description: T3 Stack conventions for this project
+alwaysApply: true
+---
+# T3 Stack Rules
+- Use tRPC routers in src/server/routers/, never put business logic in API routes
+- All DB queries go through Prisma in src/server/db/
+- Use BetterAuth for authentication (not NextAuth)
+- Shared types in src/types/, never duplicate
+- Use Zod for all input validation in tRPC procedures
+- Tailwind + shadcn/ui only, no inline styles
+- Use server components by default, 'use client' only when needed
