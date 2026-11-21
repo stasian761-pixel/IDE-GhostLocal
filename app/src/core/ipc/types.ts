@@ -152,3 +152,75 @@ export interface SystemHardwareReport {
   isOptimalProfile: boolean;
   scanDurationMs: number;
 }
+
+/**
+ * Model neural architecture specifications for VRAM calculation (TASK-007).
+ */
+export interface ModelArchitectureSpecs {
+  name: string;
+  totalLayers: number;
+  hiddenSize: number;
+  numAttentionHeads: number;
+  numKvHeads: number;
+  weightSizeMb: number;
+}
+
+/**
+ * Parameters for the VRAM fit calculation engine (TASK-007).
+ */
+export interface VramCalculationInput {
+  modelSpecs: ModelArchitectureSpecs;
+  offloadedLayers: number;
+  contextSize: number;
+  kvCacheQuant: 'f16' | 'q8_0' | 'q4_0' | string;
+  totalVramMb: number;
+}
+
+/**
+ * Safety status levels determined by the hardware OOM Shield (TASK-007).
+ */
+export type VramSafetyStatus = 'safe' | 'warning' | 'dangerOom';
+
+/**
+ * Detailed VRAM breakdown and safety status result (TASK-007).
+ */
+export interface VramCalculationResult {
+  baseOsVramMb: number;
+  weightsVramMb: number;
+  kvCacheVramMb: number;
+  computeScratchVramMb: number;
+  totalEstimatedVramMb: number;
+  safetyMarginMb: number;
+  isSafe: boolean;
+  safetyStatus: VramSafetyStatus;
+  recommendedLayers: number;
+}
+
+/**
+ * Model preset profile for Quick Setup and Hardware Auto-Tuning (TASK-007).
+ */
+export interface ModelPreset {
+  id: string;
+  name: string;
+  filename: string;
+  specs: ModelArchitectureSpecs;
+  defaultLayers: number;
+  defaultContext: number;
+  defaultQuant: string;
+  isRecommended: boolean;
+  description: string;
+  expectedTps: string;
+}
+
+/**
+ * Payload for saving the selected model inference configuration (TASK-007).
+ */
+export interface SaveModelProfilePayload {
+  modelId: string;
+  modelName: string;
+  ggufPath: string;
+  parameterSize: string;
+  quantization: string;
+  contextLength: number;
+  nGpuLayers: number;
+}

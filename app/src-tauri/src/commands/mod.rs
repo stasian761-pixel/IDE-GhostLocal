@@ -4,3 +4,4 @@ pub mod inference;
 pub mod shield;
 pub mod storage;
 pub mod terminal;
+pub mod vram;

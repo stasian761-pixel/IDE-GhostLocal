@@ -3,11 +3,12 @@ import type React from 'react';
 import { useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
 import { HardwareAuditStep } from '../hardware/HardwareAuditStep';
+import { VramCalculatorWidget } from '../hardware/VramCalculatorWidget';
 import { SidecarSpikeTester } from '../inference/SidecarSpikeTester';
 
 export const SetupWizard: React.FC = () => {
   const setCurrentScreen = useAppStore((state) => state.setCurrentScreen);
-  const [activeTab, setActiveTab] = useState<'audit' | 'spike'>('audit');
+  const [activeTab, setActiveTab] = useState<'audit' | 'vram' | 'spike'>('audit');
 
   return (
     <div className="flex h-full w-full flex-col overflow-y-auto bg-[var(--background)] p-6 text-[var(--foreground)]">
@@ -49,7 +50,18 @@ export const SetupWizard: React.FC = () => {
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
-            Шаг 2: Аппаратный скрининг (TASK-006)
+            1. Скрининг железа (TASK-006)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('vram')}
+            className={`rounded-lg px-3 py-1.5 font-medium transition-colors ${
+              activeTab === 'vram'
+                ? 'bg-[var(--primary)]/15 text-[var(--primary)] border border-[var(--primary)]/30'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            2. Модель & VRAM (TASK-007)
           </button>
           <button
             type="button"
@@ -60,26 +72,35 @@ export const SetupWizard: React.FC = () => {
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
-            Стресс-тест инференса (TASK-002)
+            3. Тест инференса (TASK-002)
           </button>
         </div>
 
         {/* Step Content */}
-        {activeTab === 'audit' ? (
+        {activeTab === 'audit' && (
           <HardwareAuditStep
-            onComplete={() => setActiveTab('spike')}
+            onComplete={() => setActiveTab('vram')}
             onBack={() => setCurrentScreen('welcome')}
           />
-        ) : (
+        )}
+
+        {activeTab === 'vram' && (
+          <VramCalculatorWidget
+            onComplete={() => setActiveTab('spike')}
+            onBack={() => setActiveTab('audit')}
+          />
+        )}
+
+        {activeTab === 'spike' && (
           <div className="flex flex-col gap-6">
             <SidecarSpikeTester />
             <div className="flex justify-between pt-2">
               <button
                 type="button"
-                onClick={() => setActiveTab('audit')}
+                onClick={() => setActiveTab('vram')}
                 className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-4 py-2 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)] focus-visible:ring-1 focus-visible:ring-[var(--primary)]"
               >
-                Вернуться к скринингу
+                Вернуться к распределению VRAM
               </button>
               <button
                 type="button"

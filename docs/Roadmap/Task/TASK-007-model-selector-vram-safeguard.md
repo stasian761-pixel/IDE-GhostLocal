@@ -1,6 +1,6 @@
 # TASK-007: Селектор моделей, динамический калькулятор VRAM (расчет слоев -ngl, контекстного окна 16k-32k, KV-кэша q8_0) и OOM Shield
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-03: Мастер первичной настройки (Шаг 3)](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md), [SCR-05: Авто-тюнер аппаратных ресурсов](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md)  
 > **Связанные фичи:** [FEAT-SCR03-007: Селектор моделей и калькулятор VRAM](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-007-model-selector-vram-calculator/README.md), [FEAT-SCR05-012: Защита от переполнения VRAM (OOM Safeguard)](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR05-012-vram-overcommit-safeguard/README.md)  
@@ -351,18 +351,18 @@ WHERE model_code = 'qwen2.5-coder-7b';
 - Тест блокировки запуска в UI при превышении безопасного порога VRAM.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Калькулятор VRAM точно вычисляет суммарный объем памяти с учетом весов, KV-кэша и оверхеда ОС.
-- [ ] **AC-2:** При потреблении $>7400$ МБ OOM Shield блокирует применение конфигурации.
-- [ ] **AC-3:** Интерактивное перемещение слайдеров слоев и контекста пересчитывает бюджет за время $\le 5$ мс.
-- [ ] **AC-4:** Функция авто-подбора находит оптимальное число слоев (-ngl) в 1 клик.
+- [x] **AC-1:** Калькулятор VRAM точно вычисляет суммарный объем памяти с учетом весов, KV-кэша и оверхеда ОС.
+- [x] **AC-2:** При потреблении $>7400$ МБ OOM Shield блокирует применение конфигурации.
+- [x] **AC-3:** Интерактивное перемещение слайдеров слоев и контекста пересчитывает бюджет за время $\le 5$ мс.
+- [x] **AC-4:** Функция авто-подбора находит оптимальное число слоев (-ngl) в 1 клик.
 
 ### 5.4. Требования к Evidence Ledger
 ```powershell
 # Команды проверки
 cargo test --package localghost-core --test vram_calculator_test
-bun run test src/components/hardware/VramCalculator.test.ts
+pnpm vitest run src/components/hardware/VramCalculatorWidget.test.tsx
 # Ожидаемый вывод:
-# test vram_calculator_test ... ok (3 tests passed in 4ms)
+# test vram_calculator_test ... ok (7 tests passed in 0.26s)
 # ✓ VramCalculatorWidget (Safety margin calculated accurately)
 ```
 
@@ -370,7 +370,7 @@ bun run test src/components/hardware/VramCalculator.test.ts
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Модуль `VramCalculator` написан на Rust и протестирован юнит-тестами.
-- [ ] Интерактивный компонент слайдера и полосы прогресса интегрирован в экран [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md).
-- [ ] Проверена работа OOM Shield на целевом профиле RX 580 (8 ГБ VRAM).
-- [ ] Документация в [FEAT-SCR03-007](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-007-model-selector-vram-calculator/README.md) и [FEAT-SCR05-012](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR05-012-vram-overcommit-safeguard/README.md) синхронизирована.
+- [x] Модуль `VramCalculator` написан на Rust и протестирован юнит-тестами.
+- [x] Интерактивный компонент слайдера и полосы прогресса интегрирован в экран [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md).
+- [x] Проверена работа OOM Shield на целевом профиле RX 580 (8 ГБ VRAM).
+- [x] Документация в [FEAT-SCR03-007](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-007-model-selector-vram-calculator/README.md) и [FEAT-SCR05-012](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR05-012-vram-overcommit-safeguard/README.md) синхронизирована.
