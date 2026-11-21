@@ -18,10 +18,7 @@ export interface FinalReadinessStepProps {
   onFinish: () => void;
 }
 
-export const FinalReadinessStep: React.FC<FinalReadinessStepProps> = ({
-  onBack,
-  onFinish,
-}) => {
+export const FinalReadinessStep: React.FC<FinalReadinessStepProps> = ({ onBack, onFinish }) => {
   const {
     hardwareReport,
     vramConfig,
@@ -95,7 +92,9 @@ export const FinalReadinessStep: React.FC<FinalReadinessStepProps> = ({
               <HardDrive className="h-3 w-3 text-cyan-400" /> Видеокарта
             </span>
             <span className="text-xs font-bold text-[var(--foreground)] truncate">{gpuName}</span>
-            <span className="text-[10px] text-emerald-400 font-mono">8192 МБ GDDR5 / Vulkan 1.3</span>
+            <span className="text-[10px] text-emerald-400 font-mono">
+              8192 МБ GDDR5 / Vulkan 1.3
+            </span>
           </div>
 
           {/* CPU Card */}
@@ -123,8 +122,12 @@ export const FinalReadinessStep: React.FC<FinalReadinessStepProps> = ({
             <span className="text-[11px] text-[var(--muted-foreground)] flex items-center gap-1.5 font-medium">
               <Gauge className="h-3 w-3 text-emerald-400" /> Замер скорости
             </span>
-            <span className="text-xs font-bold text-emerald-400 font-mono">{speed.toFixed(1)} т/с</span>
-            <span className="text-[10px] text-[var(--muted-foreground)] font-mono">TTFT: {ttft} мс</span>
+            <span className="text-xs font-bold text-emerald-400 font-mono">
+              {speed.toFixed(1)} т/с
+            </span>
+            <span className="text-[10px] text-[var(--muted-foreground)] font-mono">
+              TTFT: {ttft} мс
+            </span>
           </div>
         </div>
 

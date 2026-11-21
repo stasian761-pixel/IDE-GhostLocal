@@ -11,6 +11,7 @@ import {
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
+import { StatusBarModelSwitcher } from '../layout/StatusBarModelSwitcher';
 import { PtyTerminal } from '../terminal/PtyTerminal';
 
 export const MainWorkspace: React.FC = () => {
@@ -165,6 +166,8 @@ export const MainWorkspace: React.FC = () => {
           <span>TypeScript / Rust</span>
         </div>
         <div className="flex items-center gap-3">
+          <StatusBarModelSwitcher />
+          <span>•</span>
           <span className="text-[var(--accent)] font-medium">⚡ GPU 31.8 т/с</span>
           <span>•</span>
           <span>Ln 1, Col 1</span>

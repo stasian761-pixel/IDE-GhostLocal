@@ -109,7 +109,7 @@ flowchart TD
 | **TASK-007** | Селектор моделей, динамический калькулятор VRAM (расчет слоев -ngl, контекстного окна 16k-32k, KV-кэша q8_0) и OOM Shield | `FEAT-SCR03-007`, `FEAT-SCR05-012` | [TASK-007-model-selector-vram-safeguard.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-007-model-selector-vram-safeguard.md) | `✅ DEV_VERIFIED` |
 | **TASK-008** | Интерактивный Live Smoke-бенчмарк инференса на живом GPU с замером TTFT, скорости токенов/сек и VRAM телеметрии | `FEAT-SCR03-008`, `FEAT-SCR05-014` | [TASK-008-live-smoke-inference-benchmark.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-008-live-smoke-inference-benchmark.md) | `✅ DEV_VERIFIED` |
 | **TASK-009** | Пошаговый контроллер визарда первичной настройки (5 шагов, навигация, валидация) и финализатор аппаратного профиля `hardware_profile.json` | `FEAT-SCR03-005`, `FEAT-SCR03-009` | [TASK-009-wizard-step-controller-finalizer.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-009-wizard-step-controller-finalizer.md) | `✅ DEV_VERIFIED` |
-| **TASK-010** | Менеджер локального модельного ряда, регистрация весов GGUF и горячая смена (Hot-Swap) активной модели без перезапуска IDE | `FEAT-SCR05-013` | [TASK-010-model-registry-hot-swap.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-010-model-registry-hot-swap.md) | `READY` |
+| **TASK-010** | Менеджер локального модельного ряда, регистрация весов GGUF и горячая смена (Hot-Swap) активной модели без перезапуска IDE | `FEAT-SCR05-013` | [TASK-010-model-registry-hot-swap.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-010-model-registry-hot-swap.md) | `✅ DEV_VERIFIED` |
 
 ---
 

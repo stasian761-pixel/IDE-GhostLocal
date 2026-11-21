@@ -1,0 +1,342 @@
+import {
+  AlertCircle,
+  CheckCircle2,
+  Cpu,
+  HardDrive,
+  PowerOff,
+  RotateCw,
+  Sparkles,
+  Trash2,
+  Zap,
+} from 'lucide-react';
+import type React from 'react';
+import { useEffect, useState } from 'react';
+import type { RegisteredModel } from '../../core/ipc/types';
+import { useModelRegistryStore } from '../../stores/modelRegistryStore';
+
+export const ModelRegistryManager: React.FC = () => {
+  const {
+    models,
+    activeModel,
+    isSwapping,
+    currentStep,
+    swapDurationMs,
+    error,
+    isInitialized,
+    fetchModels,
+    switchModel,
+    unloadModel,
+    deleteModel,
+    resetError,
+  } = useModelRegistryStore();
+
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isInitialized) {
+      fetchModels();
+    }
+  }, [isInitialized, fetchModels]);
+
+  const handleActivate = async (model: RegisteredModel) => {
+    resetError();
+    await switchModel(model.id);
+  };
+
+  const handleUnload = async () => {
+    resetError();
+    await unloadModel();
+  };
+
+  const handleDelete = async (modelId: string) => {
+    resetError();
+    setConfirmDeleteId(null);
+    await deleteModel(modelId);
+  };
+
+  const steps = [
+    { step: 1, label: 'Остановка сессии и сброс VRAM', percent: 25 },
+    { step: 2, label: 'Выделение пула Vulkan Host Memory', percent: 50 },
+    { step: 3, label: 'Чтение весов с NVMe в VRAM', percent: 75 },
+    { step: 4, label: 'Инициализация тензорных графов Polaris', percent: 100 },
+  ];
+
+  return (
+    <div className="flex flex-col gap-6 p-6 bg-[#0E141C] border border-[#1A2534] rounded-xl text-slate-100 max-w-5xl mx-auto shadow-xl">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#1A2534]">
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <Cpu className="w-5 h-5 text-[#5BF0B8]" />
+            <h2 className="text-lg font-bold tracking-tight">Локальный модельный ряд и Hot-Swap</h2>
+          </div>
+          <p className="text-xs text-slate-400">
+            Горячая смена активной нейросети в видеопамяти AMD Radeon RX 580 (8GB) за $\le 4.0$ с
+            без перезапуска IDE
+          </p>
+        </div>
+
+        {activeModel && (
+          <div className="flex items-center gap-3 bg-[#131E2C] border border-[#5BF0B8]/40 px-3.5 py-1.5 rounded-lg">
+            <span className="flex h-2.5 w-2.5 relative">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#5BF0B8] opacity-75" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#5BF0B8]" />
+            </span>
+            <div className="flex flex-col">
+              <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">
+                Активная модель
+              </span>
+              <span className="text-xs font-semibold text-white font-mono">
+                {activeModel.modelName} ({activeModel.quantization})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleUnload}
+              disabled={isSwapping}
+              title="Выгрузить из VRAM"
+              className="ml-2 p-1.5 rounded hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 transition-colors"
+            >
+              <PowerOff className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Error alert */}
+      {error && (
+        <div className="flex items-center gap-2.5 p-3 rounded-lg bg-rose-950/40 border border-rose-900/60 text-rose-300 text-xs">
+          <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+          <span className="flex-1">{error}</span>
+          <button
+            type="button"
+            onClick={resetError}
+            className="text-[11px] underline hover:text-white"
+          >
+            Закрыть
+          </button>
+        </div>
+      )}
+
+      {/* 4-Step Hot-Swap Modal Card */}
+      {isSwapping && (
+        <div className="bg-[#121B27] border border-amber-500/40 p-5 rounded-xl flex flex-col gap-4 shadow-2xl animate-in fade-in duration-200">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <RotateCw className="w-5 h-5 text-amber-400 animate-spin" />
+              <h3 className="text-sm font-semibold text-amber-200">
+                Выполняется горячая смена модели (Hot-Swap)...
+              </h3>
+            </div>
+            <span className="text-xs font-mono text-amber-400 font-bold">
+              {currentStep ? `${currentStep.percent}%` : 'Подготовка...'}
+            </span>
+          </div>
+
+          {/* Progress bar */}
+          <div className="w-full bg-[#1A2534] h-2.5 rounded-full overflow-hidden">
+            <div
+              className="bg-gradient-to-r from-amber-500 to-[#5BF0B8] h-full transition-all duration-300 ease-out"
+              style={{ width: `${currentStep?.percent || 10}%` }}
+            />
+          </div>
+
+          {/* Steps Timeline */}
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-2">
+            {steps.map((s) => {
+              const currentStepNumber = currentStep?.step || 1;
+              const isPast = s.step < currentStepNumber;
+              const isCurrent = s.step === currentStepNumber;
+
+              return (
+                <div
+                  key={s.step}
+                  className={`flex items-start gap-2 p-2.5 rounded-lg border text-xs ${
+                    isPast
+                      ? 'bg-emerald-950/20 border-emerald-800/40 text-emerald-300'
+                      : isCurrent
+                        ? 'bg-amber-950/30 border-amber-500/60 text-amber-200'
+                        : 'bg-[#151F2D] border-[#1E2B3E] text-slate-500'
+                  }`}
+                >
+                  <span
+                    className={`flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-bold shrink-0 ${
+                      isPast
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : isCurrent
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-[#223044] text-slate-400'
+                    }`}
+                  >
+                    {s.step}
+                  </span>
+                  <div className="flex flex-col">
+                    <span className="font-medium text-[11px] leading-snug">{s.label}</span>
+                    {isCurrent && currentStep && (
+                      <span className="text-[10px] text-amber-300/80 font-mono mt-0.5">
+                        {currentStep.elapsedMs} мс
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {currentStep && (
+            <div className="text-xs font-mono text-slate-300 bg-[#162231] p-2.5 rounded border border-[#233348]">
+              {currentStep.message}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Success Banner */}
+      {!isSwapping && swapDurationMs && (
+        <div className="flex items-center gap-2 p-3 rounded-lg bg-emerald-950/40 border border-emerald-800/50 text-emerald-300 text-xs font-mono">
+          <CheckCircle2 className="w-4 h-4 text-[#5BF0B8] shrink-0" />
+          <span>
+            Горячая смена модели успешно завершена за {swapDurationMs} мс. VRAM очищена и готова.
+          </span>
+        </div>
+      )}
+
+      {/* Models Table */}
+      <div className="flex flex-col gap-2">
+        <h3 className="text-xs uppercase tracking-wider font-bold text-slate-400">
+          Зарегистрированные модели в реестре SQLite
+        </h3>
+
+        <div className="overflow-x-auto border border-[#1A2534] rounded-lg">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="bg-[#131B26] text-slate-400 border-b border-[#1A2534] text-[11px] font-mono uppercase">
+                <th className="py-2.5 px-3">Модель</th>
+                <th className="py-2.5 px-3">Параметры</th>
+                <th className="py-2.5 px-3">Квантование</th>
+                <th className="py-2.5 px-3">Размещение памяти</th>
+                <th className="py-2.5 px-3">Слои GPU</th>
+                <th className="py-2.5 px-3">Статус</th>
+                <th className="py-2.5 px-3 text-right">Действие</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1A2534] font-mono">
+              {models.map((m) => {
+                const isActive = activeModel?.id === m.id;
+                return (
+                  <tr
+                    key={m.id}
+                    className={`transition-colors ${
+                      isActive ? 'bg-[#152331]/70' : 'hover:bg-[#121A25]'
+                    }`}
+                  >
+                    <td className="py-3 px-3 font-sans font-medium text-white">
+                      <div className="flex items-center gap-2">
+                        {m.isEmbeddingModel ? (
+                          <Sparkles className="w-4 h-4 text-[#9B77F5] shrink-0" />
+                        ) : (
+                          <HardDrive className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <div>
+                          <div>{m.modelName}</div>
+                          <div className="text-[10px] text-slate-500 font-mono">{m.ggufPath}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-slate-300">{m.parameterSize}</td>
+                    <td className="py-3 px-3">
+                      <span className="px-1.5 py-0.5 rounded bg-[#1A2534] border border-[#2B394E] text-[11px] text-slate-300">
+                        {m.quantization}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-slate-300">
+                      {m.memoryPlacement || `${m.fileSizeMb || 4000} МБ`}
+                    </td>
+                    <td className="py-3 px-3 text-slate-300">
+                      {m.nGpuLayers > 0 ? `${m.nGpuLayers} слоев` : 'CPU Only'}
+                    </td>
+                    <td className="py-3 px-3">
+                      {isActive ? (
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-950/70 text-[#5BF0B8] border border-emerald-800/60 text-[10px] font-semibold">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#5BF0B8]" />
+                          Активна
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-400">Доступна</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      <div className="flex items-center justify-end gap-2">
+                        {isActive ? (
+                          <button
+                            type="button"
+                            onClick={handleUnload}
+                            disabled={isSwapping}
+                            className="px-2.5 py-1 rounded text-[11px] font-sans font-medium bg-rose-950/30 hover:bg-rose-950/60 text-rose-300 border border-rose-900/50 transition-colors disabled:opacity-50"
+                          >
+                            Выгрузить
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleActivate(m)}
+                            disabled={isSwapping}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-sans font-medium bg-[#1D3043] hover:bg-[#253D56] text-[#5BF0B8] border border-[#5BF0B8]/40 transition-colors disabled:opacity-50"
+                          >
+                            <Zap className="w-3 h-3" />
+                            <span>Активировать</span>
+                          </button>
+                        )}
+
+                        {!isActive && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(m.id)}
+                            disabled={isSwapping}
+                            title="Удалить из реестра"
+                            className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Delete Confirmation Modal */}
+      {confirmDeleteId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <div className="bg-[#121B27] border border-[#1E2B3E] p-5 rounded-xl max-w-sm w-full mx-4 flex flex-col gap-3 shadow-2xl">
+            <h4 className="text-sm font-bold text-white">Удалить модель из реестра?</h4>
+            <p className="text-xs text-slate-400">
+              Модель будет удалена из локального реестра LocalGhost IDE. Физический файл на диске не
+              пострадает.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteId(null)}
+                className="px-3 py-1.5 rounded text-xs text-slate-300 hover:bg-[#1E2B3E] transition-colors"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDelete(confirmDeleteId)}
+                className="px-3 py-1.5 rounded text-xs bg-rose-600 hover:bg-rose-500 text-white font-medium transition-colors"
+              >
+                Удалить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

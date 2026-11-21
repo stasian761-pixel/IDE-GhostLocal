@@ -21,6 +21,10 @@ use commands::hardware::cmd_run_hardware_audit;
 use commands::inference::{
     cmd_get_sidecar_status, cmd_inference_stream, cmd_start_sidecar, cmd_stop_sidecar,
 };
+use commands::models::{
+    cmd_delete_registered_model, cmd_get_registered_models, cmd_switch_active_model,
+    cmd_unload_active_model,
+};
 use commands::shield::{
     cmd_get_shield_status, cmd_request_network_consent, cmd_validate_network_request,
 };
@@ -35,6 +39,7 @@ use commands::vram::{
 use commands::wizard::{
     cmd_check_wizard_completed, cmd_finalize_setup_wizard, cmd_load_hardware_profile,
 };
+use inference::hot_swap::ModelHotSwapDispatcher;
 use inference::sidecar::{LlamaServerConfig, LlamaSidecarSupervisor};
 use security::AirGappedNetworkShield;
 use storage::DatabaseManager;
@@ -78,6 +83,11 @@ pub fn run() {
         }
     };
 
+    let hot_swap_dispatcher = Arc::new(ModelHotSwapDispatcher::new(
+        sidecar_supervisor.clone(),
+        db_manager.clone(),
+    ));
+
     let terminal_manager = Arc::new(TerminalManager::new(Some(supervisor.clone())));
 
     let builder = tauri::Builder::default()
@@ -85,6 +95,7 @@ pub fn run() {
         .manage(sidecar_supervisor)
         .manage(shield)
         .manage(db_manager)
+        .manage(hot_swap_dispatcher)
         .manage(terminal_manager)
         .setup(|app| {
             // Build Tray Menu
@@ -152,6 +163,10 @@ pub fn run() {
             cmd_finalize_setup_wizard,
             cmd_check_wizard_completed,
             cmd_load_hardware_profile,
+            cmd_get_registered_models,
+            cmd_switch_active_model,
+            cmd_unload_active_model,
+            cmd_delete_registered_model,
         ]);
 
     match builder.build(tauri::generate_context!()) {

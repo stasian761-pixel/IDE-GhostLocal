@@ -220,6 +220,24 @@ impl LlamaSidecarSupervisor {
         self.spawn_sidecar().await
     }
 
+    /// Checks whether sidecar process is currently running.
+    pub fn is_running(&self) -> bool {
+        self.is_running.load(Ordering::SeqCst)
+    }
+
+    /// Updates configuration and spawns new sidecar instance.
+    pub async fn update_config_and_spawn(
+        &self,
+        new_config: LlamaServerConfig,
+    ) -> Result<(), String> {
+        self.terminate_sidecar().await?;
+        {
+            let mut cfg_lock = self.config.lock().await;
+            *cfg_lock = new_config;
+        }
+        self.spawn_sidecar().await
+    }
+
     /// Safely terminates the running sidecar process.
     pub async fn terminate_sidecar(&self) -> Result<(), String> {
         let mut lock = self.child_process.lock().await;

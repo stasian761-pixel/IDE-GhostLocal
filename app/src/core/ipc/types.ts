@@ -295,3 +295,54 @@ export interface FinalHardwareProfile {
   benchmarkMetrics: FinalBenchmarkMetrics;
   isAirGappedEnforced: boolean;
 }
+
+/**
+ * Model descriptor in the local model registry (TASK-010).
+ */
+export interface RegisteredModel {
+  id: string;
+  modelName: string;
+  ggufPath: string;
+  parameterSize: string;
+  quantization: string;
+  contextLength: number;
+  nGpuLayers: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  fileSizeMb?: number;
+  memoryPlacement?: string;
+  isEmbeddingModel?: boolean;
+}
+
+/**
+ * Stages of the 4-step hot-swap pipeline (TASK-010).
+ */
+export type HotSwapStage =
+  | 'drainingRequests'
+  | 'terminatingPrevious'
+  | 'verifyingVramClean'
+  | 'spawningNewModel'
+  | 'healthCheckReady'
+  | 'failed';
+
+/**
+ * Progress event emitted during 4-step hot-swap execution (TASK-010).
+ */
+export interface SwapStepEvent {
+  step: 1 | 2 | 3 | 4;
+  totalSteps: 4;
+  stage: HotSwapStage;
+  stepName: string;
+  percent: number;
+  elapsedMs: number;
+  message: string;
+}
+
+/**
+ * Event payload emitted when model hot-swap finishes successfully (TASK-010).
+ */
+export interface ModelHotSwappedPayload {
+  modelId: string;
+  durationMs: number;
+}

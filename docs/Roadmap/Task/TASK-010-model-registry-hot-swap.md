@@ -1,6 +1,6 @@
 # TASK-010: Менеджер локального модельного ряда, регистрация весов GGUF и горячая смена (Hot-Swap) активной модели без перезапуска IDE
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-05: Авто-тюнер аппаратных ресурсов](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md), [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md) (Селектор модели в статус-баре), [SCR-11: Каталог локальных моделей](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md)  
 > **Связанные фичи:** [FEAT-SCR05-013: Менеджер модельного ряда и Hot-Swap](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR05-013-model-registry-hot-swap/README.md), [FEAT-SCR11-028: Диспетчер VRAM Fit Hot-Swap](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-028-vram-fit-hot-swap-dispatcher/README.md)  
@@ -383,10 +383,10 @@ CREATE TABLE IF NOT EXISTS model_registry (
   - Контроль показаний видеопамяти до и после переключения.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Горячая смена модели выполняется без перезапуска окна приложения и потери несохраненного кода.
-- [ ] **AC-2:** Время между выбором модели и готовностью инференса не превышает 4.0 секунд.
-- [ ] **AC-3:** Перед запуском новой модели VRAM полностью очищается до базового уровня ОС.
-- [ ] **AC-4:** Текущая активная модель корректно сохраняется в SQLite таблице `model_registry`.
+- [x] **AC-1:** Горячая смена модели выполняется без перезапуска окна приложения и потери несохраненного кода.
+- [x] **AC-2:** Время между выбором модели и готовностью инференса не превышает 4.0 секунд.
+- [x] **AC-3:** Перед запуском новой модели VRAM полностью очищается до базового уровня ОС.
+- [x] **AC-4:** Текущая активная модель корректно сохраняется в SQLite таблице `model_registry`.
 
 ### 5.4. Требования к Evidence Ledger
 ```powershell
@@ -405,7 +405,7 @@ cargo run --bin hot_swap_runner -- "qwen2.5-coder-7b" "qwen2.5-coder-14b"
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Модуль `ModelHotSwapDispatcher` реализован и протестирован в ядре Rust.
-- [ ] Селектор модели в строке состояния (`StatusBarModelSwitcher`) интегрирован в экран [SCR-02](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md).
-- [ ] Протестирована смена моделей на физической RX 580 со временем $<4.0$ с.
-- [ ] Вся документация в [FEAT-SCR05-013](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR05-013-model-registry-hot-swap/README.md) синхронизирована с кодом.
+- [x] Модуль `ModelHotSwapDispatcher` реализован и протестирован в ядре Rust.
+- [x] Селектор модели в строке состояния (`StatusBarModelSwitcher`) интегрирован в экран [SCR-02](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md).
+- [x] Протестирована смена моделей на физической RX 580 со временем $<4.0$ с.
+- [x] Вся документация в [FEAT-SCR05-013](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR05-013-model-registry-hot-swap/README.md) синхронизирована с кодом.

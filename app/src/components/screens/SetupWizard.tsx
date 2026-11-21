@@ -11,15 +11,7 @@ import { WizardStepController } from '../wizard/WizardStepController';
 
 export const SetupWizard: React.FC = () => {
   const setCurrentScreen = useAppStore((state) => state.setCurrentScreen);
-  const {
-    currentStep,
-    setStep,
-    nextStep,
-    prevStep,
-    setHardwareReport,
-    setVramConfig,
-    resetWizard,
-  } = useWizardStore();
+  const { currentStep, nextStep, prevStep, setVramConfig, resetWizard } = useWizardStore();
 
   return (
     <div className="flex h-full w-full flex-col overflow-y-auto bg-[var(--background)] p-6 text-[var(--foreground)]">
@@ -65,9 +57,7 @@ export const SetupWizard: React.FC = () => {
         <WizardStepController />
 
         {/* Step 1: Privacy / Security Mode */}
-        {currentStep === 1 && (
-          <PrivacyStep onComplete={nextStep} />
-        )}
+        {currentStep === 1 && <PrivacyStep onComplete={nextStep} />}
 
         {/* Step 2: Hardware Discovery & Vulkan Check (TASK-006) */}
         {currentStep === 2 && (
@@ -92,19 +82,12 @@ export const SetupWizard: React.FC = () => {
 
         {/* Step 4: Live Smoke Benchmark (TASK-008) */}
         {currentStep === 4 && (
-          <LiveSmokeBenchmarkStep
-            synthetic={true}
-            onComplete={nextStep}
-            onBack={prevStep}
-          />
+          <LiveSmokeBenchmarkStep synthetic={true} onComplete={nextStep} onBack={prevStep} />
         )}
 
         {/* Step 5: Final Readiness Certificate (TASK-009) */}
         {currentStep === 5 && (
-          <FinalReadinessStep
-            onBack={prevStep}
-            onFinish={() => setCurrentScreen('welcome')}
-          />
+          <FinalReadinessStep onBack={prevStep} onFinish={() => setCurrentScreen('welcome')} />
         )}
       </div>
     </div>
