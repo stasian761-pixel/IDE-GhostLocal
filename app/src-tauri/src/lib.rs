@@ -5,6 +5,7 @@ use tauri::{
     Manager,
 };
 
+pub mod benchmark;
 pub mod commands;
 pub mod hardware;
 pub mod inference;
@@ -15,6 +16,7 @@ pub mod telemetry;
 pub mod terminal;
 
 use commands::app_lifecycle::{cmd_get_app_info, cmd_minimize_to_tray, cmd_quit_application};
+use commands::benchmark::cmd_run_smoke_benchmark;
 use commands::hardware::cmd_run_hardware_audit;
 use commands::inference::{
     cmd_get_sidecar_status, cmd_inference_stream, cmd_start_sidecar, cmd_stop_sidecar,
@@ -143,6 +145,7 @@ pub fn run() {
             cmd_calculate_vram_fit,
             cmd_get_model_presets,
             cmd_save_model_inference_profile,
+            cmd_run_smoke_benchmark,
         ]);
 
     match builder.build(tauri::generate_context!()) {

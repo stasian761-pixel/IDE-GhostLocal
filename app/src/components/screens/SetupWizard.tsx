@@ -3,12 +3,13 @@ import type React from 'react';
 import { useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
 import { HardwareAuditStep } from '../hardware/HardwareAuditStep';
+import { LiveSmokeBenchmarkStep } from '../hardware/LiveSmokeBenchmarkStep';
 import { VramCalculatorWidget } from '../hardware/VramCalculatorWidget';
 import { SidecarSpikeTester } from '../inference/SidecarSpikeTester';
 
 export const SetupWizard: React.FC = () => {
   const setCurrentScreen = useAppStore((state) => state.setCurrentScreen);
-  const [activeTab, setActiveTab] = useState<'audit' | 'vram' | 'spike'>('audit');
+  const [activeTab, setActiveTab] = useState<'audit' | 'vram' | 'benchmark' | 'spike'>('audit');
 
   return (
     <div className="flex h-full w-full flex-col overflow-y-auto bg-[var(--background)] p-6 text-[var(--foreground)]">
@@ -65,6 +66,17 @@ export const SetupWizard: React.FC = () => {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('benchmark')}
+            className={`rounded-lg px-3 py-1.5 font-medium transition-colors ${
+              activeTab === 'benchmark'
+                ? 'bg-[var(--primary)]/15 text-[var(--primary)] border border-[var(--primary)]/30'
+                : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            3. Smoke-бенчмарк (TASK-008)
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('spike')}
             className={`rounded-lg px-3 py-1.5 font-medium transition-colors ${
               activeTab === 'spike'
@@ -72,7 +84,7 @@ export const SetupWizard: React.FC = () => {
                 : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
             }`}
           >
-            3. Тест инференса (TASK-002)
+            4. Ручной инференс (TASK-002)
           </button>
         </div>
 
@@ -86,8 +98,15 @@ export const SetupWizard: React.FC = () => {
 
         {activeTab === 'vram' && (
           <VramCalculatorWidget
-            onComplete={() => setActiveTab('spike')}
+            onComplete={() => setActiveTab('benchmark')}
             onBack={() => setActiveTab('audit')}
+          />
+        )}
+
+        {activeTab === 'benchmark' && (
+          <LiveSmokeBenchmarkStep
+            onComplete={() => setCurrentScreen('welcome')}
+            onBack={() => setActiveTab('vram')}
           />
         )}
 
@@ -97,10 +116,10 @@ export const SetupWizard: React.FC = () => {
             <div className="flex justify-between pt-2">
               <button
                 type="button"
-                onClick={() => setActiveTab('vram')}
+                onClick={() => setActiveTab('benchmark')}
                 className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-4 py-2 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)] focus-visible:ring-1 focus-visible:ring-[var(--primary)]"
               >
-                Вернуться к распределению VRAM
+                Вернуться к бенчмарку
               </button>
               <button
                 type="button"

@@ -1,4 +1,5 @@
 pub mod app_lifecycle;
+pub mod benchmark;
 pub mod hardware;
 pub mod inference;
 pub mod shield;

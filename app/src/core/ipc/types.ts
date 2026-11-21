@@ -224,3 +224,28 @@ export interface SaveModelProfilePayload {
   contextLength: number;
   nGpuLayers: number;
 }
+
+/**
+ * Live inference telemetry point emitted during the Smoke Benchmark (TASK-008 / FEAT-SCR03-008).
+ */
+export interface BenchmarkTelemetryPoint {
+  timestampMs: number;
+  currentTps: number;
+  vramUsedMb: number;
+  tokensGenerated: number;
+  latestToken: string;
+}
+
+/**
+ * Final verified hardware readiness report produced by the Smoke Benchmark (TASK-008 / FEAT-SCR03-008).
+ */
+export interface BenchmarkFinalReport {
+  ttftMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTimeMs: number;
+  tokensPerSecond: number;
+  peakVramMb: number;
+  isPassed: boolean;
+  verdictMessage: string;
+}

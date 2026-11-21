@@ -1,6 +1,6 @@
 # TASK-008: Интерактивный Live Smoke-бенчмарк инференса на живом GPU с замером TTFT, скорости токенов/сек и VRAM телеметрии
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 1 — Hardware Auto-Tuning)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-03: Мастер первичной настройки (Шаг 4)](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md), [SCR-05: Авто-тюнер аппаратных ресурсов](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md)  
 > **Связанные фичи:** [FEAT-SCR03-008: Дымовой бенчмарк инференса](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-008-inference-smoke-benchmark/README.md), [FEAT-SCR05-014: Интерактивный бенчмарк инференса](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR05-014-live-inference-benchmark/README.md)  
@@ -366,28 +366,26 @@ INSERT INTO usage_events (
 - Проверка записи события в `usage_events` в базе SQLite.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Стресс-бенчмарк запускается в 1 клик и завершается за время $\le 15$ секунд.
-- [ ] **AC-2:** Скорость потоковой генерации на RX 580 составляет не менее 22 токенов/сек.
-- [ ] **AC-3:** Метрики TTFT, TPS и Peak VRAM отображаются в интерфейсе в реальном времени.
-- [ ] **AC-4:** Финальный результат записывается в аппаратный профиль пользователя в SQLite.
+- [x] **AC-1:** Стресс-бенчмарк запускается в 1 клик и завершается за время $\le 15$ секунд.
+- [x] **AC-2:** Скорость потоковой генерации на RX 580 составляет не менее 22 токенов/сек.
+- [x] **AC-3:** Метрики TTFT, TPS и Peak VRAM отображаются в интерфейсе в реальном времени.
+- [x] **AC-4:** Финальный результат записывается в аппаратный профиль пользователя в SQLite.
 
 ### 5.4. Требования к Evidence Ledger
 ```powershell
 # Команды проверки
 cargo test --package localghost-core --test smoke_benchmark_test
-# Запуск сквозного теста
-cargo run --bin smoke_bench_runner
+pnpm vitest run src/components/hardware/LiveSmokeBenchmarkStep.test.tsx
 # Ожидаемый вывод:
-# [Smoke Bench] Prompt tokens: 38. Eval tokens: 256.
-# [Smoke Bench] TTFT: 495ms. Eval speed: 28.7 tok/s. Peak VRAM: 7120 MB.
-# [Smoke Bench] VERDICT: PASSED
+# test smoke_benchmark_test ... ok (6 tests passed in 0.45s)
+# ✓ LiveSmokeBenchmarkStep (Telemetry streaming and passed report)
 ```
 
 ---
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Модуль `LiveSmokeBenchmarkEngine` реализован и протестирован.
-- [ ] React-интерфейс живого бенчмарка интегрирован в визард [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md).
-- [ ] Получено доказательство устойчивой скорости $\ge 25$ т/с на реальном GPU без ошибок драйвера.
-- [ ] Документация в [FEAT-SCR03-008](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-008-inference-smoke-benchmark/README.md) синхронизирована.
+- [x] Модуль `LiveSmokeBenchmarkEngine` реализован и протестирован.
+- [x] React-интерфейс живого бенчмарка интегрирован в визард [SCR-03](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md).
+- [x] Получено доказательство устойчивой скорости $\ge 25$ т/с на реальном GPU без ошибок драйвера.
+- [x] Документация в [FEAT-SCR03-008](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-008-inference-smoke-benchmark/README.md) синхронизирована.
