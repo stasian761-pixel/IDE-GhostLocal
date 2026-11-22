@@ -1,60 +1,185 @@
 import {
   ArrowLeft,
+  BookOpen,
   Cpu,
-  FileCode,
   FolderTree,
   GitGraph,
   History,
   MessageSquareCode,
   Play,
+  RotateCcw,
   Terminal,
 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
+import type { EditorTab } from '../../core/ipc/types';
 import { useAppStore } from '../../stores/appStore';
-import { StatusBarModelSwitcher } from '../layout/StatusBarModelSwitcher';
+import { useChatStore } from '../../stores/chatStore';
+import { useCheckpointStore } from '../../stores/checkpointStore';
+import { useDiffViewerStore } from '../../stores/diffViewerStore';
+import { useTelemetryStore } from '../../stores/telemetryStore';
+import { useTerminalStore } from '../../stores/terminalStore';
+import { useTimelineStore } from '../../stores/timelineStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { AgentSidebarContainer } from '../chat/AgentSidebarContainer';
+import { CheckpointHistoryModal } from '../checkpoints/CheckpointHistoryModal';
+import { PostRollbackLearnModal } from '../checkpoints/PostRollbackLearnModal';
+import { PostRollbackSynergyBanner } from '../checkpoints/PostRollbackSynergyBanner';
+import { RollbackOverlayModal } from '../checkpoints/RollbackOverlayModal';
+import { UnsavedChangesConflictDialog } from '../checkpoints/UnsavedChangesConflictDialog';
+import { SplitDiffContainer } from '../diff/SplitDiffContainer';
+import { LearnedRulesModal } from '../knowledge/LearnedRulesModal';
+import { WorkspaceStatusBar } from '../layout/WorkspaceStatusBar';
 import { ModelRegistryManager } from '../settings/ModelRegistryManager';
-import { PtyTerminal } from '../terminal/PtyTerminal';
+import { BottomPanelContainer } from '../terminal/BottomPanelContainer';
+import { DirtyFileCloseDialog } from '../workspace/DirtyFileCloseDialog';
+import { EditorTabsBar } from '../workspace/EditorTabsBar';
+import { FileTreeExplorer } from '../workspace/FileTreeExplorer';
+import { MonacoEditorPane } from '../workspace/MonacoEditorPane';
+import { getLanguageFromPath } from '../workspace/monacoConfig';
 
 export const MainWorkspace: React.FC = () => {
   const activeProjectId = useAppStore((state) => state.activeProjectId);
+  const activeProjectPath = useAppStore((state) => state.activeProjectPath);
+  const activeProjectName = useAppStore((state) => state.activeProjectName);
   const setActiveProject = useAppStore((state) => state.setActiveProject);
-  const [isTerminalOpen, setIsTerminalOpen] = useState(true);
-  const [isAutoTunerOpen, setIsAutoTunerOpen] = useState(false);
 
+  const projectPath = useWorkspaceStore((state) => state.projectPath);
+  const setProjectPath = useWorkspaceStore((state) => state.setProjectPath);
+  const loadDirectoryTree = useWorkspaceStore((state) => state.loadDirectoryTree);
+  const openTabs = useWorkspaceStore((state) => state.openTabs);
+  const activeTabId = useWorkspaceStore((state) => state.activeTabId);
+  const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
+  const closeTab = useWorkspaceStore((state) => state.closeTab);
+  const closeOtherTabs = useWorkspaceStore((state) => state.closeOtherTabs);
+  const closeSavedTabs = useWorkspaceStore((state) => state.closeSavedTabs);
+  const saveActiveFile = useWorkspaceStore((state) => state.saveActiveFile);
+  const sidebarCollapsed = useWorkspaceStore((state) => state.sidebarCollapsed);
+  const toggleSidebar = useWorkspaceStore((state) => state.toggleSidebar);
+
+  const isDiffOpen = useDiffViewerStore((state) => state.isOpen);
+  const triggerInstantRollback = useCheckpointStore((state) => state.triggerInstantRollback);
+
+  const isChatSidebarOpen = useChatStore((state) => state.isSidebarOpen);
+  const toggleChatSidebar = useChatStore((state) => state.toggleSidebar);
+
+  const isTerminalOpen = useTerminalStore((state) => state.isOpen);
+  const toggleTerminal = useTerminalStore((state) => state.toggleTerminal);
+  const [isAutoTunerOpen, setIsAutoTunerOpen] = useState(false);
+  const [isRollbackModalOpen, setIsRollbackModalOpen] = useState(false);
+  const [closingDirtyTab, setClosingDirtyTab] = useState<EditorTab | null>(null);
+
+  // Subscribe to Tauri rollback events
+  useEffect(() => {
+    const unlistenPromise = useCheckpointStore.getState().initEventListener();
+    return () => {
+      unlistenPromise.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  // Initialize workspace directory tree when project path changes
+  useEffect(() => {
+    const targetPath = activeProjectPath || activeProjectId;
+    if (targetPath && targetPath !== projectPath) {
+      setProjectPath(targetPath);
+      loadDirectoryTree(targetPath);
+    }
+  }, [activeProjectPath, activeProjectId, projectPath, setProjectPath, loadDirectoryTree]);
+
+  const isTimelineModalOpen = useTimelineStore((state) => state.historyModalOpen);
+  const setTimelineModalOpen = useTimelineStore((state) => state.setHistoryModalOpen);
+
+  // Global Hotkeys: Ctrl+~ (Terminal), Ctrl+B (File Tree), Ctrl+Alt+Z (Instant Rollback), Ctrl+Alt+H (Timeline History)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
+        (e.ctrlKey || e.metaKey) &&
+        e.altKey &&
+        (e.code === 'KeyZ' || e.key === 'z' || e.key === 'Z' || e.key === 'я' || e.key === 'Я')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        useCheckpointStore.getState().triggerInstantRollback();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.altKey &&
+        (e.code === 'KeyH' || e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        useTimelineStore
+          .getState()
+          .setHistoryModalOpen(!useTimelineStore.getState().historyModalOpen);
+      } else if (
         e.ctrlKey &&
         (e.code === 'Backquote' || e.key === '`' || e.key === '~' || e.key === 'ё' || e.key === 'Ё')
       ) {
         e.preventDefault();
-        setIsTerminalOpen((prev) => !prev);
+        toggleTerminal();
+      } else if (e.ctrlKey && (e.key === 'b' || e.key === 'B' || e.key === 'и' || e.key === 'И')) {
+        e.preventDefault();
+        toggleSidebar();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [toggleSidebar, toggleTerminal]);
+
+  const handleCloseTabRequest = (tab: EditorTab) => {
+    if (tab.isDirty) {
+      setClosingDirtyTab(tab);
+    } else {
+      closeTab(tab.id);
+    }
+  };
+
+  const handleSaveAndClose = async () => {
+    if (!closingDirtyTab) return;
+    await saveActiveFile();
+    closeTab(closingDirtyTab.id);
+    setClosingDirtyTab(null);
+  };
+
+  const handleDiscardAndClose = () => {
+    if (!closingDirtyTab) return;
+    closeTab(closingDirtyTab.id);
+    setClosingDirtyTab(null);
+  };
+
+  const activeTab = openTabs.find((t) => t.id === activeTabId);
+  const activeLanguage = activeTab ? getLanguageFromPath(activeTab.filePath) : 'TypeScript / Rust';
+
+  const displayProjectName =
+    activeProjectName ||
+    (activeProjectPath ? activeProjectPath.split(/[\\/]/).filter(Boolean).pop() : null) ||
+    activeProjectId ||
+    'LocalGhost Core';
+
+  const openLearnModal = useTelemetryStore((state) => state.openLearnModal);
+  const openRulesViewer = useTelemetryStore((state) => state.openRulesViewer);
+  const setActiveLanguage = useTelemetryStore((state) => state.setActiveLanguage);
+
+  useEffect(() => {
+    setActiveLanguage(activeLanguage);
+  }, [activeLanguage, setActiveLanguage]);
 
   return (
-    <div className="flex h-full w-full flex-col bg-[var(--background)] text-[var(--foreground)]">
+    <div className="flex h-full w-full flex-col bg-[#0E141C] text-[#E2E8F0]">
       {/* Workspace Sub-Toolbar */}
-      <div className="flex h-8 w-full items-center justify-between border-b border-[var(--border)] bg-[var(--card)] px-3 text-xs">
+      <div className="flex h-8 w-full items-center justify-between border-b border-[#1E293B] bg-[#141B24] px-3 text-xs">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => setActiveProject(null)}
             aria-label="Закрыть проект и вернуться на экран приветствия"
-            className="flex items-center gap-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] focus-visible:ring-1 focus-visible:ring-[var(--primary)] rounded px-1.5 py-0.5"
+            className="flex items-center gap-1 text-[#94A3B8] hover:text-[#E2E8F0] focus-visible:ring-1 focus-visible:ring-[#5BF0B8] rounded px-1.5 py-0.5"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>Закрыть проект</span>
           </button>
-          <span className="text-[var(--border)]">|</span>
-          <span className="font-semibold text-[var(--foreground)]">
-            Проект: {activeProjectId || 'LocalGhost Core'}
-          </span>
-          <span className="rounded bg-[var(--muted)] px-1.5 py-0.2 text-[10px] text-[var(--primary)]">
+          <span className="text-[#1E293B]">|</span>
+          <span className="font-semibold text-[#E2E8F0]">Проект: {displayProjectName}</span>
+          <span className="rounded bg-[#0E141C] px-1.5 py-0.2 text-[10px] text-[#5BF0B8]">
             🌿 dev
           </span>
         </div>
@@ -63,7 +188,7 @@ export const MainWorkspace: React.FC = () => {
           <button
             type="button"
             aria-label="Запустить проект или отладчик"
-            className="flex items-center gap-1 rounded bg-[var(--primary)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary-foreground)] hover:bg-[var(--primary)]/90 focus-visible:ring-1 focus-visible:ring-[var(--primary)]"
+            className="flex items-center gap-1 rounded bg-[#5BF0B8] px-2 py-0.5 text-[11px] font-medium text-[#0E141C] hover:bg-[#5BF0B8]/90 focus-visible:ring-1 focus-visible:ring-[#5BF0B8]"
           >
             <Play className="h-3 w-3 fill-current" />
             <span>Запустить (F5)</span>
@@ -74,53 +199,80 @@ export const MainWorkspace: React.FC = () => {
       {/* Main Split Layout */}
       <div className="flex flex-1 overflow-hidden">
         {/* Left Activity Bar */}
-        <div className="flex w-10 flex-col items-center justify-between border-r border-[var(--border)] bg-[var(--card)] py-2 text-[var(--muted-foreground)]">
+        <div className="flex w-10 flex-col items-center justify-between border-r border-[#1E293B] bg-[#141B24] py-2 text-[#94A3B8]">
           <div className="flex flex-col gap-3">
             <button
               type="button"
-              aria-label="Файловый проводник"
-              className="flex h-7 w-7 items-center justify-center rounded text-[var(--primary)] bg-[var(--muted)] hover:text-[var(--foreground)]"
+              onClick={toggleSidebar}
+              aria-label="Файловый проводник (Ctrl+B)"
+              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
+                !sidebarCollapsed ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
+              }`}
             >
               <FolderTree className="h-4 w-4" />
             </button>
             <button
               type="button"
-              aria-label="AI Агент чат"
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)]"
+              onClick={toggleChatSidebar}
+              aria-label="AI Агент чат и конвейер субагентов (Ctrl+J)"
+              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
+                isChatSidebarOpen ? 'text-[#9B77F5] bg-[#0E141C]' : ''
+              }`}
             >
               <MessageSquareCode className="h-4 w-4" />
             </button>
             <button
               type="button"
-              aria-label="История чекпоинтов"
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)]"
+              onClick={() => setTimelineModalOpen(true)}
+              aria-label="История чекпоинтов и таймлайн (Ctrl+Alt+H)"
+              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
+                isTimelineModalOpen ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
+              }`}
             >
               <History className="h-4 w-4" />
             </button>
             <button
               type="button"
               aria-label="Git репозиторий"
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)]"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0]"
             >
               <GitGraph className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={() => setIsAutoTunerOpen(true)}
-              aria-label="Авто-тюнер и менеджер моделей (SCR-05)"
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)]"
+              aria-label="Авто-тюнер и менеджер моделей"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0]"
             >
               <Cpu className="h-4 w-4 text-[#5BF0B8]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerInstantRollback()}
+              aria-label="Мгновенный откат Safe Undo (Ctrl+Alt+Z)"
+              title="Мгновенный откат Safe Undo (Ctrl+Alt+Z)"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] text-amber-400 hover:text-amber-300 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={openRulesViewer}
+              aria-label="База знаний правил (@rules)"
+              title="База знаний правил (@rules)"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] text-[#9B77F5] hover:text-[#C4B5FD] transition-colors cursor-pointer"
+            >
+              <BookOpen className="h-4 w-4" />
             </button>
           </div>
 
           <div>
             <button
               type="button"
-              onClick={() => setIsTerminalOpen((prev) => !prev)}
-              aria-label="Встроенный терминал"
-              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)] ${
-                isTerminalOpen ? 'text-[var(--primary)] bg-[var(--muted)]' : ''
+              onClick={toggleTerminal}
+              aria-label="Встроенный терминал (Ctrl+`)"
+              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
+                isTerminalOpen ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
               }`}
             >
               <Terminal className="h-4 w-4" />
@@ -128,71 +280,75 @@ export const MainWorkspace: React.FC = () => {
           </div>
         </div>
 
-        {/* Central Workspace Area (Editor + Optional Terminal) */}
-        <div className="flex flex-1 flex-col overflow-hidden">
-          {/* Editor Area Placeholder */}
-          <div className="flex flex-1 flex-col items-center justify-center bg-[var(--background)] p-8 text-center overflow-auto">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[var(--card)] border border-[var(--border)] text-[var(--primary)] shadow-lg">
-              <FileCode className="h-8 w-8" />
-            </div>
-            <h2 className="mt-4 text-base font-semibold text-[var(--foreground)] font-[var(--font-display)]">
-              Рабочая область Monaco Editor Core
-            </h2>
-            <p className="mt-1 max-w-md text-xs text-[var(--muted-foreground)]">
-              Ядро Tauri v2 и IPC-мост успешно инициализированы. Win32 JobObject супервизор активен.
-              Выберите файл в проводнике или нажмите Ctrl+P для быстрого открытия.
-            </p>
-            <div className="mt-4 flex items-center gap-2 text-xs">
-              <kbd className="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
-                Ctrl+K
-              </kbd>
-              <span className="text-[var(--muted-foreground)]">Инлайн AI-ассистент</span>
-              <span className="text-[var(--border)]">•</span>
-              <kbd className="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
-                Ctrl+~
-              </kbd>
-              <span className="text-[var(--muted-foreground)]">Терминал ConPTY</span>
-            </div>
+        {/* Collapsible File Explorer Sidebar */}
+        {!sidebarCollapsed && (
+          <div className="w-64 h-full shrink-0">
+            <FileTreeExplorer />
+          </div>
+        )}
+
+        {/* Central Workspace Area (Tabs + Monaco Editor + Bottom Panel Terminal) */}
+        <div className="flex flex-1 flex-col overflow-hidden bg-[#0E141C]">
+          {/* Tabs Bar */}
+          <EditorTabsBar
+            tabs={openTabs}
+            activeTabId={activeTabId}
+            onSelectTab={setActiveTab}
+            onCloseTab={handleCloseTabRequest}
+            onCloseOtherTabs={closeOtherTabs}
+            onCloseSavedTabs={closeSavedTabs}
+          />
+
+          {/* Monaco Editor Pane or Split Diff Container */}
+          <div className="flex-1 overflow-hidden relative">
+            {isDiffOpen ? <SplitDiffContainer /> : <MonacoEditorPane />}
           </div>
 
-          {/* Bottom Docked Terminal Panel */}
-          {isTerminalOpen && (
-            <div className="h-64 border-t border-[var(--border)] bg-[var(--background)]">
-              <PtyTerminal
-                sessionId="workspace-main-term"
-                onClose={() => setIsTerminalOpen(false)}
-              />
-            </div>
-          )}
+          {/* Bottom Docked Terminal Panel (TASK-018) */}
+          <BottomPanelContainer defaultCwd={activeProjectPath || projectPath || undefined} />
         </div>
+
+        {/* Right Subagent Pipeline Chat Sidebar */}
+        <AgentSidebarContainer />
       </div>
 
-      {/* Workspace Bottom Status Bar */}
-      <div className="flex h-6 w-full items-center justify-between border-t border-[var(--border)] bg-[var(--card)] px-3 text-[11px] text-[var(--muted-foreground)]">
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-[var(--primary)]">🌿 dev</span>
-          <span>•</span>
-          <span>UTF-8</span>
-          <span>•</span>
-          <span>TypeScript / Rust</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <StatusBarModelSwitcher onOpenAutoTuner={() => setIsAutoTunerOpen(true)} />
-          <span>•</span>
-          <span className="text-[var(--accent)] font-medium">⚡ GPU 31.8 т/с</span>
-          <span>•</span>
-          <span>Ln 1, Col 1</span>
-        </div>
-      </div>
+      {/* Workspace Bottom Status Bar (TASK-019 / FEAT-SCR02-010) */}
+      <WorkspaceStatusBar onOpenAutoTuner={() => setIsAutoTunerOpen(true)} />
+
+      {/* Dirty Tab Confirmation Dialog */}
+      {closingDirtyTab && (
+        <DirtyFileCloseDialog
+          tab={closingDirtyTab}
+          onSaveAndClose={handleSaveAndClose}
+          onDiscardAndClose={handleDiscardAndClose}
+          onCancel={() => setClosingDirtyTab(null)}
+        />
+      )}
 
       {/* Modal SCR-05: Model Registry & Auto-Tuner */}
       {isAutoTunerOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6 animate-in fade-in duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0E141C]/80 backdrop-blur-sm p-6 animate-in fade-in duration-150">
           <div className="w-full max-w-5xl max-h-[90vh] overflow-y-auto">
             <ModelRegistryManager onClose={() => setIsAutoTunerOpen(false)} />
           </div>
         </div>
       )}
+
+      {/* Checkpoint & Instant Rollback Overlays (TASK-016 & TASK-017 & TASK-019) */}
+      <UnsavedChangesConflictDialog />
+      <PostRollbackSynergyBanner
+        onLearnFromMistake={(checkpointId) => openLearnModal(checkpointId)}
+      />
+      <PostRollbackLearnModal />
+      <RollbackOverlayModal
+        isOpen={isRollbackModalOpen}
+        onClose={() => setIsRollbackModalOpen(false)}
+      />
+      <CheckpointHistoryModal
+        isOpen={isTimelineModalOpen}
+        onClose={() => setTimelineModalOpen(false)}
+      />
+      <LearnedRulesModal />
     </div>
   );
 };

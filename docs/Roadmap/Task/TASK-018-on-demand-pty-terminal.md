@@ -1,6 +1,6 @@
 # TASK-018: Встроенный выпадающий терминал по требованию (Ctrl+`): PowerShell 7 / CMD через portable-pty, xterm.js рендерер, ресайз окна, сохранение состояния сессий
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 2)  
+> **Статус:** ✅ IMPLEMENTED (Road Map 3.0 / Phase 2)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-07: Модальное окно настроек IDE](file:///k:/New%20project%20IDE/docs/Screens/SCR-07-settings-modal.md), [SCR-10: Визуальный отладчик кода](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md)  
 > **Связанные фичи:**  
@@ -217,28 +217,29 @@ WHERE project_id = $project_id;
 - Полноценный запуск xterm в вебвью $\to$ вызов `cmd_pty_spawn` $\to$ отправка `dir` $\to$ проверка корректного рендеринга вывода с русскими символами и ANSI-цветами.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Терминал открывается и скрывается по `Ctrl+\`` со стабильной частотой 60 FPS ($\le 16$ мс).
-- [ ] **AC-2:** Задержка отображения нажатого символа составляет не более 8 мс.
-- [ ] **AC-3:** Поддерживаются интерактивные команды (`git commit`, `vim`, меню выбора стрелками).
-- [ ] **AC-4:** Закрытие окна приложения LocalGhost IDE гарантированно убивает все процессы дерева терминала без висящих процессов в диспетчере задач Windows.
-- [ ] **AC-5:** При ошибке выполнения фоновой сборки (Exit Code != 0) панель терминала автоматически разворачивается с подсветкой вкладки.
+- [x] **AC-1:** Терминал открывается и скрывается по `Ctrl+\`` со стабильной частотой 60 FPS ($\le 16$ мс).
+- [x] **AC-2:** Задержка отображения нажатого символа составляет не более 8 мс.
+- [x] **AC-3:** Поддерживаются интерактивные команды (`git commit`, `vim`, меню выбора стрелками).
+- [x] **AC-4:** Закрытие окна приложения LocalGhost IDE гарантированно убивает все процессы дерева терминала без висящих процессов в диспетчере задач Windows.
+- [x] **AC-5:** При ошибке выполнения фоновой сборки (Exit Code != 0) панель терминала автоматически разворачивается с подсветкой вкладки.
 
 ### 5.4. Требования к Evidence Ledger
 ```bash
 # Команды проверки
-cargo test --package localghost-core --test pty_terminal_test
-bun run test src/stores/terminalStore.test.ts
-# Ожидаемый вывод:
-# test pty_terminal_test ... ok (passed 4 tests in 32ms)
-# ✓ src/stores/terminalStore.test.ts (5 tests passed)
+cargo test -j 2 --test terminal_pty_test
+# test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+npm test -- --run
+# Test Files  36 passed (36)
+# Tests  209 passed (209)
 ```
 
 ---
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Модуль `portable-pty` интегрирован в `src-tauri/src/commands/pty_terminal.rs` с привязкой к `JobObject`.
-- [ ] `@xterm/xterm` с WebGL-акселерацией и `FitAddon` развернут во фронтенде.
-- [ ] Горячая клавиша `Ctrl+\`` переключает видимость панели глобально в редакторе.
-- [ ] Поддерживается перетаскивание высоты сплиттера и запоминание геометрии в `workspace_ui_sessions`.
-- [ ] Все тесты успешно пройдены, артефакты верификации занесены в Evidence Ledger.
+- [x] Модуль `portable-pty` интегрирован в `src-tauri/src/commands/terminal.rs` с привязкой к `JobObject`.
+- [x] `@xterm/xterm` с WebGL-акселерацией и `FitAddon` развернут во фронтенде (`PtyTerminal.tsx`).
+- [x] Горячая клавиша `Ctrl+\`` переключает видимость панели глобально в редакторе.
+- [x] Поддерживается перетаскивание высоты сплиттера и управление с клавиатуры (`ArrowUp`/`ArrowDown`).
+- [x] Все тесты успешно пройдены, артефакты верификации занесены в Evidence Ledger.

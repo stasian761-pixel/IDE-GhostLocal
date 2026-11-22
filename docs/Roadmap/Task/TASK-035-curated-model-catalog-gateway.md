@@ -48,6 +48,7 @@ IDE по умолчанию функционирует в режиме абсо�
 | **REQ-AI-001** | Curated Model Catalog & Hardware Sizing Engine | **Must** | [FEAT-SCR11-023](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-023-curated-model-catalog/README.md) |
 | **REQ-SEC-001** | Air-Gapped Network Gateway & User Consent Shield | **Must** | [FEAT-SCR11-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-024-air-gapped-download-gateway/README.md) |
 | **REQ-SEC-002** | DPAPI Protected Storage for Hugging Face Tokens | **Should** | [FEAT-SCR11-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-024-air-gapped-download-gateway/README.md) |
+| **REQ-SEC-003** | Web Search & URL Reader Gateway (Поиск в интернете и загрузка страниц по ссылкам со строгим ручным подтверждением Air-Gapped Consent) | **Must** | [FEAT-SCR11-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-024-air-gapped-download-gateway/README.md) |
 
 ---
 

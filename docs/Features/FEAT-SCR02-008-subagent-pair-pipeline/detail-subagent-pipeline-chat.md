@@ -16,6 +16,8 @@
 - **Входные данные (Inputs):**
   - `user_prompt`: задача разработчика (напр. *«добавь расчет маржи с учетом уварки»*).
   - `mode`: активный режим работы (`'chat' | 'coder' | 'reviewer' | 'pair_pipeline'`).
+  - `quote_reference`: опциональная ссылка на цитируемое сообщение агента/пользователя (Quote Mode: `message_id`, сниппет текста).
+  - `context_attachments`: массив прикреплений контекста (`@folder`, `@file`, диапазон строк `file.ts#L10-L30`, drag-n-drop из дерева).
   - `context_mentions`: массив упоминаний `[@costCalculator.ts, @rules, @terminal]`.
   - `drag_delta_x`: смещение мыши при изменении ширины панели.
 - **Выходные данные (Outputs):**

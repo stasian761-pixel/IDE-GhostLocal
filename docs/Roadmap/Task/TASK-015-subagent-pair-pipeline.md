@@ -1,6 +1,6 @@
 # TASK-015: Боковая панель AI-ассистента и автономный конвейер «Кодер + Ревьюер»: сплит-чат, генерация кода, автоматический запуск статического анализа и тестов, вердикт REVIEW PASSED
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 2)  
+> **Статус:** ✅ IMPLEMENTED (Road Map 3.0 / Phase 2)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-04: Панель истории чекпоинтов](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md), [SCR-06: База знаний и адаптивная память](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md)  
 > **Связанные фичи:**  
@@ -42,6 +42,8 @@
 | `REQ-SUB-003` | Фоновое headless-выполнение статического анализа и тестов через Rust JobObject | Must | [detail-subagent-pipeline-chat.md](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR02-008-subagent-pair-pipeline/detail-subagent-pipeline-chat.md) |
 | `REQ-SUB-004` | AI Secret Filter: автоцензурирование ключей и паролей в промпте (`[REDACTED]`) | Must | [FEAT-SCR02-008](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR02-008-subagent-pair-pipeline/README.md) |
 | `REQ-SUB-005` | Хранение сессий и сообщений конвейера в `chat_sessions`, `agent_messages`, `subagent_runs` | Must | [03-ai-chat-and-subagents.md](file:///k:/New%20project%20IDE/docs/Develop/Data%20Base/03-ai-chat-and-subagents.md) |
+| `REQ-SUB-006` | Интерактивный режим цитирования (Quote Mode): кнопка «Цитировать» на сообщениях чата, вставка сниппета в инпут со связкой `quote_message_id` | Must | [detail-subagent-pipeline-chat.md](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR02-008-subagent-pair-pipeline/detail-subagent-pipeline-chat.md) |
+| `REQ-SUB-007` | Мульти-контекстный селектор чата: прикрепление папок (`@folder`), файлов (`@file`), фрагментов кода Monaco (`file.ts#L10-L25`) и Drag & Drop из File Tree | Must | [detail-subagent-pipeline-chat.md](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR02-008-subagent-pair-pipeline/detail-subagent-pipeline-chat.md) |
 | `REQ-NFR-SPEED` | Скорость генерации 25–35 т/с на RX 580, время старта теста $\le 150$ мс | Must | [performance.md](file:///k:/New%20project%20IDE/docs/Develop/Non%20Functional%20Requirement/performance.md) |
 
 ---
@@ -143,15 +145,31 @@ stateDiagram-v2
 
 #### Дерево компонентов (`src/components/chat/`):
 - `AgentSidebarContainer.tsx`: Правая боковая панель с возможностью регулировки ширины drag-сплиттером (280–800 px) и хоткеем `Ctrl+J`.
-- `AgentMessagesFeed.tsx`: Виртуализированная лента сообщений с рендерингом Markdown, подсветкой синтаксиса Prism/Shiki и счетчиками токенов/задержки.
+- `AgentMessagesFeed.tsx`: Виртуализированная лента сообщений с рендерингом Markdown, подсветкой синтаксиса Prism/Shiki, счетчиками токенов/задержки и кнопкой **«Quote»** на каждом сообщении.
 - `SubagentStatusBadge.tsx`: Интерактивный бейдж статуса:
   - Желтый пульсирующий `💻 Кодер генерирует...`
   - Синий `🔍 Ревьюер проверяет...`
   - Зеленый `✅ REVIEW PASSED (4/4)`
-- `ChatInputArea.tsx`: Поле ввода с поддержкой автодополнения меншенов (`@file`, `@rules`, `@terminal`), переключателем режимов (Обычный чат / Парный конвейер) и кнопкой отправки.
+- `QuotePreviewCard.tsx`: Плавающий чип цитируемого сообщения над инпутом с текстом цитаты, автором и кнопкой `✕` для сброса цитаты.
+- `ContextPillsBar.tsx`: Горизонтальная панель чипов контекста (`@folder`, `@file`, `code:utils.ts#L12-30`) с кнопками удаления и Drag & Drop зоной для файлов из Explorer.
+- `ChatInputArea.tsx`: Поле ввода с поддержкой автодополнения меншенов (`@file`, `@folder`, `@rules`, `@code`), переключателем режимов (Обычный чат / Парный конвейер) и зоной сброса файлов.
 
 #### Zustand Store (`src/stores/chatStore.ts`):
 ```typescript
+export interface ContextAttachment {
+  id: string;
+  type: 'file' | 'folder' | 'code_snippet';
+  path: string;
+  lineRange?: { start: number; end: number };
+  previewText?: string;
+}
+
+export interface QuoteReference {
+  messageId: string;
+  authorRole: 'user' | 'coder' | 'reviewer' | 'assistant';
+  snippetText: string;
+}
+
 interface ChatState {
   currentSessionId: string | null;
   messages: AgentMessage[];
@@ -160,7 +178,13 @@ interface ChatState {
   sidebarWidth: number;
   isSidebarOpen: boolean;
   activeTestReport: TestExecutionReport | null;
+  activeQuote: QuoteReference | null;
+  attachedContext: ContextAttachment[];
 
+  setQuote: (quote: QuoteReference | null) => void;
+  addContextAttachment: (attachment: ContextAttachment) => void;
+  removeContextAttachment: (attachmentId: string) => void;
+  clearContext: () => void;
   sendMessage: (prompt: string, mentions: string[], isPairMode: boolean) => Promise<void>;
   abortPipeline: () => Promise<void>;
   toggleSidebar: () => void;

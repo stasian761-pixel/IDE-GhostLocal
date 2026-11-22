@@ -57,7 +57,7 @@ export const HardwareAuditStep: React.FC<HardwareAuditStepProps> = ({ onComplete
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-base font-bold font-[var(--font-display)] text-[var(--foreground)]">
-              Аппаратный скрининг системы (SCR-03 / Шаг 2)
+              Аппаратный скрининг системы (Шаг 2)
             </h2>
             {report?.isOptimalProfile && (
               <span className="rounded-full border border-[var(--primary)]/30 bg-[var(--primary)]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--primary)]">

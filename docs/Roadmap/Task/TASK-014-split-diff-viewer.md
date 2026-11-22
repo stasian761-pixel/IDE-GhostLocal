@@ -1,6 +1,6 @@
 # TASK-014: Двухпанельный инспектор различий (Split Diff Viewer): сравнение «Было / Стало» на крейте similar, подсветка изменений intra-line, выборочный прием строк / файлов
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 2)  
+> **Статус:** ✅ IMPLEMENTED (Road Map 3.0 / Phase 2)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-04: Панель истории чекпоинтов](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md), [SCR-09: Панель контроля версий Git](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md)  
 > **Связанные фичи:**  

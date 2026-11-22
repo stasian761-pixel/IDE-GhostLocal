@@ -23,6 +23,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
     "Win32_Security",
     "Win32_System_ProcessStatus",
+    "Win32_Storage_FileSystem",
 ] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -43,6 +44,10 @@ sysinfo = "0.31"
 sha2 = "0.10"
 hex = "0.4"
 winreg = "0.10"
+rfd = "0.15"
+tempfile = "3.10"
+similar = { version = "3.2.1", features = ["inline"] }
+regex = "1.10"
 
 [build-dependencies]
 tauri-build = { version = "2.1.0", features = [] }

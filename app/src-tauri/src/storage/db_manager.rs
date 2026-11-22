@@ -13,6 +13,7 @@ use super::sqlite_vec_loader::try_load_sqlite_vec;
 pub struct DatabaseManager {
     global_pool: Pool<SqliteConnectionManager>,
     active_project_pool: Arc<RwLock<Option<Pool<SqliteConnectionManager>>>>,
+    active_project_dir: Arc<RwLock<Option<PathBuf>>>,
     app_data_dir: PathBuf,
 }
 
@@ -55,6 +56,7 @@ impl DatabaseManager {
         Ok(Self {
             global_pool: pool,
             active_project_pool: Arc::new(RwLock::new(None)),
+            active_project_dir: Arc::new(RwLock::new(None)),
             app_data_dir,
         })
     }
@@ -80,6 +82,7 @@ impl DatabaseManager {
                     PRAGMA busy_timeout = 5000;
                     PRAGMA temp_store = MEMORY;
                     PRAGMA cache_size = -128000;
+                    PRAGMA auto_vacuum = INCREMENTAL;
                     ",
                 )
             });
@@ -99,6 +102,8 @@ impl DatabaseManager {
 
         let mut lock = self.active_project_pool.write();
         *lock = Some(pool);
+        let mut dir_lock = self.active_project_dir.write();
+        *dir_lock = Some(project_dir.to_path_buf());
 
         Ok(())
     }
@@ -124,6 +129,11 @@ impl DatabaseManager {
     /// Returns true if a project database is currently attached.
     pub fn is_project_attached(&self) -> bool {
         self.active_project_pool.read().is_some()
+    }
+
+    /// Returns the currently attached project directory path, if any.
+    pub fn active_project_dir(&self) -> Option<PathBuf> {
+        self.active_project_dir.read().clone()
     }
 
     /// Returns the app data directory path.

@@ -1,70 +1,84 @@
-import {
-  Clock,
-  Cpu,
-  FolderOpen,
-  FolderPlus,
-  GitBranch,
-  HardDrive,
-  Pin,
-  Search,
-  Settings,
-  Sparkles,
-  Zap,
-} from 'lucide-react';
+import { AlertTriangle, Shield, X, Zap } from 'lucide-react';
 import type React from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useAppStore } from '../../stores/appStore';
-
-interface RecentProject {
-  id: string;
-  name: string;
-  path: string;
-  branch: string;
-  tech: string;
-  lastOpened: string;
-  isPinned: boolean;
-}
-
-const DEMO_PROJECTS: RecentProject[] = [
-  {
-    id: 'proj-1',
-    name: 'BakeCost Pro (Mobile App)',
-    path: 'K:\\Projects\\BakeCost-Pro',
-    branch: 'main',
-    tech: 'TypeScript',
-    lastOpened: '15 минут назад',
-    isPinned: true,
-  },
-  {
-    id: 'proj-2',
-    name: 'LocalGhost Core (IDE Backend)',
-    path: 'K:\\New project IDE',
-    branch: 'dev',
-    tech: 'Rust',
-    lastOpened: 'Сегодня, 14:20',
-    isPinned: true,
-  },
-  {
-    id: 'proj-3',
-    name: 'ML Inference Pipeline',
-    path: 'D:\\AI\\llama-vulkan-bench',
-    branch: 'test',
-    tech: 'Python',
-    lastOpened: 'Вчера, 21:05',
-    isPinned: false,
-  },
-];
+import { selectFilteredProjects, useWelcomeStore } from '../../stores/welcomeStore';
+import { HardwareStatusWidget } from '../welcome/HardwareStatusWidget';
+import { QuickActionsPanel } from '../welcome/QuickActionsPanel';
+import { RecentProjectsList } from '../welcome/RecentProjectsList';
 
 export const WelcomeScreen: React.FC = () => {
   const setActiveProject = useAppStore((state) => state.setActiveProject);
   const setCurrentScreen = useAppStore((state) => state.setCurrentScreen);
 
-  const handleOpenFolder = () => {
-    setActiveProject('proj-default');
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const recentProjects = useWelcomeStore((state) => state.recentProjects);
+  const searchQuery = useWelcomeStore((state) => state.searchQuery);
+  const setSearchQuery = useWelcomeStore((state) => state.setSearchQuery);
+  const hardwareStatus = useWelcomeStore((state) => state.hardwareStatus);
+  const airGappedStatus = useWelcomeStore((state) => state.airGappedStatus);
+  const isLoading = useWelcomeStore((state) => state.isLoading);
+  const error = useWelcomeStore((state) => state.error);
+  const resetError = useWelcomeStore((state) => state.resetError);
+
+  const loadInitialData = useWelcomeStore((state) => state.loadInitialData);
+  const togglePin = useWelcomeStore((state) => state.togglePin);
+  const removeRecent = useWelcomeStore((state) => state.removeRecent);
+  const openFolderDialog = useWelcomeStore((state) => state.openFolderDialog);
+  const selectProject = useWelcomeStore((state) => state.selectProject);
+
+  const filteredProjects = useMemo(() => {
+    return selectFilteredProjects({
+      recentProjects,
+      searchQuery,
+    } as Parameters<typeof selectFilteredProjects>[0]);
+  }, [recentProjects, searchQuery]);
+
+  useEffect(() => {
+    void loadInitialData();
+  }, [loadInitialData]);
+
+  // Global hotkeys: Ctrl+O to open folder, Ctrl+F to focus search input
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А')
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key === 'o' || e.key === 'O' || e.key === 'щ' || e.key === 'Щ')
+      ) {
+        e.preventDefault();
+        void handleOpenFolder();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const handleOpenFolder = async () => {
+    const project = await openFolderDialog();
+    if (project) {
+      setActiveProject(project.id, project.path, project.name);
+    }
   };
 
-  const handleOpenProject = (id: string) => {
-    setActiveProject(id);
+  const handleSelectProject = async (path: string, _id: string, exists: boolean) => {
+    if (!exists) {
+      return;
+    }
+    const project = await selectProject(path);
+    if (project) {
+      setActiveProject(project.id, project.path, project.name);
+    }
   };
+
+  const gpuName = hardwareStatus?.gpuName || 'AMD Radeon RX 580 Series';
 
   return (
     <div className="flex h-full w-full flex-col justify-between overflow-y-auto bg-[var(--background)] p-6 text-[var(--foreground)]">
@@ -85,212 +99,73 @@ export const WelcomeScreen: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--muted)]/50 px-3.5 py-2">
-            <Zap className="h-4 w-4 text-[var(--primary)]" />
-            <div className="text-xs">
-              <span className="font-semibold text-[var(--foreground)]">
-                AMD RX 580 + Vulkan 1.3
-              </span>
-              <div className="text-[10px] text-[var(--primary)]">
-                🟢 Инференс активен • 31.8 т/с
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--muted)]/50 px-3.5 py-2">
+              <Shield className="h-4 w-4 text-[var(--primary)]" />
+              <div className="text-xs">
+                <span className="font-semibold text-[var(--foreground)]">Air-Gapped Shield</span>
+                <div className="text-[10px] text-[var(--primary)] font-mono">
+                  {airGappedStatus?.policy ?? 'STRICT_OFFLINE'} • 0 B/s
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--muted)]/50 px-3.5 py-2">
+              <Zap className="h-4 w-4 text-[var(--primary)]" />
+              <div className="text-xs">
+                <span className="font-semibold text-[var(--foreground)]">
+                  {gpuName.includes('RX 580') ? 'AMD RX 580 + Vulkan 1.3' : gpuName}
+                </span>
+                <div className="text-[10px] text-[var(--primary)]">
+                  🟢 {hardwareStatus?.vulkanReady !== false ? 'Vulkan Ready' : 'CPU AVX2'} • 31.8
+                  т/с
+                </div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Main Grid: Quick Start & Recent Projects */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-          {/* Quick Actions Panel */}
-          <div className="md:col-span-5 flex flex-col gap-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">
-              <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-              <span>Быстрый старт</span>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={handleOpenFolder}
-                aria-label="Открыть папку с диска (горячая клавиша Ctrl+O)"
-                className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 text-left transition-all hover:border-[var(--primary)]/50 hover:bg-[var(--card)]/80 focus-visible:ring-1 focus-visible:ring-[var(--primary)]"
-              >
-                <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--muted)] text-[var(--primary)]">
-                  <FolderOpen className="h-4 w-4" />
-                </div>
-                <div className="flex-1">
-                  <div className="text-xs font-medium text-[var(--foreground)]">
-                    Открыть папку с диска...
-                  </div>
-                  <div className="text-[10px] text-[var(--muted-foreground)]">
-                    Горячая клавиша: Ctrl+O
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCurrentScreen('wizard')}
-                aria-label="Мастер настройки оборудования и создание проекта"
-                className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 text-left transition-all hover:border-[var(--accent)]/50 hover:bg-[var(--card)]/80 focus-visible:ring-1 focus-visible:ring-[var(--primary)]"
-              >
-                <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--muted)] text-[var(--accent)]">
-                  <FolderPlus className="h-4 w-4" />
-                </div>
-                <div className="flex-1">
-                  <div className="text-xs font-medium text-[var(--foreground)]">
-                    Создать проект по шаблону
-                  </div>
-                  <div className="text-[10px] text-[var(--muted-foreground)]">
-                    Мастер генерации (SCR-13)
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOpenFolder}
-                aria-label="Клонировать локальный репозиторий Git"
-                className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 text-left transition-all hover:border-[var(--border)] hover:bg-[var(--card)]/80 focus-visible:ring-1 focus-visible:ring-[var(--primary)]"
-              >
-                <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--muted)] text-[var(--muted-foreground)]">
-                  <GitBranch className="h-4 w-4" />
-                </div>
-                <div className="flex-1">
-                  <div className="text-xs font-medium text-[var(--foreground)]">
-                    Клонировать репозиторий...
-                  </div>
-                  <div className="text-[10px] text-[var(--muted-foreground)]">
-                    Git Clone по локальному пути
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCurrentScreen('wizard')}
-                aria-label="Настройки среды и оборудования"
-                className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 text-left transition-all hover:border-[var(--border)] hover:bg-[var(--card)]/80 focus-visible:ring-1 focus-visible:ring-[var(--primary)]"
-              >
-                <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--muted)] text-[var(--muted-foreground)]">
-                  <Settings className="h-4 w-4" />
-                </div>
-                <div className="flex-1">
-                  <div className="text-xs font-medium text-[var(--foreground)]">
-                    Настройки оборудования (SCR-07)
-                  </div>
-                  <div className="text-[10px] text-[var(--muted-foreground)]">
-                    Тюнинг VRAM, лимиты CPU, профили
-                  </div>
-                </div>
-              </button>
-            </div>
-          </div>
-
-          {/* Recent Projects List */}
-          <div className="md:col-span-7 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">
-                <Clock className="h-4 w-4 text-[var(--primary)]" />
-                <span>Недавние проекты</span>
-              </div>
-              <div className="flex items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] text-[var(--muted-foreground)]">
-                <Search className="h-3 w-3" />
-                <span>Фильтр (Ctrl+F)</span>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              {DEMO_PROJECTS.map((project) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  onClick={() => handleOpenProject(project.id)}
-                  aria-label={`Открыть проект ${project.name}`}
-                  className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 text-left transition-all hover:border-[var(--primary)]/40 hover:bg-[var(--card)]/80 focus-visible:ring-1 focus-visible:ring-[var(--primary)]"
-                >
-                  <div className="flex items-center gap-3">
-                    {project.isPinned ? (
-                      <Pin className="h-3.5 w-3.5 text-[var(--primary)]" />
-                    ) : (
-                      <Clock className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-                    )}
-                    <div>
-                      <div className="text-xs font-medium text-[var(--foreground)]">
-                        {project.name}
-                      </div>
-                      <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
-                        {project.path} • 🌿 {project.branch}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    <span className="rounded bg-[var(--muted)] px-2 py-0.5 text-[10px] text-[var(--primary)]">
-                      {project.tech}
-                    </span>
-                    <span className="text-[10px] text-[var(--muted-foreground)]">
-                      {project.lastOpened}
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Hardware Status & Auto-Tuner Card */}
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4">
-          <div className="mb-3 flex items-center justify-between border-b border-[var(--border)] pb-2 text-xs font-semibold text-[var(--foreground)]">
+        {/* Error notification banner */}
+        {error && (
+          <div
+            role="alert"
+            className="flex items-center justify-between rounded-lg border border-[var(--destructive)]/50 bg-[var(--destructive)]/10 p-3 text-xs text-[var(--destructive)]"
+          >
             <div className="flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-[var(--accent)]" />
-              <span>Статус готовности железа (Hardware Auto-Tuner & Local Model)</span>
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
             </div>
-            <span className="text-[10px] text-[var(--muted-foreground)]">
-              Профиль: AMD RX 580 + Vulkan 1.3
-            </span>
+            <button
+              type="button"
+              onClick={resetError}
+              aria-label="Закрыть ошибку"
+              className="rounded p-1 hover:bg-[var(--destructive)]/20"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
+        )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-            <div className="rounded-lg bg-[var(--muted)]/40 p-3">
-              <div className="flex items-center gap-2 font-medium text-[var(--foreground)]">
-                <Zap className="h-3.5 w-3.5 text-[var(--primary)]" />
-                <span>Видеокарта (GPU)</span>
-              </div>
-              <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">
-                AMD Radeon RX 580 (8192 MB GDDR5)
-              </div>
-              <div className="mt-2 text-[10px] text-[var(--primary)] font-mono">
-                VRAM: [████████████░░░░] 5.4 / 8.0 GB
-              </div>
-            </div>
-
-            <div className="rounded-lg bg-[var(--muted)]/40 p-3">
-              <div className="flex items-center gap-2 font-medium text-[var(--foreground)]">
-                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>Активная нейросеть</span>
-              </div>
-              <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">
-                Qwen2.5-Coder-7B-Instruct (Q4_K_M)
-              </div>
-              <div className="mt-2 text-[10px] text-[var(--accent)] font-mono">
-                Слоев в GPU: 99 из 99 (-ngl 99)
-              </div>
-            </div>
-
-            <div className="rounded-lg bg-[var(--muted)]/40 p-3">
-              <div className="flex items-center gap-2 font-medium text-[var(--foreground)]">
-                <HardDrive className="h-3.5 w-3.5 text-[var(--foreground)]" />
-                <span>Процессор и память</span>
-              </div>
-              <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">
-                Intel Xeon E5-2630 v4 (AVX2 • 10C/20T)
-              </div>
-              <div className="mt-2 text-[10px] text-[var(--muted-foreground)] font-mono">
-                ОЗУ: [████░░░░░░░░░░] 4.8 / 24.0 GB
-              </div>
-            </div>
-          </div>
+        {/* Main Grid: Quick Actions & Recent Projects */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+          <QuickActionsPanel
+            onOpenFolder={() => void handleOpenFolder()}
+            onOpenWizard={() => setCurrentScreen('wizard')}
+          />
+          <RecentProjectsList
+            projects={filteredProjects}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            isLoading={isLoading}
+            onSelectProject={handleSelectProject}
+            onTogglePin={(id, pin) => void togglePin(id, pin)}
+            onRemoveProject={(id) => void removeRecent(id)}
+            searchInputRef={searchInputRef}
+          />
         </div>
+
+        {/* Hardware Status Widget */}
+        <HardwareStatusWidget hardwareStatus={hardwareStatus} />
       </div>
 
       {/* Bottom Status Bar */}
@@ -298,7 +173,7 @@ export const WelcomeScreen: React.FC = () => {
         <div className="flex items-center gap-3">
           <span className="flex items-center gap-1 text-[var(--primary)]">
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--primary)]" />
-            Vulkan 1.3 Ready
+            {hardwareStatus?.vulkanReady !== false ? 'Vulkan 1.3 Ready' : 'CPU AVX2 Fallback'}
           </span>
           <span>•</span>
           <span>Модель: Qwen-2.5-7B</span>

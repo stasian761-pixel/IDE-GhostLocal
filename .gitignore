@@ -1,6 +1,8 @@
 # Rust build artifacts
 target/
 **/target/
+target_test/
+**/target_test/
 **/*.rs.bk
 
 # Node.js dependencies & build output

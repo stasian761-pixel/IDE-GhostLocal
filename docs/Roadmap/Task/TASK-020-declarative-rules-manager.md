@@ -32,6 +32,7 @@
 | `REQ-MEM-001` | Декларативный менеджер правил и привычек | Must | [FEAT-SCR06-011](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR06-011-declarative-rules-manager/README.md) |
 | `REQ-MEM-001-FLOW` | Потоки импорта `.cursorrules` и Few-Shot инъекции | Must | [detail-declarative-rules-flow.md](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR06-011-declarative-rules-manager/detail-declarative-rules-flow.md) |
 | `REQ-MEM-SCHEMA` | Схема реляционных таблиц `learned_rules` и индексов | Must | [04-memory-and-rag-knowledge.md](file:///k:/New%20project%20IDE/docs/Develop/Data%20Base/04-memory-and-rag-knowledge.md) |
+| `REQ-MEM-002-LINKING` | Реляционная связка правил с навыками (`skill_id`), слэш-командами (`command_id`) и целевыми субагентами (`target_subagent_role`) | Must | [06-plugins-and-mcp-tools.md](file:///k:/New%20project%20IDE/docs/Develop/Data%20Base/06-plugins-and-mcp-tools.md) |
 | `REQ-NFR-LATENCY` | Латентность UI $\le 15$ мс, поиск $\le 5$ мс | Must | [performance.md](file:///k:/New%20project%20IDE/docs/Develop/Non%20Functional%20Requirement/performance.md) |
 
 ---

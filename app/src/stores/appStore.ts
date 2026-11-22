@@ -18,9 +18,15 @@ export interface AppState {
   appMemoryMb: number;
   uptimeSeconds: number;
   activeProjectId: string | null;
+  activeProjectPath: string | null;
+  activeProjectName: string | null;
   systemInfo: AppSystemInfo | null;
   setCurrentScreen: (screen: ScreenType) => void;
-  setActiveProject: (projectId: string | null) => void;
+  setActiveProject: (
+    projectId: string | null,
+    projectPath?: string | null,
+    projectName?: string | null,
+  ) => void;
   initApp: () => Promise<void>;
   pollTelemetry: () => Promise<void>;
 }
@@ -31,15 +37,23 @@ export const useAppStore = create<AppState>((set) => ({
   appMemoryMb: 0,
   uptimeSeconds: 0,
   activeProjectId: null,
+  activeProjectPath: null,
+  activeProjectName: null,
   systemInfo: null,
 
   setCurrentScreen: (screen: ScreenType) => {
     set({ currentScreen: screen });
   },
 
-  setActiveProject: (projectId: string | null) => {
+  setActiveProject: (
+    projectId: string | null,
+    projectPath?: string | null,
+    projectName?: string | null,
+  ) => {
     set({
       activeProjectId: projectId,
+      activeProjectPath: projectPath ?? null,
+      activeProjectName: projectName ?? null,
       currentScreen: projectId ? 'workspace' : 'welcome',
     });
   },

@@ -81,6 +81,14 @@ pub fn apply_global_migrations(conn: &mut Connection) -> Result<(), String> {
             deleted_at TEXT
         );
 
+        CREATE INDEX IF NOT EXISTS idx_projects_welcome 
+        ON projects (is_pinned DESC, last_opened_at DESC) 
+        WHERE deleted_at IS NULL;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_folder_path 
+        ON projects (path COLLATE NOCASE) 
+        WHERE deleted_at IS NULL;
+
         -- 7. hardware_profiles
         CREATE TABLE IF NOT EXISTS hardware_profiles (
             id TEXT PRIMARY KEY,
@@ -289,10 +297,12 @@ pub fn apply_project_migrations(conn: &mut Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS checkpoints (
             id TEXT PRIMARY KEY,
             message TEXT NOT NULL,
-            trigger_type TEXT NOT NULL CHECK (trigger_type IN ('ai_step', 'manual', 'git_commit', 'pre_build')),
+            trigger_type TEXT NOT NULL CHECK (trigger_type IN ('ai_step', 'manual', 'git_commit', 'pre_build', 'rollback_safety')),
             total_files INTEGER NOT NULL DEFAULT 0,
             compressed_size_bytes INTEGER NOT NULL DEFAULT 0,
             git_commit_hash TEXT,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            tags_json TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now')),
             deleted_at TEXT
@@ -484,6 +494,29 @@ pub fn apply_project_migrations(conn: &mut Connection) -> Result<(), String> {
         ",
     )
     .map_err(|e| format!("Error applying project migrations: {e}"))?;
+
+    // Safe ALTER TABLE for columns added in newer versions
+    let _ = tx.execute(
+        "ALTER TABLE checkpoints ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = tx.execute(
+        "ALTER TABLE checkpoints ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+        [],
+    );
+
+    tx.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_checkpoints_timeline_paged 
+        ON checkpoints (created_at DESC) 
+        WHERE deleted_at IS NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_checkpoints_retention_prune 
+        ON checkpoints (is_pinned, created_at ASC) 
+        WHERE deleted_at IS NULL;
+        ",
+    )
+    .map_err(|e| format!("Failed to create checkpoints timeline indexes: {e}"))?;
 
     tx.commit()
         .map_err(|e| format!("Failed to commit project migration transaction: {e}"))?;

@@ -55,6 +55,7 @@
 | **REQ-CFG-004** | Keybindings Conflict Resolver & Keystroke Capture | **Must** | [FEAT-SCR07-014](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR07-014-keybindings-conflict-resolver/README.md) |
 | **REQ-CFG-005** | Dual-Pane Monaco JSON Editor & JSON Schema Validation | **Must** | [FEAT-SCR07-015](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR07-015-dual-settings-monaco-json-editor/README.md) |
 | **REQ-HW-006** | AI Inference & GPU Hardware Profile Configurator | **Must** | [FEAT-SCR07-016](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR07-016-ai-inference-hardware-configurator/README.md) |
+| **REQ-UI-007** | Multi-Theme Suite & Wallpaper Dimmer Engine (Светлая, Бежево-золотистая темы, шкала цветов шрифта и обои с затемнением) | **Must** | [FEAT-SCR07-012](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR07-012-reactive-appearance-hot-reload/README.md) |
 
 ---
 
@@ -92,11 +93,24 @@ pub struct EditorSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct WallpaperSettings {
+    pub enabled: bool,
+    pub custom_image_path: Option<String>,
+    #[schemars(range(min = 0.05, max = 0.50))]
+    pub dimming_opacity: f32, // Затемнение подложки (дефолт 0.20, чтобы чат и код оставались контрастными)
+    #[schemars(range(min = 0, max = 20))]
+    pub blur_radius_px: u32,  // Размытие фона (дефолт 4 px)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppearanceSettings {
-    pub theme_id: String, // "dark-ledger" | "oled-pure-black" | "matrix-dim" | "nord-frost"
+    pub theme_id: String, // "dark-ledger" | "oled-pure-black" | "light-paper" | "beige-gold-warm" | "custom"
     pub ui_scale: f32,    // 0.85 .. 1.5
     pub accent_color: String,
+    pub font_color_scale: Option<String>, // Кастомная цветовая шкала шрифтов
     pub compact_mode: bool,
+    pub wallpaper: WallpaperSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]

@@ -74,6 +74,8 @@
 | `sender` | `text` | NO | — | Отправитель (`CHECK (sender IN ('user', 'coder', 'reviewer', 'system'))`) |
 | `content` | `text` | NO | — | Текст сообщения в формате Markdown |
 | `context_mentions_json`| `jsonb` | NO | `'[]'` | Список упомянутых тегов `[@file, @rules, @terminal]` |
+| `quote_message_id` | `uuid` | YES | `NULL` | Режим Quote Mode: ID цитируемого сообщения (связь с `agent_messages.id` ON DELETE SET NULL) |
+| `context_attachments_json` | `jsonb` | NO | `'[]'` | Массив структурированных прикреплений (`@folder`, `@file`, `code_snippet` с диапазоном строк Monaco) |
 | `status` | `text` | NO | `'pending'` | Статус (`CHECK (status IN ('pending', 'processing', 'done', 'failed'))`) |
 | `model_version` | `text` | YES | `NULL` | Идентификатор модели и версии промпта (`"qwen2.5-coder-7b-instruct-q4_k_m_prompt-v1.2"`) |
 | `tokens_input` | `integer` | NO | `0` | Количество токенов в промпте (вход) |

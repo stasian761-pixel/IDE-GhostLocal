@@ -17,7 +17,8 @@
 
 ### Формула Идеального Конечного Результата (ИКР / IFR)
 Единое универсальное поле ввода палитры `Ctrl+P` автоматически распознает контекстный префикс за время $\le 1$ мс:
-- `>` — мгновенный запуск команд IDE и вызов субагентов («Кодер + Ревьюер», профилировщик GPU RX 580);
+- `>` — мгновенный запуск команд IDE и вызов системных действий;
+- `/` — быстрый вызов слэш-команд (`/coder`, `/review`, `/test`, `/triz`, `/audit`) для оркестрации субагентов и запуска привязанных навыков с подгрузкой правил;
 - `?` — локальный семантический RAG-поиск по базе знаний и коду через `sqlite-vec` (768d);
 - `@` — синтаксическая навигация по символам AST Monaco текущего файла (функции, методы, классы);
 - `:` — мгновенный прыжок к номеру строки и колонке (`line:col`);
@@ -38,6 +39,7 @@
 | `REQ-PLT-004` | Семантический RAG-поиск (`?`) | Must | [FEAT-SCR08-020](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR08-020-semantic-rag-rules-search-engine/README.md) |
 | `REQ-PLT-005` | Навигатор по символам AST и строкам (`@`, `:`) | Must | [FEAT-SCR08-021](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR08-021-ast-symbol-navigator-line-jump/README.md) |
 | `REQ-PLT-006` | Мост поиска по чекпоинтам и отката (`#`) | Must | [FEAT-SCR08-022](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR08-022-checkpoint-search-rollback-bridge/README.md) |
+| `REQ-PLT-007` | Диспетчеризация слэш-команд (`/`) для оркестрации субагентов и навыков | Must | [FEAT-SCR08-019](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR08-019-unified-prefix-command-dispatcher/README.md) |
 
 ---
 

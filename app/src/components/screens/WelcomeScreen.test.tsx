@@ -1,0 +1,180 @@
+import '@testing-library/jest-dom/vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AirGappedStatusDto, HardwareStatusDto, RecentProjectDto } from '../../core/ipc/types';
+import { useAppStore } from '../../stores/appStore';
+import { useWelcomeStore } from '../../stores/welcomeStore';
+import { WelcomeScreen } from './WelcomeScreen';
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(),
+}));
+
+const mockProjects: RecentProjectDto[] = [
+  {
+    id: 'proj-1',
+    name: 'BakeCost Pro (Mobile App)',
+    path: 'K:\\Projects\\BakeCost-Pro',
+    gitBranch: 'main',
+    isPinned: true,
+    lastOpenedAt: '2026-11-21T12:00:00Z',
+    existsOnDisk: true,
+  },
+  {
+    id: 'proj-2',
+    name: 'LocalGhost Core (IDE Backend)',
+    path: 'K:\\New project IDE',
+    gitBranch: 'dev',
+    isPinned: false,
+    lastOpenedAt: '2026-11-20T10:00:00Z',
+    existsOnDisk: true,
+  },
+  {
+    id: 'proj-missing',
+    name: 'Old Archival Project',
+    path: 'D:\\Removed\\Folder',
+    gitBranch: null,
+    isPinned: false,
+    lastOpenedAt: '2026-11-19T08:00:00Z',
+    existsOnDisk: false,
+  },
+];
+
+const mockHardware: HardwareStatusDto = {
+  gpuName: 'AMD Radeon RX 580 Series',
+  gpuVramFreeMb: 2600,
+  gpuVramTotalMb: 8192,
+  systemRamFreeMb: 19200,
+  systemRamTotalMb: 24576,
+  vulkanReady: true,
+  sidecarStatus: 'ready',
+};
+
+const mockShield: AirGappedStatusDto = {
+  isAirGapped: true,
+  outboundBytesTotal: 0,
+  activeExternalSockets: 0,
+  policy: 'STRICT_OFFLINE',
+};
+
+describe('WelcomeScreen Component (TASK-011 / SCR-01)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useAppStore.setState({
+      currentScreen: 'welcome',
+      activeProjectId: null,
+    });
+    useWelcomeStore.setState({
+      recentProjects: mockProjects,
+      searchQuery: '',
+      hardwareStatus: mockHardware,
+      airGappedStatus: mockShield,
+      isLoading: false,
+      error: null,
+      loadInitialData: vi.fn().mockResolvedValue(undefined),
+    });
+  });
+
+  it('renders WelcomeScreen banner, hardware cards and Air-Gapped widget', () => {
+    render(<WelcomeScreen />);
+
+    expect(screen.getByText('LocalGhost IDE')).toBeInTheDocument();
+    expect(screen.getByText(/Автономная среда разработки/i)).toBeInTheDocument();
+    expect(screen.getByText('Air-Gapped Shield')).toBeInTheDocument();
+    expect(screen.getByText(/STRICT_OFFLINE/i)).toBeInTheDocument();
+    expect(screen.getByText(/AMD RX 580 \+ Vulkan 1\.3/i)).toBeInTheDocument();
+    expect(screen.getByText('BakeCost Pro (Mobile App)')).toBeInTheDocument();
+    expect(screen.getByText('LocalGhost Core (IDE Backend)')).toBeInTheDocument();
+  });
+
+  it('displays warning badge for missing projects on disk', () => {
+    render(<WelcomeScreen />);
+
+    expect(screen.getByText('Old Archival Project')).toBeInTheDocument();
+    expect(screen.getByText('Путь не найден')).toBeInTheDocument();
+  });
+
+  it('filters projects by search input', () => {
+    render(<WelcomeScreen />);
+
+    const searchInput = screen.getByRole('textbox', {
+      name: /фильтр недавних проектов/i,
+    });
+    act(() => {
+      fireEvent.change(searchInput, { target: { value: 'BakeCost' } });
+    });
+
+    expect(screen.getByText('BakeCost Pro (Mobile App)')).toBeInTheDocument();
+    expect(screen.queryByText('LocalGhost Core (IDE Backend)')).not.toBeInTheDocument();
+  });
+
+  it('toggles pin status on pin button click', async () => {
+    const togglePinSpy = vi.fn().mockResolvedValue(undefined);
+    useWelcomeStore.setState({ togglePin: togglePinSpy });
+
+    render(<WelcomeScreen />);
+
+    const unpinButton = screen.getByRole('button', {
+      name: /открепить проект BakeCost Pro/i,
+    });
+    await act(async () => {
+      fireEvent.click(unpinButton);
+    });
+
+    expect(togglePinSpy).toHaveBeenCalledWith('proj-1', false);
+  });
+
+  it('removes project on trash button click', async () => {
+    const removeSpy = vi.fn().mockResolvedValue(undefined);
+    useWelcomeStore.setState({ removeRecent: removeSpy });
+
+    render(<WelcomeScreen />);
+
+    const removeButton = screen.getByRole('button', {
+      name: /удалить проект LocalGhost Core .* из недавних/i,
+    });
+    await act(async () => {
+      fireEvent.click(removeButton);
+    });
+
+    expect(removeSpy).toHaveBeenCalledWith('proj-2');
+  });
+
+  it('triggers folder dialog on open folder click', async () => {
+    const openFolderSpy = vi.fn().mockResolvedValue({
+      id: 'proj-opened',
+      name: 'Opened Folder',
+      path: 'C:\\Users\\Dev\\Folder',
+      isPinned: false,
+      lastOpenedAt: '2026-11-21T14:00:00Z',
+      existsOnDisk: true,
+    });
+    useWelcomeStore.setState({ openFolderDialog: openFolderSpy });
+
+    render(<WelcomeScreen />);
+
+    const openButton = screen.getByRole('button', {
+      name: /открыть папку с диска/i,
+    });
+    await act(async () => {
+      fireEvent.click(openButton);
+    });
+
+    expect(openFolderSpy).toHaveBeenCalled();
+    expect(useAppStore.getState().activeProjectId).toBe('proj-opened');
+    expect(useAppStore.getState().currentScreen).toBe('workspace');
+  });
+
+  it('switches to wizard screen on create template button click', () => {
+    render(<WelcomeScreen />);
+
+    const wizardButton = screen.getByRole('button', {
+      name: /мастер настройки оборудования и создание проекта/i,
+    });
+    act(() => {
+      fireEvent.click(wizardButton);
+    });
+
+    expect(useAppStore.getState().currentScreen).toBe('wizard');
+  });
+});

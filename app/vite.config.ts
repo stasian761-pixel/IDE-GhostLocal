@@ -17,6 +17,12 @@ export default defineConfig({
     strictPort: true,
     host: '127.0.0.1',
   },
+  optimizeDeps: {
+    exclude: ['monaco-editor'],
+  },
+  worker: {
+    format: 'es',
+  },
   test: {
     globals: true,
     environment: 'jsdom',

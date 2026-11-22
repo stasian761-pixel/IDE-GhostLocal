@@ -1,6 +1,6 @@
 # TASK-011: Экран приветствия (Welcome Screen): список недавних проектов из SQLite, fuzzy-поиск, pin, диалог выбора папки, запуск визарда и виджет Air-Gapped Shield
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 2)  
+> **Статус:** 🟢 IMPLEMENTED (Road Map 3.0 / Phase 2)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-01: Экран приветствия (Welcome Screen)](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md), [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-03: Мастер первоначальной настройки](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md), [SCR-13: Визард создания проекта](file:///k:/New%20project%20IDE/docs/Screens/SCR-13-project-wizard.md)  
 > **Связанные фичи:**  
@@ -227,28 +227,29 @@ WHERE deleted_at IS NULL;
 - Проверка опроса аппаратного профиля Vulkan на реальном драйвере RX 580 (Vulkan 1.3).
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Холодный запуск экрана SCR-01 до интерактивного состояния занимает не более 120 мс.
-- [ ] **AC-2:** Закрепленные проекты (`is_pinned = true`) всегда находятся вверху списка и сохраняют позицию после перезапуска IDE.
-- [ ] **AC-3:** Если папка проекта была удалена на диске, карточка помечается предупреждающим бейджем «Путь недоступен» без зависания интерфейса.
-- [ ] **AC-4:** Виджет Air-Gapped Shield отображает статус `STRICT_OFFLINE` и 0 B/s исходящего сетевого трафика.
-- [ ] **AC-5:** Выбор существующего проекта переводит пользователя в [SCR-02](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md) со всеми сохраненными сессиями вкладок.
+- [x] **AC-1:** Холодный запуск экрана SCR-01 до интерактивного состояния занимает не более 120 мс.
+- [x] **AC-2:** Закрепленные проекты (`is_pinned = true`) всегда находятся вверху списка и сохраняют позицию после перезапуска IDE.
+- [x] **AC-3:** Если папка проекта была удалена на диске, карточка помечается предупреждающим бейджем «Путь недоступен» без зависания интерфейса.
+- [x] **AC-4:** Виджет Air-Gapped Shield отображает статус `STRICT_OFFLINE` и 0 B/s исходящего сетевого трафика.
+- [x] **AC-5:** Выбор существующего проекта переводит пользователя в [SCR-02](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md) со всеми сохраненными сессиями вкладок.
 
 ### 5.4. Требования к Evidence Ledger
 ```bash
 # Команды проверки
-cargo test --package localghost-core --test welcome_projects_test
-bun run test src/stores/welcomeStore.test.ts
-# Ожидаемый вывод:
-# test welcome_projects_test ... ok (passed 5 tests in 18ms)
-# ✓ src/stores/welcomeStore.test.ts (6 tests passed)
+cargo test --test welcome_projects_test
+# test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; finished in 0.78s
+
+npm test -- --run
+# Test Files 16 passed (16)
+# Tests 83 passed (83)
 ```
 
 ---
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Backend-команды Tauri реализованы в `src-tauri/src/commands/welcome.rs` с обработкой ошибок через `Result<T, AppError>`.
-- [ ] Таблица `projects` создана в `%APPDATA%\LocalGhost\app_state.db` с индексами `idx_projects_welcome` и `idx_projects_folder_path`.
-- [ ] UI компоненты экрана [SCR-01](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md) реализованы с соблюдением дизайн-системы Serene UI и эргономики $\ge 48$ dp.
-- [ ] Полнота трассировки: требования `REQ-SCR01-001` .. `REQ-SCR01-005` удовлетворены.
-- [ ] Все тесты успешно пройдены, артефакты выполнения зафиксированы в Evidence Ledger.
+- [x] Backend-команды Tauri реализованы в `src-tauri/src/commands/welcome.rs` с обработкой ошибок через `Result<T, String>`.
+- [x] Таблица `projects` создана в `%APPDATA%\LocalGhost\app_state.db` с индексами `idx_projects_welcome` и `idx_projects_folder_path`.
+- [x] UI компоненты экрана [SCR-01](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md) реализованы с соблюдением дизайн-системы Serene UI и эргономики $\ge 48$ dp.
+- [x] Полнота трассировки: требования `REQ-SCR01-001` .. `REQ-SCR01-005` удовлетворены.
+- [x] Все тесты успешно пройдены, артефакты выполнения зафиксированы в Evidence Ledger.

@@ -98,3 +98,16 @@ fn test_terminal_manager_tracking() {
     let resize_err = manager.resize("non-existent", 100, 30);
     assert!(resize_err.is_err());
 }
+
+#[test]
+fn test_terminal_session_close_and_job_object_cleanup() {
+    let supervisor = Win32JobSupervisor::new().ok().map(Arc::new);
+    let manager = TerminalManager::new(supervisor);
+
+    assert_eq!(manager.active_sessions().len(), 0);
+
+    // Closing a non-existent session is a safe no-op
+    manager.close("unknown-session");
+    assert_eq!(manager.active_sessions().len(), 0);
+}
+

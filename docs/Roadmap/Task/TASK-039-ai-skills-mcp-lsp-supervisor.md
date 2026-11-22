@@ -43,6 +43,8 @@
 | :--- | :--- | :---: | :--- |
 | **REQ-EXT-004** | AI Skills Registry & Local Stdio MCP Manager | **Must** | [FEAT-SCR12-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-025-ai-skills-mcp-manager/README.md) |
 | **REQ-EXT-005** | LSP/DAP Process Lifecycle Supervisor & Resource Guard | **Must** | [FEAT-SCR12-026](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-026-lsp-dap-process-supervisor/README.md) |
+| **REQ-EXT-006** | Мультимодальные сайдкары: аудио STT (`whisper.cpp` на 10 ядрах CPU Xeon AVX2, 0 MB VRAM) и легковесный Vision-инспектор картинок | **Must** | [FEAT-SCR12-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-025-ai-skills-mcp-manager/README.md) |
+| **REQ-EXT-007** | Студия оркестрации субагентов и навыков: сохранение связок «Слэш-команда → Скилл → Субагент → Набор правил» | **Must** | [FEAT-SCR12-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-025-ai-skills-mcp-manager/README.md) |
 
 ---
 

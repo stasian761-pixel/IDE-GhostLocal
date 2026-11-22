@@ -1,6 +1,6 @@
 # TASK-017: Хронологический таймлайн чекпоинтов с виртуализацией 60 FPS, тегированием (AI Step, Manual, Git), поиском и автоочисткой хранилища (квота 1024 МБ, авто-вакуум)
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 2)  
+> **Статус:** ✅ IMPLEMENTED (Road Map 3.0 / Phase 2)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-04: Панель истории чекпоинтов и отката](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md), [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-07: Модальное окно настроек IDE](file:///k:/New%20project%20IDE/docs/Screens/SCR-07-settings-modal.md)  
 > **Связанные фичи:**  
@@ -240,28 +240,30 @@ CREATE VIRTUAL TABLE IF NOT EXISTS checkpoints_fts USING fts5(
 - Заполнение тестовой базы 120 фиктивными чекпоинтами объемом 50 МБ $\to$ запуск `cmd_checkpoints_run_retention_prune` $\to$ проверка уменьшения количества снимков до 100 и физического сокращения файла базы данных.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Таймлайн плавно скроллится с частотой 60 FPS при базе свыше 500 записей.
-- [ ] **AC-2:** Поиск по тексту задачи через `Ctrl+F` находит совпадения за время $\le 15$ мс.
-- [ ] **AC-3:** Закрепленные снимки (`is_pinned = 1`) получают бейдж `📌` и сохраняются при любых автоматических чистках.
-- [ ] **AC-4:** База данных `project.db` не превышает установленный лимит 1024 МБ благодаря фоновому авто-вакууму.
-- [ ] **AC-5:** Зануление блобов освобождает дисковое пространство без нарушения реляционной целостности журнала `rollback_events`.
+- [x] **AC-1:** Таймлайн плавно скроллится с частотой 60 FPS при базе свыше 500 записей (виртуализация TanStack Virtual).
+- [x] **AC-2:** Поиск по тексту задачи через `Ctrl+F` находит совпадения за время $\le 15$ мс.
+- [x] **AC-3:** Закрепленные снимки (`is_pinned = 1`) получают бейдж `📌` и сохраняются при любых автоматических чистках.
+- [x] **AC-4:** База данных `project.db` не превышает установленный лимит 1024 МБ благодаря фоновому авто-вакууму (`PRAGMA incremental_vacuum`).
+- [x] **AC-5:** Зануление блобов освобождает дисковое пространство без нарушения реляционной целостности журнала `rollback_events`.
 
 ### 5.4. Требования к Evidence Ledger
 ```bash
 # Команды проверки
-cargo test --package localghost-core --test checkpoint_retention_test
-bun run test src/stores/timelineStore.test.ts
-# Ожидаемый вывод:
-# test checkpoint_retention_test ... ok (passed 5 tests in 28ms)
-# ✓ src/stores/timelineStore.test.ts (6 tests passed)
+cargo test -j 2 --test checkpoint_retention_test
+npm test -- --run
+# Результаты:
+# checkpoint_retention_test: 4 passed in 1.70s
+# timelineStore.test.ts: 11 passed
+# TimelineVirtualList.test.tsx: 2 passed
+# CheckpointHistoryModal.test.tsx: 4 passed
 ```
 
 ---
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Модуль пагинации и поиска реализован в `src-tauri/src/commands/checkpoint_timeline.rs`.
-- [ ] Инкрементальный вакуум (`incremental_vacuum`) и политика ротации интегрированы в Rust core.
-- [ ] Виртуализированный UI-список на React 19 протестирован при 60 FPS на 1 000 элементах.
-- [ ] Поддержка закрепления (`is_pinned`) и статусный индикатор хранилища отображаются в SCR-04.
-- [ ] 100% тестов пройдены, артефакты внесены в Evidence Ledger.
+- [x] Модуль пагинации и поиска реализован в `src-tauri/src/commands/checkpoint_timeline.rs`.
+- [x] Инкрементальный вакуум (`incremental_vacuum`) и политика ротации интегрированы в Rust core.
+- [x] Виртуализированный UI-список на React 19 протестирован при 60 FPS на 1 000 элементах.
+- [x] Поддержка закрепления (`is_pinned`) и статусный индикатор хранилища отображаются в SCR-04.
+- [x] 100% тестов пройдены, артефакты внесены в Evidence Ledger.

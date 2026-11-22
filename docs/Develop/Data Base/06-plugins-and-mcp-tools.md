@@ -126,7 +126,10 @@
 | `skill_identifier` | `text` | NO | — | Уникальный код навыка (`'localghost.triz-architect'`) |
 | `display_name` | `text` | NO | — | Отображаемое имя (`'Архитектор ТРИЗ и ВКП'`) |
 | `triggers_json` | `jsonb` | NO | `'["@triz", "/triz"]'` | Массив префиксных триггеров вызова |
+| `slash_command` | `text` | YES | `NULL` | Быстрая слэш-команда вызова (`'/triz'`, `'/audit'`) |
+| `linked_rules_ids_json` | `jsonb` | NO | `'[]'` | Список связанных правил из `learned_rules`, загружаемых вместе с навыком |
 | `target_subagents_json`| `jsonb`| NO | `'["coder", "reviewer"]'` | Субагенты, использующие данный навык |
+| `multimodal_config_json`| `jsonb`| NO | `'{}'` | Параметры мультимодальности (Audio STT `whisper.cpp`, Vision модель) |
 | `system_prompt_snippet`| `text` | NO | — | Текст директивы навыка (<2k токенов) |
 | `auto_activation_keywords_json`| `jsonb`| NO | `'[]'` | Ключевые слова для автоматической активации навыка |
 | `rules_count` | `integer` | NO | `0` | Количество связанных правил в `learned_rules` |
