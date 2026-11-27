@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { QuoteReference } from '../../stores/chatStore';
 import { QuotePreviewCard } from './QuotePreviewCard';
 
-describe('QuotePreviewCard Component (REQ-SUB-006)', () => {
+describe('QuotePreviewCard Component (Antigravity Reference)', () => {
   it('does not render when quote is null', () => {
     const onClear = vi.fn();
     render(<QuotePreviewCard quote={null} onClear={onClear} />);
@@ -12,7 +12,7 @@ describe('QuotePreviewCard Component (REQ-SUB-006)', () => {
     expect(screen.queryByLabelText(/Выбранная цитата/i)).toBeNull();
   });
 
-  it('renders author role badge for coder and snippet text', () => {
+  it('renders snippet text and quote mark', () => {
     const quote: QuoteReference = {
       messageId: 'msg-123',
       authorRole: 'coder',
@@ -22,30 +22,10 @@ describe('QuotePreviewCard Component (REQ-SUB-006)', () => {
 
     render(<QuotePreviewCard quote={quote} onClear={onClear} />);
 
-    expect(screen.getByText('💻 Кодер')).toBeInTheDocument();
+    expect(screen.getByText('“')).toBeInTheDocument();
     expect(
-      screen.getByText(/"function calculateSum\(a: number, b: number\) { return a \+ b; }"/i),
+      screen.getByText('function calculateSum(a: number, b: number) { return a + b; }'),
     ).toBeInTheDocument();
-  });
-
-  it('renders author role badge for user and reviewer', () => {
-    const userQuote: QuoteReference = {
-      messageId: 'msg-user',
-      authorRole: 'user',
-      snippetText: 'Сделай рефакторинг стора',
-    };
-    const onClear = vi.fn();
-
-    const { rerender } = render(<QuotePreviewCard quote={userQuote} onClear={onClear} />);
-    expect(screen.getByText('Вы')).toBeInTheDocument();
-
-    const reviewerQuote: QuoteReference = {
-      messageId: 'msg-rev',
-      authorRole: 'reviewer',
-      snippetText: 'Тест провален: ожидался статус 200',
-    };
-    rerender(<QuotePreviewCard quote={reviewerQuote} onClear={onClear} />);
-    expect(screen.getByText('🔍 Ревьюер')).toBeInTheDocument();
   });
 
   it('calls onClear when clicking close button', () => {
@@ -62,5 +42,45 @@ describe('QuotePreviewCard Component (REQ-SUB-006)', () => {
     fireEvent.click(closeBtn);
 
     expect(onClear).toHaveBeenCalled();
+  });
+
+  it('displays full context popover tooltip on mouse hover (Screenshot 4 Reference)', () => {
+    const quote: QuoteReference = {
+      messageId: 'msg-789',
+      authorRole: 'reviewer',
+      snippetText: 'Многострочный текст цитаты с подробным контекстом для проверки тултипа',
+    };
+    const onClear = vi.fn();
+
+    render(<QuotePreviewCard quote={quote} onClear={onClear} />);
+
+    const chip = screen.getByTestId('quote-preview-card');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // Hover mouse
+    fireEvent.mouseEnter(chip);
+    const tooltip = screen.getByRole('tooltip', { name: /Полный контекст цитаты/i });
+    expect(tooltip).toBeInTheDocument();
+    expect(tooltip).toHaveTextContent('Многострочный текст цитаты с подробным контекстом');
+    expect(tooltip).toHaveTextContent('@reviewer');
+
+    // Leave mouse
+    fireEvent.mouseLeave(chip);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('renders string quote correctly and shows tooltip on hover', () => {
+    const onClear = vi.fn();
+    render(
+      <QuotePreviewCard quote="Простая строковая цитата для SideQuestion" onClear={onClear} />,
+    );
+
+    expect(screen.getByText('Простая строковая цитата для SideQuestion')).toBeInTheDocument();
+
+    const chip = screen.getByTestId('quote-preview-card');
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole('tooltip')).toHaveTextContent(
+      'Простая строковая цитата для SideQuestion',
+    );
   });
 });

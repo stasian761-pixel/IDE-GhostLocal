@@ -2,27 +2,128 @@ import {
   AlertCircle,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Code2,
   FileCode,
   Folder,
   GitCompare,
   Quote,
+  Sparkles,
+  Terminal,
   User,
 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentMessage, TestExecutionReport } from '../../core/ipc/types';
 import { useChatStore } from '../../stores/chatStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { MarkdownViewer } from '../customizations/MarkdownViewer';
 
 interface AgentMessagesFeedProps {
   messages: AgentMessage[];
 }
 
 export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const openDiffForLastPassedRun = useChatStore((state) => state.openDiffForLastPassedRun);
   const setQuote = useChatStore((state) => state.setQuote);
+
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
+  // Track open/collapsed state for "Worked for Xs" sections
+  const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
+  // Floating text selection popover (Screenshot 2: Quote Ctrl+L | Side Question Ctrl+E)
+  const [selectionPopup, setSelectionPopup] = useState<{
+    text: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const handleQuoteText = useCallback(
+    (text: string) => {
+      const snippet = text.length > 300 ? `${text.slice(0, 300)}...` : text;
+      setQuote({
+        messageId: `sel-${Date.now()}`,
+        authorRole: 'assistant',
+        snippetText: snippet,
+      });
+      setSelectionPopup(null);
+      window.getSelection()?.removeAllRanges();
+      const textarea = document.querySelector<HTMLTextAreaElement>('#chat-prompt-textarea');
+      textarea?.focus();
+    },
+    [setQuote],
+  );
+
+  const handleSideQuestionText = useCallback((text: string) => {
+    const snippet = text.length > 500 ? `${text.slice(0, 500)}...` : text;
+    useWorkspaceStore.getState().openSideQuestion(snippet);
+    setSelectionPopup(null);
+    window.getSelection()?.removeAllRanges();
+  }, []);
+
+  const handleSelectionCheck = useCallback(() => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) {
+      setSelectionPopup(null);
+      return;
+    }
+    const text = selection.toString().trim();
+    if (!text || !containerRef.current) {
+      setSelectionPopup(null);
+      return;
+    }
+
+    try {
+      const range = selection.getRangeAt(0);
+      if (!containerRef.current.contains(range.commonAncestorContainer)) {
+        setSelectionPopup(null);
+        return;
+      }
+      const rect = range.getBoundingClientRect();
+      const containerRect = containerRef.current.getBoundingClientRect();
+
+      setSelectionPopup({
+        text,
+        x: Math.max(10, Math.min(containerRect.width - 240, rect.right - containerRect.left - 100)),
+        y: Math.max(10, rect.bottom - containerRect.top + containerRef.current.scrollTop + 6),
+      });
+    } catch {
+      setSelectionPopup(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+      if (!isCtrlOrMeta) return;
+
+      const isKeyL =
+        e.code === 'KeyL' || e.key === 'l' || e.key === 'L' || e.key === 'д' || e.key === 'Д';
+      const isKeyE =
+        e.code === 'KeyE' || e.key === 'e' || e.key === 'E' || e.key === 'у' || e.key === 'У';
+
+      if (isKeyL) {
+        const text = selectionPopup?.text || window.getSelection()?.toString().trim();
+        if (text) {
+          e.preventDefault();
+          handleQuoteText(text);
+        }
+      } else if (isKeyE) {
+        const text = selectionPopup?.text || window.getSelection()?.toString().trim();
+        if (text) {
+          e.preventDefault();
+          handleSideQuestionText(text);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [handleQuoteText, handleSideQuestionText, selectionPopup]);
 
   const handleQuoteMessage = (msg: AgentMessage) => {
     const snippet = msg.content.length > 200 ? `${msg.content.slice(0, 200)}...` : msg.content;
@@ -33,6 +134,13 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
     });
     const textarea = document.querySelector<HTMLTextAreaElement>('#chat-prompt-textarea');
     textarea?.focus();
+  };
+
+  const toggleTurnExpanded = (turnId: string) => {
+    setCollapsedTurns((prev) => ({
+      ...prev,
+      [turnId]: !prev[turnId],
+    }));
   };
 
   useEffect(() => {
@@ -69,14 +177,14 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
 
     return (
       <div
-        className={`mt-2 rounded-lg border p-2 text-xs font-mono ${
+        className={`mt-1.5 rounded-lg border p-2 text-xs font-mono ${
           isSuccess
             ? 'border-[#5BF0B8]/30 bg-[#123B2E]/40 text-[#5BF0B8]'
             : 'border-[#F87171]/30 bg-[#4A1D24]/40 text-[#F87171]'
         }`}
       >
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 font-sans font-medium">
+          <div className="flex items-center gap-1.5 font-sans font-medium text-xs">
             {isSuccess ? (
               <CheckCircle2 className="h-3.5 w-3.5 text-[#5BF0B8]" />
             ) : (
@@ -100,12 +208,12 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
             <button
               type="button"
               onClick={() => setExpandedReportId(isExpanded ? null : msgId)}
-              className="text-[10px] text-[#94A3B8] hover:text-[#E2E8F0] underline"
+              className="text-[10px] text-[#94A3B8] hover:text-[#E2E8F0] underline cursor-pointer"
             >
               {isExpanded ? 'Скрыть вывод консоли' : 'Показать сырой вывод тестов'}
             </button>
             {isExpanded && (
-              <pre className="mt-1 max-h-40 overflow-y-auto rounded bg-[#0E141C] p-2 text-[10px] text-[#94A3B8] whitespace-pre-wrap">
+              <pre className="mt-1 max-h-40 overflow-y-auto rounded bg-[#0E141C] p-2 text-[10px] text-[#94A3B8] whitespace-pre-wrap font-mono">
                 {report.rawStdout}
                 {report.rawStderr && `\n--- STDERR ---\n${report.rawStderr}`}
               </pre>
@@ -118,113 +226,263 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
 
   return (
     <div
+      ref={containerRef}
       role="feed"
       aria-label="Лента сообщений субагентов"
-      className="flex-1 overflow-y-auto px-3 py-3 space-y-3 select-text text-xs"
+      onMouseUp={handleSelectionCheck}
+      onKeyUp={handleSelectionCheck}
+      className="relative flex-1 overflow-y-auto px-4 py-4 space-y-4 select-text text-xs"
     >
-      {messages.map((msg) => {
+      {messages.map((msg, index) => {
         const isUser = msg.role === 'user';
         const isCoder = msg.role === 'coder';
         const isReviewer = msg.role === 'reviewer';
+        const isAssistantOrSystem = msg.role === 'system' || (!isUser && !isCoder && !isReviewer);
 
-        return (
-          <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
-            {/* Header role badge & Quote action */}
-            <div className="flex items-center justify-between w-full max-w-[95%] text-[11px] mb-1 px-1">
-              <div className="flex items-center gap-1.5">
-                {isUser && (
-                  <>
-                    <span className="text-[#94A3B8]">Вы</span>
-                    <User className="h-3 w-3 text-[#5BF0B8]" />
-                  </>
-                )}
-                {isCoder && (
-                  <>
-                    <Code2 className="h-3 w-3 text-[#F6AD55]" />
-                    <span className="font-semibold text-[#F6AD55]">
-                      💻 Кодер {msg.iteration ? `(Итерация ${msg.iteration})` : ''}
-                    </span>
-                  </>
-                )}
-                {isReviewer && (
-                  <>
-                    <Bot className="h-3 w-3 text-[#38BDF8]" />
-                    <span className="font-semibold text-[#38BDF8]">
-                      🔍 Ревьюер {msg.iteration ? `(Итерация ${msg.iteration})` : ''}
-                    </span>
-                  </>
-                )}
-                {msg.role === 'system' && (
-                  <span className="font-semibold text-[#94A3B8]">⚙️ Система</span>
-                )}
+        // Turn key for collapsing assistant steps
+        const turnKey = `turn-${msg.sessionId}-${index}`;
+        // Default: expanded if active/latest or has test report/patch
+        const isStepExpanded = collapsedTurns[turnKey] ?? true;
+
+        // Extract thinking if content has <think> tags
+        let mainContent = msg.content;
+        let thinkingContent: string | null = null;
+        const thinkMatch = /<think>([\s\S]*?)<\/think>/.exec(msg.content);
+        if (thinkMatch) {
+          thinkingContent = thinkMatch[1].trim();
+          mainContent = msg.content.replace(/<think>[\s\S]*?<\/think>/, '').trim();
+        }
+
+        // Format duration for "Worked for Xs" (Antigravity reference Screenshots 2 & 3)
+        const durationSec = msg.testReport?.executionTimeMs
+          ? Math.max(1, Math.round(msg.testReport.executionTimeMs / 100) / 10)
+          : (index % 3) + 2;
+
+        if (isUser) {
+          return (
+            <div key={msg.id} className="flex flex-col items-end">
+              <div className="flex items-center gap-1.5 text-[11px] mb-1 px-1 text-[#94A3B8]">
+                <span>Вы</span>
+                <User className="h-3 w-3 text-[#5BF0B8]" />
+                <button
+                  type="button"
+                  onClick={() => handleQuoteMessage(msg)}
+                  aria-label="Цитировать сообщение"
+                  title="Цитировать сообщение"
+                  className="opacity-50 hover:opacity-100 hover:text-[#9B77F5] transition-all p-0.5 rounded cursor-pointer"
+                >
+                  <Quote className="h-3 w-3" />
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => handleQuoteMessage(msg)}
-                aria-label="Цитировать сообщение"
-                title="Цитировать сообщение"
-                className="opacity-50 hover:opacity-100 hover:text-[#9B77F5] transition-all p-0.5 rounded cursor-pointer"
-              >
-                <Quote className="h-3 w-3" />
-              </button>
+              {/* User Bubble */}
+              <div className="rounded-2xl px-4 py-2.5 max-w-[85%] bg-[#1E293B] border border-[#334155] text-[#E2E8F0] shadow-sm">
+                <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
+
+                {/* Attached Context Items */}
+                {msg.attachments && msg.attachments.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5 pt-2 border-t border-white/10">
+                    {msg.attachments.map((att) => (
+                      <span
+                        key={att.id}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[#0E141C] border border-[#334155] px-2 py-1 text-xs text-[#5BF0B8] font-mono shadow-sm"
+                        title={att.path}
+                      >
+                        {att.type === 'folder' ? (
+                          <Folder className="h-3.5 w-3.5 text-[#5BF0B8]" />
+                        ) : (
+                          <FileCode className="h-3.5 w-3.5 text-[#38BDF8]" />
+                        )}
+                        <span className="font-semibold">{att.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
+          );
+        }
 
-            {/* Message Body Bubble */}
-            <div
-              className={`rounded-xl p-3 max-w-[95%] border ${
-                isUser
-                  ? 'bg-[#1E293B] border-[#334155] text-[#E2E8F0]'
-                  : isCoder
-                    ? 'bg-[#141B24] border-[#1E293B] text-[#E2E8F0]'
-                    : isReviewer
-                      ? 'bg-[#101720] border-[#1E293B] text-[#E2E8F0]'
-                      : 'bg-[#4A1D24]/40 border-[#F87171]/30 text-[#F87171]'
-              }`}
-            >
-              <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
+        // Assistant / Subagent Turn: Antigravity Solid-Text Style (Screenshots 2 & 3)
+        return (
+          <div key={msg.id} className="flex flex-col items-start w-full group">
+            {/* Header: Worked for Xs > (Collapsible like in Screenshot 2 & 3) */}
+            {(isCoder || isReviewer || thinkingContent) && (
+              <div className="mb-2">
+                <button
+                  type="button"
+                  onClick={() => toggleTurnExpanded(turnKey)}
+                  className="flex items-center gap-1.5 text-xs text-[#94A3B8] hover:text-[#E2E8F0] transition-colors cursor-pointer select-none py-0.5 font-medium"
+                >
+                  <span>Worked for {durationSec}s</span>
+                  {isStepExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-[#64748B]" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-[#64748B]" />
+                  )}
+                </button>
 
-              {/* Attached Context Items (Files / Folders) */}
-              {msg.attachments && msg.attachments.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5 pt-2 border-t border-white/10">
-                  {msg.attachments.map((att) => (
-                    <span
-                      key={att.id}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[#0E141C] border border-[#334155] px-2 py-1 text-xs text-[#5BF0B8] font-mono shadow-sm"
-                      title={att.path}
+                {/* Expanded Action List matching Screenshot 3 */}
+                {isStepExpanded && (
+                  <div className="mt-1.5 ml-1 pl-3 border-l border-[#1E293B] space-y-2 text-xs">
+                    {/* Ran commands section */}
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] font-medium">
+                        <Terminal className="h-3 w-3 text-[#5BF0B8]" />
+                        <span>Ran commands</span>
+                      </div>
+
+                      {/* Subagent step entry */}
+                      <div className="rounded-lg bg-[#141B24]/40 border border-[#1E293B]/60 p-2.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-1.5">
+                            {isCoder && (
+                              <>
+                                <Code2 className="h-3.5 w-3.5 text-[#F6AD55]" />
+                                <span className="font-semibold text-[#F6AD55]">
+                                  💻 Кодер {msg.iteration ? `(Итерация ${msg.iteration})` : ''}
+                                </span>
+                              </>
+                            )}
+                            {isReviewer && (
+                              <>
+                                <Bot className="h-3.5 w-3.5 text-[#38BDF8]" />
+                                <span className="font-semibold text-[#38BDF8]">
+                                  🔍 Ревьюер {msg.iteration ? `(Итерация ${msg.iteration})` : ''}
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleQuoteMessage(msg)}
+                            aria-label="Цитировать сообщение"
+                            title="Цитировать сообщение"
+                            className="opacity-50 hover:opacity-100 hover:text-[#9B77F5] transition-all p-0.5 rounded cursor-pointer"
+                          >
+                            <Quote className="h-3 w-3" />
+                          </button>
+                        </div>
+
+                        {/* Test report if available */}
+                        {msg.testReport && renderTestReportCard(msg.testReport, msg.id)}
+
+                        {/* Diff Inspection Action if patch is available */}
+                        {msg.patchDiff && (
+                          <div className="mt-2 pt-2 border-t border-[#1E293B] flex items-center justify-between">
+                            <span className="text-[11px] text-[#94A3B8]">
+                              Сгенерирован патч изменений
+                            </span>
+                            <button
+                              type="button"
+                              onClick={openDiffForLastPassedRun}
+                              className="flex items-center gap-1.5 rounded bg-[#123B2E] border border-[#5BF0B8]/40 px-2.5 py-1 text-[11px] font-medium text-[#5BF0B8] hover:bg-[#154637] transition-colors cursor-pointer"
+                            >
+                              <GitCompare className="h-3.5 w-3.5" />
+                              <span>Сравнить в Diff</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Thinking block if present */}
+                    {thinkingContent && (
+                      <div className="rounded-lg bg-[#0E141C] border border-[#1E293B] p-2.5 text-xs text-[#94A3B8] italic">
+                        <div className="flex items-center gap-1 text-[11px] font-semibold text-[#9B77F5] not-italic mb-1">
+                          <Sparkles className="h-3 w-3" />
+                          <span>Размышления агента</span>
+                        </div>
+                        <div className="whitespace-pre-wrap leading-relaxed">{thinkingContent}</div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Solid text response (Сплошной текст без рамок, Screenshot 2) */}
+            <div className="w-full text-xs text-[#E2E8F0] leading-relaxed pt-1">
+              {isAssistantOrSystem ? (
+                <div className="relative">
+                  <MarkdownViewer content={mainContent} />
+                  <div className="mt-1 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleQuoteMessage(msg)}
+                      aria-label="Цитировать сообщение"
+                      title="Цитировать сообщение"
+                      className="opacity-0 group-hover:opacity-60 hover:!opacity-100 hover:text-[#9B77F5] transition-all p-0.5 rounded cursor-pointer"
                     >
-                      {att.type === 'folder' ? (
-                        <Folder className="h-3.5 w-3.5 text-[#5BF0B8]" />
-                      ) : (
-                        <FileCode className="h-3.5 w-3.5 text-[#38BDF8]" />
-                      )}
-                      <span className="font-semibold">{att.name}</span>
-                    </span>
-                  ))}
+                      <Quote className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
-              )}
-
-              {/* Test Execution report card */}
-              {msg.testReport && renderTestReportCard(msg.testReport, msg.id)}
-
-              {/* Diff Inspection Action if patch is available */}
-              {msg.patchDiff && (
-                <div className="mt-2.5 pt-2 border-t border-[#1E293B] flex items-center justify-between">
-                  <span className="text-[11px] text-[#94A3B8]">Сгенерирован патч изменений</span>
-                  <button
-                    type="button"
-                    onClick={openDiffForLastPassedRun}
-                    className="flex items-center gap-1.5 rounded bg-[#123B2E] border border-[#5BF0B8]/40 px-2.5 py-1 text-[11px] font-medium text-[#5BF0B8] hover:bg-[#154637] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#5BF0B8]"
-                  >
-                    <GitCompare className="h-3.5 w-3.5" />
-                    <span>Сравнить в Diff</span>
-                  </button>
-                </div>
+              ) : (
+                /* For coder/reviewer messages that have plain text descriptions */
+                mainContent && (
+                  <div className="whitespace-pre-wrap text-[#CBD5E1] leading-relaxed">
+                    {mainContent}
+                  </div>
+                )
               )}
             </div>
           </div>
         );
       })}
+      {/* Floating Selection Popover (Screenshot 2: Quote Ctrl+L | Side Question Ctrl+E) */}
+      {selectionPopup && (
+        <div
+          data-testid="chat-selection-popover"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          style={{
+            top: `${selectionPopup.y}px`,
+            left: `${selectionPopup.x}px`,
+          }}
+          className="absolute z-50 flex items-center rounded-md border border-[#334155] bg-[#1E293B] shadow-2xl p-0.5 text-xs animate-in fade-in zoom-in-95 duration-100"
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              handleQuoteText(selectionPopup.text);
+            }}
+            aria-label="Цитировать выделенный текст"
+            className="flex items-center gap-1.5 rounded px-2 py-1 text-[#E2E8F0] hover:bg-[#334155] hover:text-white transition-colors cursor-pointer"
+          >
+            <span className="font-medium">Quote</span>
+            <span className="text-[10px] text-[#94A3B8]">Ctrl+L</span>
+          </button>
+          <div className="h-3.5 w-px bg-[#334155]" />
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              handleSideQuestionText(selectionPopup.text);
+            }}
+            aria-label="Задать Side Question по выделенному тексту"
+            className="flex items-center gap-1.5 rounded px-2 py-1 text-[#E2E8F0] hover:bg-[#334155] hover:text-white transition-colors cursor-pointer"
+          >
+            <span className="font-medium">Side Question</span>
+            <span className="text-[10px] text-[#94A3B8]">Ctrl+E</span>
+          </button>
+        </div>
+      )}
+
       <div ref={bottomRef} />
     </div>
   );

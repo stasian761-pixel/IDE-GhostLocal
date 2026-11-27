@@ -1,75 +1,75 @@
-import { Bot, Code2, Quote, User, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import type React from 'react';
+import { useState } from 'react';
 import type { QuoteReference } from '../../stores/chatStore';
 
 export interface QuotePreviewCardProps {
-  quote: QuoteReference | null;
+  quote: QuoteReference | string | null;
   onClear: () => void;
+  className?: string;
+  testId?: string;
 }
 
-export const QuotePreviewCard: React.FC<QuotePreviewCardProps> = ({ quote, onClear }) => {
+export const QuotePreviewCard: React.FC<QuotePreviewCardProps> = ({
+  quote,
+  onClear,
+  className = '',
+  testId = 'quote-preview-card',
+}) => {
+  const [isHovered, setIsHovered] = useState(false);
+
   if (!quote) return null;
 
-  const renderAuthorBadge = () => {
-    switch (quote.authorRole) {
-      case 'user':
-        return (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5BF0B8]">
-            <User className="h-3 w-3" />
-            Вы
-          </span>
-        );
-      case 'coder':
-        return (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F6AD55]">
-            <Code2 className="h-3 w-3" />💻 Кодер
-          </span>
-        );
-      case 'reviewer':
-        return (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#38BDF8]">
-            <Bot className="h-3 w-3" />🔍 Ревьюер
-          </span>
-        );
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#94A3B8]">
-            <Bot className="h-3 w-3" />
-            Ассистент
-          </span>
-        );
-    }
-  };
+  const snippet = typeof quote === 'string' ? quote.trim() : quote.snippetText.trim();
+  const authorRole = typeof quote === 'string' ? undefined : quote.authorRole;
 
   return (
     <div
-      aria-label="Выбранная цитата для ответа"
-      className="mb-2 flex items-start justify-between gap-2.5 rounded-lg border border-[#9B77F5]/40 bg-[#141B24] p-2.5 text-xs text-[#E2E8F0] shadow-md animate-in fade-in slide-in-from-bottom-1 duration-150"
+      data-testid={testId}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      className={`relative inline-flex items-center gap-1.5 rounded-full border border-[#334155]/70 bg-[#1A2332] px-2.5 py-0.5 text-xs text-[#E2E8F0] shadow-sm select-none transition-all hover:border-[#5BF0B8]/60 ${className}`}
     >
-      <div className="flex items-start gap-2 min-w-0 flex-1">
-        <Quote className="h-3.5 w-3.5 text-[#9B77F5] shrink-0 mt-0.5" />
-        <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] uppercase font-bold tracking-wider text-[#9B77F5]">
-              Цитата:
-            </span>
-            {renderAuthorBadge()}
-          </div>
-          <p className="truncate text-[11px] text-[#CBD5E1] font-mono leading-tight">
-            "{quote.snippetText.trim()}"
-          </p>
-        </div>
-      </div>
+      <span className="font-serif text-[#5BF0B8] font-bold text-sm leading-none select-none">
+        “
+      </span>
+      <span title={snippet} className="truncate font-mono text-[11px] text-[#CBD5E1] max-w-[150px]">
+        {snippet}
+      </span>
 
       <button
         type="button"
-        onClick={onClear}
-        aria-label="Сбросить цитату"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClear();
+        }}
+        aria-label="Сбросить цитату (Удалить цитату)"
         title="Сбросить цитату"
-        className="rounded p-1 text-[#94A3B8] hover:bg-[#1E293B] hover:text-white transition-colors cursor-pointer shrink-0"
+        className="ml-0.5 rounded-full p-0.5 text-[#94A3B8] hover:bg-white/10 hover:text-[#F87171] transition-colors cursor-pointer shrink-0"
       >
-        <X className="h-3.5 w-3.5" />
+        <X className="h-3 w-3" />
       </button>
+
+      {/* Floating Popover on Hover (Screenshot 4 Reference) */}
+      {isHovered && (
+        <div
+          role="tooltip"
+          aria-label="Полный контекст цитаты"
+          className="absolute bottom-full left-0 mb-2 w-80 max-h-60 overflow-y-auto rounded-xl border border-[#334155] bg-[#141B24] p-3 text-xs text-[#E2E8F0] shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-150 backdrop-blur-md cursor-default pointer-events-auto"
+        >
+          <div className="flex items-center justify-between text-[10px] font-semibold text-[#5BF0B8] uppercase tracking-wider mb-1.5 pb-1 border-b border-[#1E293B]">
+            <span className="flex items-center gap-1 font-serif text-sm">
+              “ <span className="font-sans font-semibold text-[10px]">Контекст цитаты</span>
+            </span>
+            {authorRole && (
+              <span className="text-[10px] text-[#94A3B8] font-mono">@{authorRole}</span>
+            )}
+          </div>
+          <div className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#CBD5E1]">
+            {snippet}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

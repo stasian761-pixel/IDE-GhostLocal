@@ -1,6 +1,7 @@
-import { Code2, FileCode, FileJson, FileText, X } from 'lucide-react';
+import { Code2, FileCode, FileJson, FileText, MessageSquare, Plus, X } from 'lucide-react';
 import type React from 'react';
 import type { EditorTab } from '../../core/ipc/types';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
 
 interface EditorTabsBarProps {
   tabs: EditorTab[];
@@ -11,7 +12,10 @@ interface EditorTabsBarProps {
   onCloseSavedTabs?: () => void;
 }
 
-export const getFileIcon = (fileName: string) => {
+export const getFileIcon = (fileName: string, tabType?: string) => {
+  if (tabType === 'side-question') {
+    return <MessageSquare className="h-3.5 w-3.5 text-[#9B77F5] shrink-0" />;
+  }
   const ext = fileName.split('.').pop()?.toLowerCase();
   switch (ext) {
     case 'ts':
@@ -71,8 +75,23 @@ export const EditorTabsBar: React.FC<EditorTabsBarProps> = ({
                   : 'bg-[#0E141C] text-[#94A3B8] hover:bg-[#141B24]/60 hover:text-[#E2E8F0]'
               }`}
             >
-              {getFileIcon(tab.fileName)}
+              {getFileIcon(tab.fileName, tab.tabType)}
               <span className="max-w-[140px] truncate font-mono text-[11px]">{tab.fileName}</span>
+
+              {tab.tabType === 'side-question' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    useWorkspaceStore.getState().openSideQuestion();
+                  }}
+                  aria-label="Новый вопрос агенту"
+                  title="Новый вопрос агенту"
+                  className="flex h-3.5 w-3.5 items-center justify-center rounded text-[#94A3B8] hover:bg-[#1E293B] hover:text-[#5BF0B8] transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+              )}
 
               {/* Dirty Marker or Close Button */}
               <div className="flex items-center ml-1">

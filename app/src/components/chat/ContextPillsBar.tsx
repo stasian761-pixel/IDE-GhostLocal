@@ -16,10 +16,7 @@ export const ContextPillsBar: React.FC<ContextPillsBarProps> = ({
   if (attachments.length === 0) return null;
 
   return (
-    <div
-      aria-label="Прикрепленный контекст задачи"
-      className="mb-2 flex flex-wrap items-center gap-1.5"
-    >
+    <div aria-label="Прикрепленный контекст задачи" className="flex flex-wrap items-center gap-1.5">
       {attachments.map((attachment) => {
         const isFolder = attachment.type === 'folder';
         const isSnippet = attachment.type === 'code_snippet';

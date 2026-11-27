@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import type { EditorTab, FileReadResult, FileTreeNode, FileWritePayload } from '../core/ipc/types';
+import { useDiffViewerStore } from './diffViewerStore';
 
 export interface WorkspaceState {
   projectPath: string | null;
@@ -27,6 +28,7 @@ export interface WorkspaceState {
   deletePath: (targetPath: string) => Promise<boolean>;
   renamePath: (oldPath: string, newPath: string) => Promise<boolean>;
   toggleSidebar: () => void;
+  openSideQuestion: (initialQuote?: string) => void;
   resetError: () => void;
 }
 
@@ -66,20 +68,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   openFile: async (filePath: string, fileName?: string) => {
-    const { openTabs } = get();
-    const existing = openTabs.find((t) => t.filePath === filePath);
+    const { openTabs, projectPath } = get();
+
+    // Resolve relative path against projectPath if provided
+    let fullPath = filePath;
+    const isAbsolute = filePath.startsWith('/') || /^[a-zA-Z]:[/\\]/.test(filePath);
+    if (!isAbsolute && projectPath) {
+      const cleanProject = projectPath.replace(/[/\\]+$/, '');
+      const cleanRelative = filePath.replace(/^[/\\]+/, '');
+      const sep = cleanProject.includes('\\') ? '\\' : '/';
+      fullPath = `${cleanProject}${sep}${cleanRelative}`;
+    }
+
+    const existing = openTabs.find((t) => t.filePath === fullPath || t.filePath === filePath);
     if (existing) {
-      set({ activeTabId: existing.id });
+      set({ activeTabId: existing.id, error: null });
       return;
     }
 
     try {
-      const res = await invoke<FileReadResult>('cmd_fs_read_file', { filePath });
-      const name = fileName || filePath.split(/[\\/]/).pop() || 'untitled';
+      const res = await invoke<FileReadResult>('cmd_fs_read_file', { filePath: fullPath });
+      const name = fileName || fullPath.split(/[\\/]/).pop() || 'untitled';
 
       const newTab: EditorTab = {
-        id: filePath,
-        filePath,
+        id: fullPath,
+        filePath: fullPath,
         fileName: name,
         isDirty: false,
         mtimeMs: res.mtimeMs,
@@ -298,6 +311,32 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   toggleSidebar: () => {
     set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }));
+  },
+
+  openSideQuestion: (initialQuote?: string) => {
+    try {
+      useDiffViewerStore.getState().closeDiff();
+    } catch {
+      // ignore
+    }
+    const { openTabs } = get();
+    const id = `side-question-${Date.now()}`;
+    const newTab: EditorTab = {
+      id,
+      filePath: 'side-question',
+      fileName: 'New Side Question',
+      isDirty: false,
+      mtimeMs: Date.now(),
+      content: '',
+      savedContent: '',
+      tabType: 'side-question',
+      initialQuote,
+    };
+    set({
+      openTabs: [...openTabs, newTab],
+      activeTabId: id,
+      error: null,
+    });
   },
 
   resetError: () => {

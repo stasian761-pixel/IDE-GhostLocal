@@ -35,6 +35,7 @@ export interface ChatState {
   activeTestReport: TestExecutionReport | null;
   lastPassedPatch: string | null;
   activeQuote: QuoteReference | null;
+  activeQuotes: QuoteReference[];
   attachedContext: ContextAttachment[];
   isLoading: boolean;
   error: string | null;
@@ -45,6 +46,9 @@ export interface ChatState {
   setSidebarWidth: (width: number) => void;
   setIsPairMode: (enabled: boolean) => void;
   setQuote: (quote: QuoteReference | null) => void;
+  addQuote: (quote: QuoteReference) => void;
+  removeQuote: (index: number) => void;
+  clearQuotes: () => void;
   addContextAttachment: (attachment: ContextAttachment) => void;
   removeContextAttachment: (id: string) => void;
   clearContext: () => void;
@@ -70,6 +74,7 @@ const initialState = {
   activeTestReport: null,
   lastPassedPatch: null,
   activeQuote: null,
+  activeQuotes: [],
   attachedContext: [],
   isLoading: false,
   error: null,
@@ -82,6 +87,233 @@ function generateId(): string {
   return `msg-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
 }
 
+function slugify(text: string): string {
+  const ruMap: Record<string, string> = {
+    а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh',
+    з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o',
+    п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts',
+    ч: 'ch', ш: 'sh', щ: 'shch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+  };
+  const clean = text.toLowerCase().replace(/^(?:для|по|про|о|об|к|в|на|с|со|от|до|из|без|при)\s+/i, '').trim();
+
+  // Keyword-based professional slug mapping
+  if (/стек|архитектур|технолог/i.test(clean)) return 'stack-selector';
+  if (/тест|тестирован|vitest/i.test(clean)) return 'test-automator';
+  if (/ревью|review|аудит кода/i.test(clean)) return 'code-reviewer';
+  if (/баз[аы]|данны|sqlite|миграц/i.test(clean)) return 'db-architect';
+  if (/документ|doc|справк/i.test(clean)) return 'doc-navigator';
+  if (/перфоманс|производител|профил/i.test(clean)) return 'perf-analyzer';
+  if (/отлад|debugger|dap/i.test(clean)) return 'dap-debugger';
+
+  const translit = clean
+    .split('')
+    .map((c) => ruMap[c] ?? c)
+    .join('');
+  return (
+    translit
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .split('-')
+      .filter((w) => !['dlya', 'po', 'pro', 'o', 'ob', 'k', 'v', 'na', 's', 'so', 'ot', 'do', 'iz', 'bez', 'pri'].includes(w))
+      .slice(0, 3)
+      .join('-') || 'custom-skill'
+  );
+}
+
+function generateSkillInstructions(rawIntent: string, slug: string): {
+  description: string;
+  instructions: string;
+} {
+  const cleanIntent = rawIntent.replace(/^(?:для|по|про)\s+/i, '').trim();
+  const lower = rawIntent.toLowerCase();
+
+  // 1. Stack Selection / Architecture
+  if (/стек|архитектур|технолог/i.test(lower)) {
+    return {
+      description: 'Анализ требований, выбор и валидация архитектурного стека с учетом NFR и Road Map 3.0',
+      instructions: `## 1. Назначение и ценность навыка
+
+Навык регламентирует подбор и аудит технологического стека под задачи проекта по стандартам Road Map 3.0. Предотвращает включение облачно-зависимых решений, разрастание бандла и гарантирует 100% Offline-First совместимость с аппаратным бюджетом (VRAM <= 7500 МБ, RAM <= 450 МБ).
+
+## 2. Когда активировать
+- Старт нового проекта или автономного модуля
+- Добавление ключевых библиотек (БД, UI-компоненты, Sidecar)
+- Аудит технологических рисков (Risk-First Spike)
+
+## 3. Входные параметры и контекст (@file)
+- **Целевая платформа:** Desktop (Windows/Linux/macOS), Web, CLI
+- **Аппаратные лимиты:** AMD RX 580 (VRAM <= 7.5 ГБ), Xeon E5 (AVX2, категорический запрет AVX-512)
+- **Проектные документы:** Файлы в docs/Develop/, docs/Features/ и NFR
+
+## 4. Пошаговый протокол для ИИ-агента
+
+### Шаг 1. Анализ ограничений среды и платформы
+1. Проверить 100% Offline-First: полный запрет внешних сетевых вызовов, сокетов кроме 127.0.0.1 и MCP строго через stdio.
+2. Проверить лимиты дистрибутива: NSIS-инсталлятор, portable-режим, холодный стартап < 2.5 с.
+
+### Шаг 2. Выбор компонентов архитектурных слоев
+1. **Frontend & UI Shell:**
+   - TypeScript 5.x + React 19 + Zustand v5 (Zero-Bloat, строгая типизация, запрет any).
+   - Monaco Editor Core (Zero-Leak утилизация моделей) + xterm.js WebGL (с Canvas fallback).
+   - Дизайн-система: палитра OKLCH «Bright & Balanced Dark», запрет чистого #000000.
+2. **Системное ядро и безопасность:**
+   - Rust 1.82+ и Tauri v2 IPC (типизированные CamelCase DTO, Path Traversal Guard).
+   - Win32 JobObject для изоляции процессов-сайдкаров (llama-server).
+   - Атомарная запись через tempfile и MoveFileExW.
+3. **Хранилище данных и векторная память:**
+   - SQLite с PRAGMA WAL, Soft Delete, финансовые микродоллары \`cost_micros INTEGER\`.
+   - Локальный KNN-поиск через нативное расширение sqlite-vec.
+4. **Локальный AI-инференс:**
+   - llama-server sidecar (Vulkan / ROCm / CPU).
+   - Эмбеддинги nomic-embed strictly на CPU Xeon (0 МБ VRAM).
+
+### Шаг 3. Фильтр сложности ТРИЗ и Zero-Bloat
+Перед добавлением любой зависимости ответить на 4 вопроса:
+1. Какую измеримую сложность она устраняет?
+2. Какой новый failure mode создает?
+3. Как изолируется и тестируется в Vitest / Cargo?
+4. Как удаляется или заменяется при отказе?
+
+### Шаг 4. Оформление Architectural Decision Record (ADR)
+1. Создать ADR в docs/Develop/Stack/ с матрицей компромиссов.
+2. Зафиксировать точные версии зависимостей lock-файлами.
+3. Провести Risk-First Technical Spike перед боевой разработкой.
+
+## 5. Критерии приёмки (Acceptance Criteria)
+- [ ] Стек на 100% автономен и не требует внешнего сетевого подключения.
+- [ ] Согласованы аппаратные бюджеты (GPU VRAM, CPU AVX2, RAM).
+- [ ] Оформлен ADR и утвержден пользователем без молчаливых допущений.`,
+    };
+  }
+
+  // 2. Testing / QA
+  if (/тест|тестирован|vitest/i.test(lower)) {
+    return {
+      description: 'Автоматизированное тестирование, покрытие логики и мутационный аудит (Zero Untested Code)',
+      instructions: `## 1. Назначение и ценность навыка
+
+Гарантирует соблюдение норматива «Ни строчки кода без тестов». Предотвращает появление фиктивных тестов и регрессий в кодовой базе.
+
+## 2. Когда активировать
+- Написание нового функционала или калькуляторов
+- Рефакторинг существующих сторов и DAL-сервисов
+- Подготовка к сдаче задачи ревьюеру
+
+## 3. Входные параметры и контекст (@file)
+- Исходные файлы логики и компонентов
+- Существующие тестовые файлы (*.test.ts, *.test.tsx)
+
+## 4. Пошаговый протокол для ИИ-агента
+1. **Анализ состояний:** Сформировать матрицу UI-состояний (idle, loading, error, success, empty).
+2. **Unit-тесты:** Покрыть 100% веток бизнес-логики и сторов Zustand.
+3. **RTL-тесты:** Проверить компонентные сценарии взаимодействия пользователя.
+4. **Интеграционные тесты Rust:** Проверить DAL SQLite в tempdir.
+5. **Мутационный аудит:** Проверить устойчивость ассертов к инверсии условий.
+
+## 5. Критерии приёмки (Acceptance Criteria)
+- [ ] Все тесты в Vitest и Cargo зеленые (0 ошибок).
+- [ ] Отсутствуют фиктивные ассерты (Zero Fake Tests).`,
+    };
+  }
+
+  // 3. Code Review
+  if (/ревью|review|аудит кода/i.test(lower)) {
+    return {
+      description: 'Независимый аудит качества кода, цикломатической сложности и правил 01–14',
+      instructions: `## 1. Назначение и ценность навыка
+
+Обеспечивает независимый контроль качества, пресекает дефекты архитектуры, утечки памяти Monaco/xterm и скрытые баги до слияния.
+
+## 2. Пошаговый протокол для ИИ-агента
+1. Проверить отсутствие типа any и unwrap().
+2. Проверить освобождение ресурсов: dispose() для Monaco и xterm, unlisten() для событий Tauri.
+3. Проверить цикломатическую сложность (CC <= 12, длина функций <= 50 строк).
+4. Запустить тестовые наборы Vitest и Cargo test.
+5. Вынести структурированный вердикт REVIEW PASSED или REVIEW FAILED.`,
+    };
+  }
+
+  // 4. Universal / Fallback
+  const titleTopic = cleanIntent.charAt(0).toUpperCase() + cleanIntent.slice(1);
+  return {
+    description: `Регламент и пошаговый протокол для задачи: ${cleanIntent}`,
+    instructions: `## 1. Назначение и ценность навыка
+
+Специализированный навык регламентирует выполнение задачи: **${titleTopic}** в соответствии со стандартами качества LocalGhost IDE и Road Map 3.0.
+
+## 2. Когда активировать
+- При получении пользовательской задачи по направлению: ${cleanIntent}
+- При вызове слэш-команды /${slug}
+
+## 3. Входные параметры и контекст (@file)
+- Текст запроса пользователя и прикрепленные файлы рабочего пространства
+- Нефункциональные требования (NFR) и связанные схемы данных
+
+## 4. Пошаговый протокол для ИИ-агента
+1. **Аудит требований:** Проверить граничные условия, ограничения среды и отсутствие скрытых допущений.
+2. **Проектирование решения:** Сформировать минимальный достаточный план действий без избыточных абстракций.
+3. **Реализация:** Написать чистый код с типизацией и соблюдением принципов DRY и KISS.
+4. **Верификация и тесты:** Написать автотесты, подтверждающие корректность решения.
+5. **Сдача результата:** Предоставить пользователю структурированный отчет и diff изменений.
+
+## 5. Критерии приёмки (Acceptance Criteria)
+- [ ] Задача полностью выполнена без ошибок.
+- [ ] 100% автотестов пройдены успешно.
+- [ ] Результат проверен и зафиксирован в системе.`,
+  };
+}
+
+function parseSkillRequest(prompt: string): {
+  skillName: string;
+  description: string;
+  instructions: string;
+} | null {
+  const match = prompt.match(
+    /^(?:создай|создать|добавь)\s+скилл(?:а|ом)?\s*(?:для\s+|по\s+|:)?\s*([\s\S]+)$/i,
+  );
+  if (!match) return null;
+
+  const raw = match[1].trim();
+  if (!raw) return null;
+
+  let skillName = '';
+  let customInstructions = '';
+
+  if (raw.includes(':')) {
+    const [left, ...rest] = raw.split(':');
+    const right = rest.join(':').trim();
+    const cleanLeft = left.trim();
+
+    if (/^[a-zA-Z0-9_\-]+$/.test(cleanLeft)) {
+      skillName = cleanLeft.toLowerCase();
+    } else {
+      skillName = slugify(cleanLeft);
+    }
+    customInstructions = right;
+  } else {
+    const words = raw.split(/\s+/);
+    if (words.length === 1 && /^[a-zA-Z0-9_\-]+$/.test(words[0])) {
+      skillName = words[0].toLowerCase();
+    } else {
+      skillName = slugify(raw);
+    }
+  }
+
+  skillName = skillName.replace(/^-+|-+$/g, '') || 'custom-skill';
+
+  const { description, instructions } = generateSkillInstructions(raw, skillName);
+
+  const finalInstructions = customInstructions
+    ? `${instructions}\n\n## Дополнительные указания пользователя\n\n${customInstructions}`
+    : instructions;
+
+  return {
+    skillName,
+    description,
+    instructions: finalInstructions,
+  };
+}
+
 export const useChatStore = create<ChatState>((set, get) => ({
   ...initialState,
 
@@ -89,16 +321,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const trimmed = prompt.trim();
     if (!trimmed) return;
 
-    const { activeQuote, attachedContext } = get();
+    const { activeQuote, activeQuotes, attachedContext } = get();
 
     // Combine mentions with attached context file paths
     const attachedPaths = attachedContext.map((c) => c.path);
     const files = Array.from(new Set([...(mentions ?? []), ...attachedPaths]));
 
-    // Build prompt with quote reference if present
+    // Build prompt with quote references if present
     let finalPrompt = trimmed;
-    if (activeQuote) {
-      finalPrompt = `> [Цитата: ${activeQuote.snippetText.trim()}]\n\n${trimmed}`;
+    const quotesToInclude =
+      activeQuotes && activeQuotes.length > 0
+        ? activeQuotes
+        : activeQuote
+          ? [activeQuote]
+          : [];
+
+    if (quotesToInclude.length > 0) {
+      // If the prompt already embeds the quote snippet (inline placement from ChatInputArea),
+      // keep it exactly where it was placed rather than prepending at the top!
+      const alreadyEmbedded = quotesToInclude.some((q) =>
+        finalPrompt.includes(q.snippetText.trim()),
+      );
+      if (!alreadyEmbedded) {
+        const quoteBlocks = quotesToInclude
+          .map((q) => `> [Цитата: ${q.snippetText.trim()}]`)
+          .join('\n\n');
+        finalPrompt = `${quoteBlocks}\n\n${trimmed}`;
+      }
     }
 
     const pairMode = overridePairMode ?? get().isPairMode;
@@ -114,10 +363,162 @@ export const useChatStore = create<ChatState>((set, get) => ({
       attachments: [...attachedContext],
     };
 
+    // Human-First: Intercept natural language rule requests
+    // e.g. "Создай правило: делай все кнопки закругленными" or "Запомни: ..."
+    const ruleMatch =
+      trimmed.match(/^(?:создай|создать|запомни|добавь)\s+правило[:\s]+(.*)$/i) ||
+      trimmed.match(/^запомни[:\s]+(.*)$/i);
+
+    if (ruleMatch?.[1]?.trim()) {
+      const ruleText = ruleMatch[1].trim();
+      let ruleTitle = ruleText;
+      if (ruleTitle.length > 45) {
+        ruleTitle = `${ruleTitle.slice(0, 42)}...`;
+      }
+      ruleTitle = ruleTitle.charAt(0).toUpperCase() + ruleTitle.slice(1);
+
+      try {
+        const { useRulesStore } = await import('./rulesStore');
+        const activeProjectId = useWorkspaceStore.getState().projectPath || 'default-project';
+        const created = await useRulesStore.getState().createRule(activeProjectId, {
+          title: ruleTitle,
+          instruction: ruleText,
+          category: 'code_style',
+          priority: 'STRICT',
+          scopeGlob: '**/*',
+          scopeKeywordsJson: [],
+        });
+
+        const confirmMsgId = generateId();
+        const confirmMessage: AgentMessage = {
+          id: confirmMsgId,
+          sessionId,
+          role: 'system',
+          content: `✨ **Я запомнил новое правило:**\n\n📌 **${created?.title || ruleTitle}**\n\n> «${ruleText}»\n\nЯ буду строго следовать этому правилу во всех последующих ответах и задачах. Вы можете в любой момент изменить или отключить его в меню базы знаний (\`Ctrl+Shift+M\`).`,
+          timestamp: Date.now(),
+        };
+
+        set((state) => ({
+          currentSessionId: sessionId,
+          messages: [...state.messages, userMessage, confirmMessage],
+          activeQuote: null,
+          activeQuotes: [],
+          attachedContext: [],
+          pipelineStatus: 'idle',
+          isLoading: false,
+          error: null,
+        }));
+        return;
+      } catch {
+        // Fallback to normal execution if rule creation fails
+      }
+    }
+
+    // Human-First: Intercept natural language skill creation requests
+    // e.g. "Создай скилл для правильного определения стека для разработки" or "Создай скилл orchestrator"
+    const parsedSkill = parseSkillRequest(trimmed);
+
+    if (parsedSkill) {
+      const { skillName, description: desc, instructions } = parsedSkill;
+
+      try {
+        const { useCustomizationsStore } = await import('./customizationsStore');
+        const customizationsStore = useCustomizationsStore.getState();
+        const activeProjectPath = useWorkspaceStore.getState().projectPath || null;
+
+        const saved = await customizationsStore.saveNewSkill(
+          activeProjectPath,
+          skillName,
+          desc,
+          instructions,
+        );
+
+        if (saved) {
+          // Open newly created SKILL.md directly in Monaco Editor
+          try {
+            await useWorkspaceStore.getState().openFile(saved.path);
+          } catch (e) {
+            console.error('Failed to auto-open created skill in Monaco:', e);
+          }
+
+          const fileUrl = `file:///${saved.path.replace(/\\/g, '/')}`;
+          const confirmMsgId = generateId();
+          const confirmMessage: AgentMessage = {
+            id: confirmMsgId,
+            sessionId,
+            role: 'system',
+            content: `✨ **Навык успешно создан и зарегистрирован!**\n\n📌 **Команда вызова:** \`/${skillName}\`  \n📁 **Файл инструкции:** [${saved.path}](${fileUrl})\n\n[📝 Открыть SKILL.md в Monaco Editor](${fileUrl})\n\n### Сводка навыка (Summary)\n- **Назначение:** ${desc}\n- **Входные параметры:** Текст запроса и файлы рабочего пространства (@file)\n- **Ожидаемый результат:** Качественное пошаговое выполнение задачи с тестами\n\nИнструкция открыта в Monaco Editor. Вы можете сразу прочесть или отредактировать её, а также вызывать навык в чате через \`/${skillName}\` с автодополнением по клавише \`/\`.`,
+            timestamp: Date.now(),
+          };
+
+          set((state) => ({
+            currentSessionId: sessionId,
+            messages: [...state.messages, userMessage, confirmMessage],
+            activeQuote: null,
+            activeQuotes: [],
+            attachedContext: [],
+            pipelineStatus: 'idle',
+            isLoading: false,
+            error: null,
+          }));
+          return;
+        }
+      } catch (err) {
+        console.error('Skill creation error:', err);
+      }
+    }
+
+    // Slash command processing: e.g. "/dev-doc-guide сделай фичу"
+    const slashCmdMatch = /^\/([a-zA-Z0-9_\-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+    if (slashCmdMatch) {
+      const commandName = slashCmdMatch[1];
+      const taskBody = slashCmdMatch[2]?.trim() || '';
+
+      try {
+        const { useCustomizationsStore } = await import('./customizationsStore');
+        const customizationsStore = useCustomizationsStore.getState();
+        const existingSkill = customizationsStore.findSkillByCommand(commandName);
+
+        if (existingSkill) {
+          // Skill exists -> inject instructions from SKILL.md
+          const fileDetails = await customizationsStore.readFileContent(existingSkill.path);
+          if (fileDetails?.content) {
+            finalPrompt = `[СКИЛЛ: /${commandName}]\n${fileDetails.content}\n\n[ЗАДАЧА ПОЛЬЗОВАТЕЛЯ]:\n${taskBody || 'Выполни инструкции скилла'}`;
+          }
+        } else {
+          // Skill does NOT exist -> Do NOT silently create a dummy skill!
+          // Alert user and suggest /skill-creator or natural language creation
+          const notFoundMsgId = generateId();
+          const notFoundMessage: AgentMessage = {
+            id: notFoundMsgId,
+            sessionId,
+            role: 'system',
+            content: `⚠️ **Команда \`/${commandName}\` не найдена в списке зарегистрированных навыков.**\n\n- Чтобы увидеть список всех доступных навыков и правил, начните ввод со знака \`/\`.\n- Чтобы создать этот навык с полными инструкциями, напишите в чат:  \n  *«Создай скилл ${commandName}: <подробные инструкции>»*,  \n  воспользуйтесь командой \`/skill-creator\` или кнопкой «+ Create» в меню Customizations (\`Ctrl+Shift+M\`).`,
+            timestamp: Date.now(),
+          };
+
+          set((state) => ({
+            currentSessionId: sessionId,
+            messages: [...state.messages, userMessage, notFoundMessage],
+            activeQuote: null,
+            activeQuotes: [],
+            attachedContext: [],
+            pipelineStatus: 'idle',
+            isLoading: false,
+            error: null,
+          }));
+          return;
+        }
+      } catch (e) {
+        console.error('Skill command processing error:', e);
+      }
+    }
+
     set((state) => ({
       currentSessionId: sessionId,
       messages: [...state.messages, userMessage],
       activeQuote: null,
+      activeQuotes: [],
       attachedContext: [],
       pipelineStatus: 'coder_generating',
       currentIteration: 1,
@@ -244,7 +645,46 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   setQuote: (quote: QuoteReference | null) => {
-    set({ activeQuote: quote });
+    if (quote === null) {
+      set({ activeQuote: null, activeQuotes: [] });
+    } else {
+      set((state) => {
+        const existing = state.activeQuotes || [];
+        const filtered = existing.filter((q) => q.snippetText !== quote.snippetText);
+        const updated = [...filtered, quote];
+        return {
+          activeQuote: quote,
+          activeQuotes: updated,
+        };
+      });
+    }
+  },
+
+  addQuote: (quote: QuoteReference) => {
+    set((state) => {
+      const existing = state.activeQuotes || [];
+      const filtered = existing.filter((q) => q.snippetText !== quote.snippetText);
+      const updated = [...filtered, quote];
+      return {
+        activeQuote: quote,
+        activeQuotes: updated,
+      };
+    });
+  },
+
+  removeQuote: (index: number) => {
+    set((state) => {
+      const existing = state.activeQuotes || [];
+      const updated = existing.filter((_, i) => i !== index);
+      return {
+        activeQuotes: updated,
+        activeQuote: updated.length > 0 ? updated[updated.length - 1] : null,
+      };
+    });
+  },
+
+  clearQuotes: () => {
+    set({ activeQuote: null, activeQuotes: [] });
   },
 
   addContextAttachment: (attachment: ContextAttachment) => {
@@ -264,7 +704,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   clearContext: () => {
-    set({ attachedContext: [], activeQuote: null });
+    set({ attachedContext: [], activeQuote: null, activeQuotes: [] });
   },
 
   pickFilesFromDisk: async () => {
@@ -335,6 +775,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       activeTestReport: null,
       lastPassedPatch: null,
       activeQuote: null,
+      activeQuotes: [],
       attachedContext: [],
       error: null,
       isLoading: false,

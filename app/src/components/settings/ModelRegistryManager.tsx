@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   Cpu,
   HardDrive,
@@ -66,19 +67,45 @@ export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onCl
     { step: 4, label: 'Инициализация тензорных графов Polaris', percent: 100 },
   ];
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && onClose) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   return (
     <div className="flex flex-col gap-6 p-6 bg-[#0E141C] border border-[#1A2534] rounded-xl text-slate-100 max-w-5xl mx-auto shadow-xl">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#1A2534]">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2">
-            <Cpu className="w-5 h-5 text-[#5BF0B8]" />
-            <h2 className="text-lg font-bold tracking-tight">Локальный модельный ряд и Hot-Swap</h2>
+        <div className="flex items-center gap-3.5">
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Назад"
+              title="Назад (Esc)"
+              className="group flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B24] text-[#94A3B8] hover:text-[#5BF0B8] hover:border-[#5BF0B8]/40 hover:bg-[#1E293B] active:scale-95 transition-all cursor-pointer shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#5BF0B8]"
+            >
+              <ArrowLeft className="h-4 w-4 transition-transform group-hover:-translate-x-1" />
+              <span className="text-xs font-medium">Назад</span>
+            </button>
+          )}
+
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              <Cpu className="w-5 h-5 text-[#5BF0B8]" />
+              <h2 className="text-lg font-bold tracking-tight">Локальный модельный ряд и Hot-Swap</h2>
+            </div>
+            <p className="text-xs text-slate-400">
+              Горячая смена активной нейросети в видеопамяти AMD Radeon RX 580 (8GB) за $\le 4.0$ с
+              без перезапуска IDE
+            </p>
           </div>
-          <p className="text-xs text-slate-400">
-            Горячая смена активной нейросети в видеопамяти AMD Radeon RX 580 (8GB) за $\le 4.0$ с
-            без перезапуска IDE
-          </p>
         </div>
 
         <div className="flex items-center gap-3">

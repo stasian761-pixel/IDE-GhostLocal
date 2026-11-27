@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../stores/appStore';
 import { useCheckpointStore } from '../../stores/checkpointStore';
@@ -101,7 +101,7 @@ describe('MainWorkspace screen (TASK-012 / SCR-02)', () => {
     render(<MainWorkspace />);
 
     expect(screen.getByText(/Проект:\s*C:\/TestWorkspace/)).toBeInTheDocument();
-    expect(screen.getByText('TestWorkspace')).toBeInTheDocument();
+    expect(screen.getAllByText('TestWorkspace')[0]).toBeInTheDocument();
     expect(screen.getByText('index.ts')).toBeInTheDocument();
     expect(screen.getByText('Рабочая область Monaco Editor Core')).toBeInTheDocument();
   });
@@ -109,14 +109,14 @@ describe('MainWorkspace screen (TASK-012 / SCR-02)', () => {
   it('toggles sidebar when Activity Bar folder icon or Ctrl+B is pressed', () => {
     render(<MainWorkspace />);
 
-    expect(screen.getByText('TestWorkspace')).toBeInTheDocument();
+    expect(screen.getByText('index.ts')).toBeInTheDocument();
 
     const folderBtn = screen.getByLabelText('Файловый проводник (Ctrl+B)');
     fireEvent.click(folderBtn);
 
     // Sidebar should be collapsed
     expect(useWorkspaceStore.getState().sidebarCollapsed).toBe(true);
-    expect(screen.queryByText('TestWorkspace')).not.toBeInTheDocument();
+    expect(screen.queryByText('index.ts')).not.toBeInTheDocument();
 
     // Toggle back via Ctrl+B
     fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
@@ -197,5 +197,54 @@ describe('MainWorkspace screen (TASK-012 / SCR-02)', () => {
     fireEvent.click(rollbackBtn);
 
     expect(rollbackSpy).toHaveBeenCalled();
+  });
+
+  it('renders resizer separator for file tree and handles dragging', () => {
+    useWorkspaceStore.setState({ sidebarCollapsed: false });
+    render(<MainWorkspace />);
+
+    const resizer = screen.getByLabelText('Изменить размер проводника файлов');
+    expect(resizer).toBeInTheDocument();
+
+    fireEvent.mouseDown(resizer, { clientX: 256 });
+    fireEvent.mouseMove(window, { clientX: 300 });
+    fireEvent.mouseUp(window);
+
+    expect(resizer).toHaveAttribute('aria-valuenow', '300');
+  });
+
+  it('renders Adaptive Memory button on activity bar and opens modal on click', () => {
+    render(<MainWorkspace />);
+
+    const memoryBtn = screen.getByLabelText('Адаптивная память и база знаний (SCR-06)');
+    expect(memoryBtn).toBeInTheDocument();
+    fireEvent.click(memoryBtn);
+
+    expect(screen.getByText(/Адаптивная память/i)).toBeInTheDocument();
+  });
+
+  it('renders SideQuestionPane when activeTab is side-question', () => {
+    useWorkspaceStore.setState({
+      openTabs: [
+        {
+          id: 'sq-tab-1',
+          filePath: 'side-question',
+          fileName: 'New Side Question',
+          isDirty: false,
+          mtimeMs: Date.now(),
+          content: '',
+          savedContent: '',
+          tabType: 'side-question',
+          initialQuote: 'sample quote snippet',
+        },
+      ],
+      activeTabId: 'sq-tab-1',
+    });
+
+    render(<MainWorkspace />);
+
+    const sqPane = screen.getByTestId('side-question-pane');
+    expect(sqPane).toBeInTheDocument();
+    expect(within(sqPane).getAllByText(/sample quote snippet/i).length).toBeGreaterThanOrEqual(1);
   });
 });

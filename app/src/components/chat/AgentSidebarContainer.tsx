@@ -98,9 +98,6 @@ export const AgentSidebarContainer: React.FC = () => {
         <div className="flex items-center gap-2 font-semibold">
           <Bot className="h-4 w-4 text-[#9B77F5]" />
           <span>AI-конвейер</span>
-          <span className="rounded bg-[#9B77F5]/20 px-1.5 py-0.2 font-mono text-[10px] text-[#9B77F5]">
-            Киллер-фича №5
-          </span>
         </div>
 
         <div className="flex items-center gap-1">

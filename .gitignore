@@ -3,6 +3,8 @@ target/
 **/target/
 target_test/
 **/target_test/
+target_build/
+**/target_build/
 **/*.rs.bk
 
 # Node.js dependencies & build output
@@ -40,3 +42,7 @@ __pycache__/
 localghost_data/
 localghost_test_*/
 test_*.db*
+
+# User local instructions
+Instruction from ME/
+

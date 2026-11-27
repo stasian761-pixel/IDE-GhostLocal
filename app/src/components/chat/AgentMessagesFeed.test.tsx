@@ -113,4 +113,85 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     expect(screen.getByText('Проверь код в прикрепленной папке')).toBeInTheDocument();
     expect(screen.getByText('Telegram Desktop')).toBeInTheDocument();
   });
+
+  it('handles Ctrl+L shortcut to quote selected text', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'msg-quote-test',
+        sessionId: 's-4',
+        role: 'reviewer',
+        content: '62 test files passed (100% green)',
+        timestamp: 6000,
+      },
+    ];
+
+    const { container } = render(<AgentMessagesFeed messages={messages} />);
+
+    // Mock window.getSelection
+    const mockSelection = {
+      isCollapsed: false,
+      toString: () => '62 test files passed',
+      anchorNode: container.querySelector('[role="feed"]'),
+      removeAllRanges: vi.fn(),
+      getRangeAt: () => ({
+        commonAncestorContainer: container.querySelector('[role="feed"]'),
+        getBoundingClientRect: () => ({
+          top: 100,
+          bottom: 120,
+          left: 50,
+          right: 200,
+          width: 150,
+          height: 20,
+        }),
+      }),
+    };
+    vi.spyOn(window, 'getSelection').mockReturnValue(mockSelection as unknown as Selection);
+
+    fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+
+    const activeQuote = useChatStore.getState().activeQuote;
+    expect(activeQuote).not.toBeNull();
+    expect(activeQuote?.snippetText).toBe('62 test files passed');
+  });
+
+  it('handles Ctrl+E shortcut to open side question with selected text', async () => {
+    const { useWorkspaceStore } = await import('../../stores/workspaceStore');
+    const messages: AgentMessage[] = [
+      {
+        id: 'msg-side-test',
+        sessionId: 's-5',
+        role: 'coder',
+        content: 'cargo test --test customizations_test',
+        timestamp: 7000,
+      },
+    ];
+
+    const { container } = render(<AgentMessagesFeed messages={messages} />);
+
+    const mockSelection = {
+      isCollapsed: false,
+      toString: () => 'cargo test --test customizations_test',
+      anchorNode: container.querySelector('[role="feed"]'),
+      removeAllRanges: vi.fn(),
+      getRangeAt: () => ({
+        commonAncestorContainer: container.querySelector('[role="feed"]'),
+        getBoundingClientRect: () => ({
+          top: 100,
+          bottom: 120,
+          left: 50,
+          right: 200,
+          width: 150,
+          height: 20,
+        }),
+      }),
+    };
+    vi.spyOn(window, 'getSelection').mockReturnValue(mockSelection as unknown as Selection);
+
+    fireEvent.keyDown(window, { key: 'e', ctrlKey: true });
+
+    const openTabs = useWorkspaceStore.getState().openTabs;
+    const sideTab = openTabs.find((t) => t.tabType === 'side-question');
+    expect(sideTab).toBeDefined();
+    expect(sideTab?.initialQuote).toBe('cargo test --test customizations_test');
+  });
 });

@@ -74,7 +74,7 @@ flowchart TD
     P0 ==>|"Spike Gate PASSED"| P1
     P1 ==>|"Hardware Gate PASSED"| P2
     P2 ==>|"Critical Path Gate PASSED"| P3
-    P3 ==> P4
+    P3 ==>|"Memory & Navigation Gate PASSED"| P4
     P4 ==> P5
     P5 ==> P6
 ```
@@ -137,16 +137,16 @@ flowchart TD
 > **Связанные экраны:** [SCR-06 (Adaptive Memory)](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md), [SCR-08 (Quick Open)](file:///k:/New%20project%20IDE/docs/Screens/SCR-08-quick-open-palette.md).  
 > **Связанные фичи:** `FEAT-SCR06-011` .. `FEAT-SCR06-016`, `FEAT-SCR08-017` .. `FEAT-SCR08-022`.  
 > **Главная цель:** Реализовать Киллер-фичу №2 (Active Adaptive Memory): AST-парсинг через `tree-sitter`, векторный индекс проекта в `sqlite-vec` (768d, `nomic-embed-text-v1.5` на процессоре Xeon), интерактивный RAG-инспектор, журнал эпизодической памяти `learned_rules.json` и сверхбыстрый поиск файлов по `Ctrl+P` (<2 мс) на базе Rust `nucleo-matcher`.  
-> **Контрольные ворота:** `Memory & Navigation Gate` (время семантического поиска $<50$ мс, fuzzy-поиск $<2$ мс).
+> **Контрольные ворота:** `Memory & Navigation Gate` — **✅ PASSED (Все 6 задач переведены в DEV_VERIFIED, 100% тестов зеленые: 313 Vitest, 10 Rust integration)**.
 
-| ID задачи | Название задачи | Реализуемые фичи | Ссылка на спецификацию задачи |
-| :--- | :--- | :--- | :--- |
-| **TASK-020** | Декларативный менеджер правил: парсинг .cursorrules, управление правилами проекта и глобальными правилами, переключатели активности, реляционная связка с навыками, слэш-командами и субагентами | `FEAT-SCR06-011` (Киллер-фича №2) | [TASK-020-declarative-rules-manager.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-020-declarative-rules-manager.md) |
-| **TASK-021** | Семантический AST-векторизатор и база знаний: парсинг AST через tree-sitter, чанкирование функций, генерация эмбеддингов через nomic-embed-text-v1.5 на CPU (AVX2, 0 MB VRAM) и индексация в sqlite-vec (768d) | `FEAT-SCR06-012` (Киллер-фича №2) | [TASK-021-tree-sitter-ast-sqlite-vec.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-021-tree-sitter-ast-sqlite-vec.md) |
-| **TASK-022** | Интерактивный RAG-инспектор и калькулятор контекста: визуализация релевантности найденных чанков (Cosine Similarity), точный подсчет токенов Hugging Face BPE, детектор конфликтов правил | `FEAT-SCR06-013`, `FEAT-SCR06-014` | [TASK-022-rag-inspector-context-estimator.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-022-rag-inspector-context-estimator.md) |
-| **TASK-023** | Журнал эпизодической памяти learned_rules.json, регистрация правок пользователя, метрики полезности правил (upvote/downvote), шлюз импорта/экспорта и Git-синхронизации правил | `FEAT-SCR06-015`, `FEAT-SCR06-016` | [TASK-023-episodic-memory-rules-bridge.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-023-episodic-memory-rules-bridge.md) |
-| **TASK-024** | Быстрый поиск файлов по Ctrl+P: оверлей с фокус-ловушкой (Focus Trap), высокоскоростной fuzzy matcher на Rust nucleo-matcher (<2 мс), фильтрация .gitignore через ignore | `FEAT-SCR08-017`, `FEAT-SCR08-018` | [TASK-024-quick-open-nucleo-matcher.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-024-quick-open-nucleo-matcher.md) |
-| **TASK-025** | Единый префиксный диспетчер команд (>, /, @, #, :, ?): вызов команд IDE, слэш-команды вызова скиллов и субагентов, семантический RAG-поиск по кодовой базе, AST символы Monaco | `FEAT-SCR08-019`, `FEAT-SCR08-020`, `FEAT-SCR08-021`, `FEAT-SCR08-022` | [TASK-025-command-dispatcher-semantic-search.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-025-command-dispatcher-semantic-search.md) |
+| ID задачи | Название задачи | Реализуемые фичи | Ссылка на спецификацию задачи | Статус |
+| :--- | :--- | :--- | :--- | :---: |
+| **TASK-020** | Декларативный менеджер правил: парсинг .cursorrules, управление правилами проекта и глобальными правилами, переключатели активности, реляционная связка с навыками, слэш-командами и субагентами | `FEAT-SCR06-011` (Киллер-фича №2) | [TASK-020-declarative-rules-manager.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-020-declarative-rules-manager.md) | `✅ DEV_VERIFIED` |
+| **TASK-021** | Семантический AST-векторизатор и база знаний: парсинг AST через tree-sitter, чанкирование функций, генерация эмбеддингов через nomic-embed-text-v1.5 на CPU (AVX2, 0 MB VRAM) и индексация в sqlite-vec (768d) | `FEAT-SCR06-012` (Киллер-фича №2) | [TASK-021-tree-sitter-ast-sqlite-vec.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-021-tree-sitter-ast-sqlite-vec.md) | `✅ DEV_VERIFIED` |
+| **TASK-022** | Интерактивный RAG-инспектор и калькулятор контекста: визуализация релевантности найденных чанков (Cosine Similarity), точный подсчет токенов Hugging Face BPE, детектор конфликтов правил | `FEAT-SCR06-013`, `FEAT-SCR06-014` | [TASK-022-rag-inspector-context-estimator.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-022-rag-inspector-context-estimator.md) | `✅ DEV_VERIFIED` |
+| **TASK-023** | Журнал эпизодической памяти learned_rules.json, регистрация правок пользователя, метрики полезности правил (upvote/downvote), шлюз импорта/экспорта и Git-синхронизации правил | `FEAT-SCR06-015`, `FEAT-SCR06-016` | [TASK-023-episodic-memory-rules-bridge.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-023-episodic-memory-rules-bridge.md) | `✅ DEV_VERIFIED` |
+| **TASK-024** | Быстрый поиск файлов по Ctrl+P: оверлей с фокус-ловушкой (Focus Trap), высокоскоростной fuzzy matcher на Rust nucleo-matcher (<2 мс), фильтрация .gitignore через ignore | `FEAT-SCR08-017`, `FEAT-SCR08-018` | [TASK-024-quick-open-nucleo-matcher.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-024-quick-open-nucleo-matcher.md) | `✅ DEV_VERIFIED` |
+| **TASK-025** | Единый префиксный диспетчер команд (>, /, @, #, :, ?): вызов команд IDE, слэш-команды вызова скиллов и субагентов, семантический RAG-поиск по кодовой базе, AST символы Monaco | `FEAT-SCR08-019`, `FEAT-SCR08-020`, `FEAT-SCR08-021`, `FEAT-SCR08-022` | [TASK-025-command-dispatcher-semantic-search.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-025-command-dispatcher-semantic-search.md) | `✅ DEV_VERIFIED` |
 
 ---
 

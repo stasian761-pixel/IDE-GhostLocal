@@ -1,9 +1,7 @@
 use std::sync::Arc;
-use tauri::{
-    menu::{Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconEvent},
-    Manager,
-};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+use tauri::Manager;
 
 pub mod benchmark;
 pub mod commands;
@@ -21,14 +19,25 @@ use commands::checkpoint_timeline::{
     cmd_checkpoints_delete_single, cmd_checkpoints_get_page, cmd_checkpoints_get_storage_stats,
     cmd_checkpoints_run_retention_prune, cmd_checkpoints_toggle_pin,
 };
+use commands::customizations::{
+    cmd_customization_read_file, cmd_customization_save_skill, cmd_customizations_list,
+};
 use commands::diff_viewer::{
     cmd_diff_apply_full, cmd_diff_apply_selected_hunks, cmd_diff_compute_hunks,
+};
+use commands::episodic::{
+    cmd_episodic_get_events, cmd_episodic_record_event, cmd_rules_sync_git, cmd_rules_vote,
 };
 use commands::fs_workspace::{
     cmd_dialog_pick_files, cmd_dialog_pick_folder, cmd_fs_create_file, cmd_fs_delete_path,
     cmd_fs_get_directory_tree, cmd_fs_read_file, cmd_fs_rename_path, cmd_fs_write_file_atomic,
 };
+use commands::git_ops::{cmd_git_action, cmd_git_checkout_branch, cmd_git_get_branches_info};
 use commands::hardware::cmd_run_hardware_audit;
+use commands::indexer::{
+    cmd_indexer_get_status, cmd_indexer_pause, cmd_indexer_resume, cmd_indexer_semantic_search,
+    cmd_indexer_start, IndexerController,
+};
 use commands::inference::{
     cmd_get_sidecar_status, cmd_inference_stream, cmd_start_sidecar, cmd_stop_sidecar,
 };
@@ -38,6 +47,21 @@ use commands::inline_agent::{
 use commands::models::{
     cmd_delete_registered_model, cmd_get_registered_models, cmd_switch_active_model,
     cmd_unload_active_model,
+};
+use commands::palette::{
+    cmd_palette_get_available_commands, cmd_palette_get_symbols, cmd_palette_search_checkpoints,
+};
+use commands::quick_open::{
+    cmd_quick_open_get_mru, cmd_quick_open_match, cmd_quick_open_record_opened,
+    cmd_quick_open_refresh_cache, QuickOpenState,
+};
+use commands::rag_inspector::{
+    cmd_rag_estimate_context_budget, cmd_rag_inspect_query, cmd_rules_detect_conflicts,
+    cmd_rules_resolve_conflict,
+};
+use commands::rules::{
+    cmd_rules_create, cmd_rules_delete, cmd_rules_export_json, cmd_rules_list,
+    cmd_rules_parse_cursorrules, cmd_rules_toggle, cmd_rules_update,
 };
 use commands::shield::{
     cmd_get_shield_status, cmd_request_network_consent, cmd_validate_network_request,
@@ -65,7 +89,7 @@ use commands::vram::{
 use commands::welcome::{
     cmd_welcome_get_air_gapped_status, cmd_welcome_get_hardware_status,
     cmd_welcome_get_recent_projects, cmd_welcome_open_folder_dialog,
-    cmd_welcome_select_project, cmd_welcome_remove_recent, cmd_welcome_toggle_pin,
+    cmd_welcome_remove_recent, cmd_welcome_select_project, cmd_welcome_toggle_pin,
 };
 use commands::wizard::{
     cmd_check_wizard_completed, cmd_finalize_setup_wizard, cmd_load_hardware_profile,
@@ -120,6 +144,8 @@ pub fn run() {
     ));
 
     let terminal_manager = Arc::new(TerminalManager::new(Some(supervisor.clone())));
+    let indexer_controller = Arc::new(IndexerController::default());
+    let quick_open_state = Arc::new(QuickOpenState::default());
 
     let builder = tauri::Builder::default()
         .manage(supervisor)
@@ -128,6 +154,8 @@ pub fn run() {
         .manage(db_manager)
         .manage(hot_swap_dispatcher)
         .manage(terminal_manager)
+        .manage(indexer_controller)
+        .manage(quick_open_state)
         .setup(|app| {
             // Build Tray Menu
             let open_item =
@@ -157,8 +185,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
+                        if let Some(window) = tray.app_handle().get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.set_focus();
                         }
@@ -242,6 +269,41 @@ pub fn run() {
             cmd_bridge_save_error_rule,
             cmd_bridge_generate_unified_patch,
             cmd_bridge_export_to_git_commit,
+            cmd_git_get_branches_info,
+            cmd_git_checkout_branch,
+            cmd_git_action,
+            cmd_rules_list,
+            cmd_rules_create,
+            cmd_rules_update,
+            cmd_rules_toggle,
+            cmd_rules_delete,
+            cmd_rules_parse_cursorrules,
+            cmd_rules_export_json,
+            // Phase 3: TASK-021..025 Commands
+            cmd_indexer_start,
+            cmd_indexer_pause,
+            cmd_indexer_resume,
+            cmd_indexer_get_status,
+            cmd_indexer_semantic_search,
+            cmd_rag_inspect_query,
+            cmd_rag_estimate_context_budget,
+            cmd_rules_detect_conflicts,
+            cmd_rules_resolve_conflict,
+            cmd_episodic_get_events,
+            cmd_episodic_record_event,
+            cmd_rules_vote,
+            cmd_rules_sync_git,
+            cmd_quick_open_match,
+            cmd_quick_open_get_mru,
+            cmd_quick_open_record_opened,
+            cmd_quick_open_refresh_cache,
+            cmd_palette_get_available_commands,
+            cmd_palette_get_symbols,
+            cmd_palette_search_checkpoints,
+            // Customizations Hub (Antigravity Reference)
+            cmd_customizations_list,
+            cmd_customization_read_file,
+            cmd_customization_save_skill,
         ]);
 
     match builder.build(tauri::generate_context!()) {

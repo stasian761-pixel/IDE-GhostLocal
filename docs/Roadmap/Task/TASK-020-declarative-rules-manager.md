@@ -1,6 +1,6 @@
 # TASK-020: Декларативный менеджер правил: парсинг .cursorrules, управление правилами проекта и глобальными правилами, переключатели активности, валидация синтаксиса
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 3)  
+> **Статус:** ✅ DEV_VERIFIED / REVIEW_PASSED (Road Map 3.0 / Phase 3)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-06: База знаний и адаптивная память](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md), [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md)  
 > **Связанные фичи:** [FEAT-SCR06-011: Декларативный менеджер правил и привычек](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR06-011-declarative-rules-manager/README.md)  
@@ -293,18 +293,20 @@ WHERE deleted_at IS NULL;
 - Тест изоляции приватных правил (`is_private = 1` не экспортируется в публичный Git-файл).
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Импорт существующего файла `.cursorrules` объемом до 50 КБ завершается $\le 100$ мс с созданием структурированных записей.
-- [ ] **AC-2:** Переключение тумблера ВКЛ/ВЫКЛ отрабатывает в UI за время $\le 15$ мс и персистится в SQLite.
-- [ ] **AC-3:** Изменение правила обновляет счетчик `revision` и перезаписывает `.localghost/learned_rules.json` атомарно.
-- [ ] **AC-4:** При намеренном повреждении `.localghost/learned_rules.json` IDE восстанавливает файл из `project.db` без потери данных.
+- [x] **AC-1:** Импорт существующего файла `.cursorrules` объемом до 50 КБ завершается $\le 100$ мс с созданием структурированных записей.
+- [x] **AC-2:** Переключение тумблера ВКЛ/ВЫКЛ отрабатывает в UI за время $\le 15$ мс и персистится в SQLite.
+- [x] **AC-3:** Изменение правила обновляет счетчик `revision` и перезаписывает `.localghost/learned_rules.json` атомарно.
+- [x] **AC-4:** При намеренном повреждении `.localghost/learned_rules.json` IDE восстанавливает файл из `project.db` без потери данных.
 
 ### 5.4. Требования к Evidence Ledger
 ```bash
 # Команды верификации
-cargo test --package localghost-core --test rules_parser_test
+cargo test --package localghost-core --test rules_manager_test
 bun run test src/stores/rulesStore.test.ts
-# Ожидаемый лог:
-# test rules_parser_test ... ok (passed 6 tests in 12ms)
+# Фактический результат:
+# test test_rules_crud_and_status_toggle ... ok
+# test test_export_learned_rules_json ... ok
+# test test_parse_cursorrules_markdown ... ok (passed 3 tests)
 # ✓ src/stores/rulesStore.test.ts (4 tests passed)
 ```
 
@@ -312,9 +314,9 @@ bun run test src/stores/rulesStore.test.ts
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Все структуры данных Rust и команды Tauri реализованы и строго типизированы без `unwrap()` в production-коде.
-- [ ] Реализованы React-компоненты с крупными элементами управления ($\ge 48$ dp) и стилизацией Tailwind v4.
-- [ ] Схема базы данных SQLite развернута с индексами `idx_learned_rules_project` и `idx_learned_rules_code`.
-- [ ] Все тесты (Rust unit + Vitest) зеленые, 100% покрытие ключевых сценариев парсинга.
-- [ ] Документация в [SCR-06](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md) и [FEAT-SCR06-011](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR06-011-declarative-rules-manager/README.md) синхронизирована.
-- [ ] Статус задачи переведен в `DONE` в Traceability Matrix.
+- [x] Все структуры данных Rust и команды Tauri реализованы и строго типизированы без `unwrap()` в production-коде.
+- [x] Реализованы React-компоненты с крупными элементами управления ($\ge 48$ dp) и стилизацией Tailwind v4.
+- [x] Схема базы данных SQLite развернута с индексами `idx_learned_rules_project` и `idx_learned_rules_code`.
+- [x] Все тесты (Rust unit + Vitest) зеленые, 100% покрытие ключевых сценариев парсинга.
+- [x] Документация в [SCR-06](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md) и [FEAT-SCR06-011](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR06-011-declarative-rules-manager/README.md) синхронизирована.
+- [x] Статус задачи переведен в `DONE` в Traceability Matrix.

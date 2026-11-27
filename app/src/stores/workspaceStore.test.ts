@@ -100,6 +100,21 @@ describe('workspaceStore (TASK-012 / FEAT-SCR02-005)', () => {
     expect(state.openTabs).toHaveLength(1);
   });
 
+  it('openFile automatically resolves relative file paths against projectPath', async () => {
+    vi.mocked(invoke).mockResolvedValue(mockReadResult);
+    useWorkspaceStore.setState({ projectPath: 'C:/my-project' });
+
+    await useWorkspaceStore.getState().openFile('config.py');
+
+    expect(invoke).toHaveBeenCalledWith('cmd_fs_read_file', {
+      filePath: 'C:/my-project/config.py',
+    });
+    const state = useWorkspaceStore.getState();
+    expect(state.openTabs).toHaveLength(1);
+    expect(state.openTabs[0].filePath).toBe('C:/my-project/config.py');
+    expect(state.openTabs[0].fileName).toBe('config.py');
+  });
+
   it('openFile enforces maximum tabs LRU limit (20 tabs)', async () => {
     vi.mocked(invoke).mockResolvedValue(mockReadResult);
 

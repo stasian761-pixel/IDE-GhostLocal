@@ -428,6 +428,8 @@ export interface EditorTab {
   mtimeMs: number;
   content: string;
   savedContent: string;
+  tabType?: 'editor' | 'side-question';
+  initialQuote?: string;
 }
 
 /**
@@ -761,4 +763,34 @@ export interface LearnedRuleDto {
   downvotes: number;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * Git commit summary item (SCR-09 / Git Manager).
+ */
+export interface GitCommitDto {
+  hash: string;
+  shortHash: string;
+  message: string;
+  author: string;
+  date: string;
+}
+
+/**
+ * Git branches and status summary (SCR-09 / Git Manager).
+ */
+export interface GitBranchesInfoDto {
+  currentBranch: string;
+  branches: string[];
+  dirtyCount: number;
+  commits: GitCommitDto[];
+}
+
+/**
+ * Result of executing a Git action (pull, push, merge, checkout).
+ */
+export interface GitActionResultDto {
+  success: boolean;
+  message: string;
+  action: string;
 }

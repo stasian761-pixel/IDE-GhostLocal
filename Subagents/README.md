@@ -54,8 +54,8 @@ flowchart LR
    - Команды: `/orchestrator <задача / список / файл>`, `/implement`, `/orchestrate`
    - Автоматически декомпозирует задачу, запускает цикл «Кодер ⇄ Ревьюер», обрабатывает замечания до зеленых тестов и продвигается по списку.
 2. **Точечный вызов в чате:**
-   - Для запуска разработки: `/coder <описание задачи>`
-   - Для запуска ревью: `/reviewer <описание задачи или diff>`
+   - Для запуска разработки: `/coder <описание задачи>` (навык [`Skills/coder/SKILL.md`](file:///k:/New%20project%20IDE/Skills/coder/SKILL.md))
+   - Для запуска ревью: `/reviewer <код или пути>` или `/review` (навык [`Skills/reviewer/SKILL.md`](file:///k:/New%20project%20IDE/Skills/reviewer/SKILL.md) с авто-декомпозицией и 4 фокусами аудита)
 3. **Программный вызов в агенте / оркестраторе:**
    - Кодер: `invoke_subagent({ TypeName: "coder", Role: "Senior Desktop & Systems Coder", Prompt: "..." })`
    - Ревьюер: `invoke_subagent({ TypeName: "reviewer", Role: "Senior Code Reviewer & QA Engineer", Prompt: "..." })`

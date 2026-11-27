@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   BookOpen,
+  Brain,
   Cpu,
   FolderTree,
   GitGraph,
@@ -11,7 +12,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EditorTab } from '../../core/ipc/types';
 import { useAppStore } from '../../stores/appStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -37,6 +38,11 @@ import { EditorTabsBar } from '../workspace/EditorTabsBar';
 import { FileTreeExplorer } from '../workspace/FileTreeExplorer';
 import { MonacoEditorPane } from '../workspace/MonacoEditorPane';
 import { getLanguageFromPath } from '../workspace/monacoConfig';
+import { AdaptiveMemoryModal } from './AdaptiveMemoryModal';
+import { CustomizationsModal } from '../customizations/CustomizationsModal';
+import { QuickOpenOverlay } from '../palette/QuickOpenOverlay';
+import { useQuickOpenStore } from '../../stores/quickOpenStore';
+import { SideQuestionPane } from '../chat/SideQuestionPane';
 
 export const MainWorkspace: React.FC = () => {
   const activeProjectId = useAppStore((state) => state.activeProjectId);
@@ -54,6 +60,7 @@ export const MainWorkspace: React.FC = () => {
   const closeOtherTabs = useWorkspaceStore((state) => state.closeOtherTabs);
   const closeSavedTabs = useWorkspaceStore((state) => state.closeSavedTabs);
   const saveActiveFile = useWorkspaceStore((state) => state.saveActiveFile);
+  const openFile = useWorkspaceStore((state) => state.openFile);
   const sidebarCollapsed = useWorkspaceStore((state) => state.sidebarCollapsed);
   const toggleSidebar = useWorkspaceStore((state) => state.toggleSidebar);
 
@@ -67,7 +74,47 @@ export const MainWorkspace: React.FC = () => {
   const toggleTerminal = useTerminalStore((state) => state.toggleTerminal);
   const [isAutoTunerOpen, setIsAutoTunerOpen] = useState(false);
   const [isRollbackModalOpen, setIsRollbackModalOpen] = useState(false);
+  const [isAdaptiveMemoryOpen, setIsAdaptiveMemoryOpen] = useState(false);
+  const [isCustomizationsOpen, setIsCustomizationsOpen] = useState(false);
   const [closingDirtyTab, setClosingDirtyTab] = useState<EditorTab | null>(null);
+
+  // Resizable File Tree Explorer (Screenshot 1)
+  const [fileTreeWidth, setFileTreeWidth] = useState(256);
+  const [isTreeResizing, setIsTreeResizing] = useState(false);
+  const startTreeXRef = useRef(0);
+  const startTreeWidthRef = useRef(256);
+
+  const startTreeResizing = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      setIsTreeResizing(true);
+      startTreeXRef.current = e.clientX;
+      startTreeWidthRef.current = fileTreeWidth;
+    },
+    [fileTreeWidth],
+  );
+
+  useEffect(() => {
+    if (!isTreeResizing) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const delta = e.clientX - startTreeXRef.current;
+      const newWidth = Math.max(160, Math.min(600, startTreeWidthRef.current + delta));
+      setFileTreeWidth(newWidth);
+    };
+
+    const handleMouseUp = () => {
+      setIsTreeResizing(false);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [isTreeResizing]);
 
   // Subscribe to Tauri rollback events
   useEffect(() => {
@@ -119,6 +166,24 @@ export const MainWorkspace: React.FC = () => {
       } else if (e.ctrlKey && (e.key === 'b' || e.key === 'B' || e.key === 'и' || e.key === 'И')) {
         e.preventDefault();
         toggleSidebar();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        (e.code === 'KeyM' || e.key === 'm' || e.key === 'M' || e.key === 'ь' || e.key === 'Ь')
+      ) {
+        e.preventDefault();
+        setIsCustomizationsOpen((prev) => !prev);
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.code === 'KeyP' || e.key === 'p' || e.key === 'P' || e.key === 'з' || e.key === 'З')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) {
+          useQuickOpenStore.getState().open('>');
+        } else {
+          useQuickOpenStore.getState().open('');
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -146,6 +211,30 @@ export const MainWorkspace: React.FC = () => {
     setClosingDirtyTab(null);
   };
 
+  const handleExecutePaletteCommand = (commandId: string) => {
+    switch (commandId) {
+      case 'editor.save':
+        saveActiveFile();
+        break;
+      case 'memory.open':
+        setIsAdaptiveMemoryOpen(true);
+        break;
+      case 'terminal.toggle':
+        toggleTerminal();
+        break;
+      case 'checkpoints.open':
+        setTimelineModalOpen(true);
+        break;
+      case 'pipeline.coder':
+      case 'pipeline.reviewer':
+      case 'pipeline.orchestrator':
+        if (!isChatSidebarOpen) toggleChatSidebar();
+        break;
+      default:
+        break;
+    }
+  };
+
   const activeTab = openTabs.find((t) => t.id === activeTabId);
   const activeLanguage = activeTab ? getLanguageFromPath(activeTab.filePath) : 'TypeScript / Rust';
 
@@ -156,7 +245,6 @@ export const MainWorkspace: React.FC = () => {
     'LocalGhost Core';
 
   const openLearnModal = useTelemetryStore((state) => state.openLearnModal);
-  const openRulesViewer = useTelemetryStore((state) => state.openRulesViewer);
   const setActiveLanguage = useTelemetryStore((state) => state.setActiveLanguage);
 
   useEffect(() => {
@@ -223,6 +311,17 @@ export const MainWorkspace: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => setIsAdaptiveMemoryOpen(true)}
+              aria-label="Адаптивная память и база знаний (SCR-06)"
+              title="Адаптивная память и база знаний (SCR-06)"
+              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#5BF0B8] transition-colors cursor-pointer ${
+                isAdaptiveMemoryOpen ? 'text-[#5BF0B8] bg-[#0E141C]' : 'text-[#94A3B8]'
+              }`}
+            >
+              <Brain className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setTimelineModalOpen(true)}
               aria-label="История чекпоинтов и таймлайн (Ctrl+Alt+H)"
               className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
@@ -257,9 +356,9 @@ export const MainWorkspace: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={openRulesViewer}
-              aria-label="База знаний правил (@rules)"
-              title="База знаний правил (@rules)"
+              onClick={() => setIsCustomizationsOpen(true)}
+              aria-label="Навыки и правила (Customizations) (Ctrl+Shift+M)"
+              title="Навыки и правила (Customizations) (Ctrl+Shift+M)"
               className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] text-[#9B77F5] hover:text-[#C4B5FD] transition-colors cursor-pointer"
             >
               <BookOpen className="h-4 w-4" />
@@ -280,10 +379,27 @@ export const MainWorkspace: React.FC = () => {
           </div>
         </div>
 
-        {/* Collapsible File Explorer Sidebar */}
+        {/* Collapsible and Resizable File Explorer Sidebar (Screenshot 1) */}
         {!sidebarCollapsed && (
-          <div className="w-64 h-full shrink-0">
+          <div
+            style={{ width: `${fileTreeWidth}px` }}
+            className="relative h-full shrink-0 border-r border-[#1E293B]"
+          >
             <FileTreeExplorer />
+            {/* Drag Resizer on right border of File Explorer */}
+            <div
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-valuenow={fileTreeWidth}
+              aria-valuemin={160}
+              aria-valuemax={600}
+              aria-label="Изменить размер проводника файлов"
+              onMouseDown={startTreeResizing}
+              className={`absolute -right-1 top-0 z-30 h-full w-2 cursor-ew-resize hover:bg-[#5BF0B8]/40 transition-colors ${
+                isTreeResizing ? 'bg-[#5BF0B8] w-2' : ''
+              }`}
+            />
           </div>
         )}
 
@@ -299,9 +415,19 @@ export const MainWorkspace: React.FC = () => {
             onCloseSavedTabs={closeSavedTabs}
           />
 
-          {/* Monaco Editor Pane or Split Diff Container */}
+          {/* Monaco Editor Pane or Split Diff or Side Question Container */}
           <div className="flex-1 overflow-hidden relative">
-            {isDiffOpen ? <SplitDiffContainer /> : <MonacoEditorPane />}
+            {isDiffOpen ? (
+              <SplitDiffContainer />
+            ) : activeTab?.tabType === 'side-question' ? (
+              <SideQuestionPane
+                tabId={activeTab.id}
+                initialQuote={activeTab.initialQuote}
+                onClose={() => handleCloseTabRequest(activeTab)}
+              />
+            ) : (
+              <MonacoEditorPane />
+            )}
           </div>
 
           {/* Bottom Docked Terminal Panel (TASK-018) */}
@@ -349,6 +475,33 @@ export const MainWorkspace: React.FC = () => {
         onClose={() => setTimelineModalOpen(false)}
       />
       <LearnedRulesModal />
+      <CustomizationsModal
+        isOpen={isCustomizationsOpen}
+        onClose={() => setIsCustomizationsOpen(false)}
+      />
+      <AdaptiveMemoryModal
+        isOpen={isAdaptiveMemoryOpen}
+        onClose={() => setIsAdaptiveMemoryOpen(false)}
+        projectId={activeProjectPath || activeProjectId || 'current_project'}
+      />
+      <QuickOpenOverlay
+        projectId={activeProjectPath || projectPath || activeProjectId || 'current_project'}
+        activeFilePath={activeTab?.filePath}
+        activeFileContent={activeTab?.content}
+        onOpenFile={(path) => {
+          let targetPath = path;
+          const currentProject = activeProjectPath || projectPath;
+          const isAbsolute = path.startsWith('/') || /^[a-zA-Z]:[/\\]/.test(path);
+          if (!isAbsolute && currentProject) {
+            const cleanProject = currentProject.replace(/[/\\]+$/, '');
+            const cleanRelative = path.replace(/^[/\\]+/, '');
+            const sep = cleanProject.includes('\\') ? '\\' : '/';
+            targetPath = `${cleanProject}${sep}${cleanRelative}`;
+          }
+          openFile(targetPath);
+        }}
+        onExecuteCommand={handleExecutePaletteCommand}
+      />
     </div>
   );
 };

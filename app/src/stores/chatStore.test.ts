@@ -312,4 +312,48 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
     clearContext();
     expect(useChatStore.getState().attachedContext).toHaveLength(0);
   });
+
+  it('creates and registers skill from natural language prompt without launching coder pipeline', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'cmd_customization_save_skill') {
+        return {
+          id: 'skill-stack-selector',
+          name: 'stack-selector',
+          command: '/stack-selector',
+          scope: 'Workspace',
+          kind: 'skill',
+          description: 'Анализ требований, выбор и валидация архитектурного стека с учетом NFR и Road Map 3.0',
+          path: '/test/project/.agents/skills/stack-selector/SKILL.md',
+        };
+      }
+      if (cmd === 'cmd_fs_read_file') {
+        return {
+          content: '# Stack Selector',
+          lineEnding: 'LF',
+          encoding: 'utf-8',
+          isReadonly: false,
+          mtimeMs: 12345,
+        };
+      }
+      return null;
+    });
+
+    await useChatStore
+      .getState()
+      .sendMessage('Создай скилл для правильного определения стека для разработки');
+
+    const state = useChatStore.getState();
+    expect(state.messages).toHaveLength(2);
+    const systemReply = state.messages[1];
+    expect(systemReply.content).toContain('Навык успешно создан и зарегистрирован!');
+    expect(systemReply.content).toContain('/stack-selector');
+    expect(systemReply.content).toContain('[📝 Открыть SKILL.md в Monaco Editor]');
+    expect(systemReply.content).toContain('Сводка навыка (Summary)');
+
+    // File should be opened in Monaco Editor workspace tabs!
+    expect(useWorkspaceStore.getState().openTabs.some((t) => t.filePath.includes('SKILL.md'))).toBe(true);
+
+    // Pipeline must NOT be started!
+    expect(invoke).not.toHaveBeenCalledWith('cmd_pipeline_start', expect.anything());
+  });
 });

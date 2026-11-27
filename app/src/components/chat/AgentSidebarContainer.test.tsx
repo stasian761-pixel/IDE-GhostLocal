@@ -30,7 +30,6 @@ describe('AgentSidebarContainer Component (TASK-015 / FEAT-SCR02-008)', () => {
       screen.getByLabelText('Боковая панель AI-ассистента и автономного конвейера'),
     ).toBeInTheDocument();
     expect(screen.getByText('AI-конвейер')).toBeInTheDocument();
-    expect(screen.getByText('Киллер-фича №5')).toBeInTheDocument();
     expect(
       screen.getByPlaceholderText(/Опишите задачу для автономного конвейера/i),
     ).toBeInTheDocument();
@@ -78,13 +77,13 @@ describe('AgentSidebarContainer Component (TASK-015 / FEAT-SCR02-008)', () => {
   it('toggles pair mode between Pair Pipeline and Single Mode', () => {
     render(<AgentSidebarContainer />);
 
-    const pairBtn = screen.getByRole('button', { name: /👥 Парный конвейер/i });
+    const pairBtn = screen.getByRole('button', { name: /Парный конвейер/i });
     expect(pairBtn).toBeInTheDocument();
 
     fireEvent.click(pairBtn);
     expect(useChatStore.getState().isPairMode).toBe(false);
 
-    expect(screen.getByRole('button', { name: /👤 Одиночный/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Одиночный/i })).toBeInTheDocument();
   });
 
   it('renders messages and diff comparison button on review_passed', () => {

@@ -79,3 +79,16 @@ body {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
+
+/* Suppress inner focus outline inside agentic input capsule (monolithic input design per Screenshot 4) */
+.agentic-input-capsule textarea,
+.agentic-input-capsule textarea:focus,
+.agentic-input-capsule textarea:focus-visible,
+.agentic-input-capsule input:focus-visible,
+.agentic-input-capsule [contenteditable="true"],
+.agentic-input-capsule [contenteditable="true"]:focus,
+.agentic-input-capsule [contenteditable="true"]:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}

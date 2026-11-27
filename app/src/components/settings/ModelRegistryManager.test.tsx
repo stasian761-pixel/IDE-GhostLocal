@@ -102,4 +102,15 @@ describe('ModelRegistryManager', () => {
     expect(screen.getByText('75%')).toBeDefined();
     expect(screen.getByText('Загрузка весов в GPU')).toBeDefined();
   });
+
+  it('renders Back button and triggers onClose on click', () => {
+    const onClose = vi.fn();
+    render(<ModelRegistryManager onClose={onClose} />);
+
+    const backBtn = screen.getByRole('button', { name: /Назад/i });
+    expect(backBtn).toBeDefined();
+
+    fireEvent.click(backBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
