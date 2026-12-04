@@ -36,6 +36,9 @@ export const GitStagingPanel: React.FC = () => {
   const unlockIndex = useGitStore((s) => s.unlockIndex);
   const clearMessage = useGitStore((s) => s.clearMessage);
   const conflictedFiles = useGitStore((s) => s.conflictedFiles);
+  const lastMergeReadyToPush = useGitStore((s) => s.lastMergeReadyToPush);
+  const remotes = useGitStore((s) => s.remotes);
+  const prepareRemoteSync = useGitStore((s) => s.prepareRemoteSync);
   const setMergeModalOpen = useGitStore((s) => s.setMergeModalOpen);
   const setActiveConflictFile = useGitStore((s) => s.setActiveConflictFile);
   const loadConflictData = useGitStore((s) => s.loadConflictData);
@@ -137,21 +140,35 @@ export const GitStagingPanel: React.FC = () => {
         </div>
       )}
       {lastActionMessage && !error && (
-        <div className="px-3 py-2 bg-[#5bf0b8]/10 border-b border-[#5bf0b8]/30 text-[#5bf0b8] text-[11px] flex items-start justify-between gap-2">
-          <span
-            className="break-words whitespace-normal min-w-0 leading-snug"
-            title={lastActionMessage}
-          >
-            {lastActionMessage}
-          </span>
-          <button
-            type="button"
-            onClick={clearMessage}
-            aria-label="Закрыть уведомление"
-            className="shrink-0 hover:underline text-[#5bf0b8] font-bold rounded focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#5BF0B8] cursor-pointer"
-          >
-            ✕
-          </button>
+        <div className="px-3 py-2 bg-[#5bf0b8]/10 border-b border-[#5bf0b8]/30 text-[#5bf0b8] text-[11px] flex flex-col gap-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <span
+              className="break-words whitespace-normal min-w-0 leading-snug"
+              title={lastActionMessage}
+            >
+              {lastActionMessage}
+            </span>
+            <button
+              type="button"
+              onClick={clearMessage}
+              aria-label="Закрыть уведомление"
+              className="shrink-0 hover:underline text-[#5bf0b8] font-bold rounded focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#5BF0B8] cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+          {lastMergeReadyToPush && remotes.length > 0 && (
+            <div>
+              <button
+                type="button"
+                onClick={() => void prepareRemoteSync('push', effectiveProjectPath)}
+                aria-label="Отправить результат слияния на удалённый сервер"
+                className="px-2.5 py-1 rounded bg-[#5bf0b8] hover:bg-[#48d39f] text-[#0e141c] font-semibold text-[11px] transition cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#E2E8F0]"
+              >
+                {remotes.some((r) => r.isGithub) ? 'Отправить в GitHub' : 'Отправить (Push)'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

@@ -19,7 +19,10 @@ fn test_git_owner_validation_disabled() {
     let p = std::path::Path::new(r"F:\Vibe\Project x");
     if p.exists() {
         let res = get_status_impl(p);
-        assert!(res.is_ok(), "Status check must succeed even across drive letters");
+        assert!(
+            res.is_ok(),
+            "Status check must succeed even across drive letters"
+        );
         let status = res.unwrap();
         assert!(status.is_repo, "Must recognize Project x as a git repo");
     }

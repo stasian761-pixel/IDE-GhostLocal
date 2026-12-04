@@ -22,8 +22,11 @@ interface GitMergePopoverProps {
   candidates: string[];
   selectedTarget: string;
   isMerging: boolean;
+  hasAnyRemote: boolean;
+  hasGithubRemote: boolean;
   onSelectTarget: (target: string) => void;
   onConfirmMerge: () => void;
+  onConfirmMergeAndPush: () => void;
 }
 
 const GitMergePopover: React.FC<GitMergePopoverProps> = ({
@@ -32,8 +35,11 @@ const GitMergePopover: React.FC<GitMergePopoverProps> = ({
   candidates,
   selectedTarget,
   isMerging,
+  hasAnyRemote,
+  hasGithubRemote,
   onSelectTarget,
   onConfirmMerge,
+  onConfirmMergeAndPush,
 }) => (
   <div
     ref={menuRef}
@@ -77,6 +83,17 @@ const GitMergePopover: React.FC<GitMergePopoverProps> = ({
           <GitMerge className="w-3.5 h-3.5" />
           <span>Слить {selectedTarget}</span>
         </button>
+        {hasAnyRemote && (
+          <button
+            type="button"
+            disabled={isMerging || !selectedTarget}
+            onClick={onConfirmMergeAndPush}
+            className="px-3 py-1.5 bg-[#5bf0b8] hover:bg-[#48d39f] text-[#0e141c] font-semibold rounded text-xs transition cursor-pointer flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#5BF0B8] disabled:opacity-50"
+          >
+            <CloudUpload className="w-3.5 h-3.5" />
+            <span>{hasGithubRemote ? 'Слить и отправить в GitHub' : 'Слить и Push'}</span>
+          </button>
+        )}
       </div>
     )}
   </div>
@@ -522,6 +539,23 @@ export const GitBranchToolbar: React.FC<GitBranchToolbarProps> = ({ effectivePro
     }
   };
 
+  const handleConfirmMergeAndPush = async () => {
+    if (!resolvedMergeTarget) return;
+    setIsMerging(true);
+    try {
+      const res = await mergeBranch(resolvedMergeTarget, effectiveProjectPath);
+      setMergeDropdownOpen(false);
+      if (res?.success && !res.hasConflicts) {
+        await prepareRemoteSync('push', effectiveProjectPath);
+      }
+    } finally {
+      setIsMerging(false);
+    }
+  };
+
+  const hasAnyRemote = remotes.length > 0;
+  const hasGithubRemote = remotes.some((r) => r.isGithub);
+
   return (
     <div className="flex flex-col border-b border-[#222f3e] shrink-0 bg-[#141b24]">
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-[#222f3e]/40 relative">
@@ -531,8 +565,8 @@ export const GitBranchToolbar: React.FC<GitBranchToolbarProps> = ({ effectivePro
         <GitToolbarActions
           isLoading={isLoading}
           mergeDropdownOpen={mergeDropdownOpen}
-          hasGithubRemote={remotes.some((r) => r.isGithub)}
-          hasAnyRemote={remotes.length > 0}
+          hasGithubRemote={hasGithubRemote}
+          hasAnyRemote={hasAnyRemote}
           mergeButtonRef={mergeButtonRef}
           onPull={() => void prepareRemoteSync('pull', effectiveProjectPath)}
           onPush={() => void prepareRemoteSync('push', effectiveProjectPath)}
@@ -557,8 +591,11 @@ export const GitBranchToolbar: React.FC<GitBranchToolbarProps> = ({ effectivePro
             candidates={mergeCandidateBranches}
             selectedTarget={resolvedMergeTarget}
             isMerging={isMerging}
+            hasAnyRemote={hasAnyRemote}
+            hasGithubRemote={hasGithubRemote}
             onSelectTarget={setMergeBranchTarget}
             onConfirmMerge={handleConfirmMerge}
+            onConfirmMergeAndPush={handleConfirmMergeAndPush}
           />
         )}
       </div>

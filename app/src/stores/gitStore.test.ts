@@ -1754,5 +1754,85 @@ describe('gitStore (TASK-026 / SCR-09 / Git Native Manager)', () => {
         expect.anything(),
       );
     });
+
+    it('sets lastMergeReadyToPush on clean mergeBranch and resets on clearMessage', async () => {
+      vi.mocked(invoke)
+        .mockResolvedValueOnce({
+          success: true,
+          hasConflicts: false,
+          conflictedFiles: [],
+          commitSha: 'deadbeef',
+          message: 'Ветка успешно объединена',
+        }) // cmd_git_merge_branch
+        .mockResolvedValueOnce({
+          isRepo: true,
+          currentBranch: 'main',
+          isDetachedHead: false,
+          headCommitSha: 'deadbeef',
+          hasIndexLock: false,
+          lockOwnerPid: null,
+          stagedFiles: [],
+          unstagedFiles: [],
+          untrackedFiles: [],
+        }) // cmd_git_get_status
+        .mockResolvedValueOnce([]) // cmd_git_get_branches
+        .mockResolvedValueOnce({ nodes: [], totalCount: 0, hasMore: false }) // cmd_git_get_commit_graph
+        .mockResolvedValueOnce({
+          currentBranch: 'main',
+          branches: ['main'],
+          dirtyCount: 0,
+          commits: [],
+        }); // cmd_git_get_branches_info
+
+      const res = await useGitStore.getState().mergeBranch('feature/a', '/workspace');
+      expect(res?.success).toBe(true);
+      expect(useGitStore.getState().lastMergeReadyToPush).toBe(true);
+
+      useGitStore.getState().clearMessage();
+      expect(useGitStore.getState().lastMergeReadyToPush).toBe(false);
+    });
+
+    it('sets lastMergeReadyToPush when completeConflictResolution resolves last conflict', async () => {
+      useGitStore.setState({
+        isMergeModalOpen: true,
+        activeConflictFile: 'data.txt',
+        conflictedFiles: [
+          {
+            path: 'data.txt',
+            status: 'conflicted',
+            isStaged: false,
+            linesAdded: 1,
+            linesDeleted: 1,
+          },
+        ],
+      });
+
+      vi.mocked(invoke)
+        .mockResolvedValueOnce(undefined) // cmd_git_complete_conflict_resolution
+        .mockResolvedValueOnce({
+          isRepo: true,
+          currentBranch: 'main',
+          isDetachedHead: false,
+          headCommitSha: 'merge123',
+          hasIndexLock: false,
+          lockOwnerPid: null,
+          stagedFiles: [],
+          unstagedFiles: [],
+          untrackedFiles: [],
+        }) // cmd_git_get_status
+        .mockResolvedValueOnce([]) // cmd_git_get_branches
+        .mockResolvedValueOnce({ nodes: [], totalCount: 0, hasMore: false }) // cmd_git_get_commit_graph
+        .mockResolvedValueOnce({
+          currentBranch: 'main',
+          branches: ['main'],
+          dirtyCount: 0,
+          commits: [],
+        }); // cmd_git_get_branches_info
+
+      const ok = await useGitStore.getState().completeConflictResolution('data.txt', '/workspace');
+      expect(ok).toBe(true);
+      expect(useGitStore.getState().lastMergeReadyToPush).toBe(true);
+      expect(useGitStore.getState().lastActionMessage).toContain('merge-коммит создан');
+    });
   });
 });

@@ -272,6 +272,11 @@ fn test_complete_conflict_resolution() {
         complete_conflict_resolution_impl(&repo, "data.txt", "resolved and unified data\n");
     assert!(complete_res.is_ok());
 
+    // After resolving the last conflict, repo must create a 2-parent merge commit and clean state
+    assert_eq!(repo.state(), git2::RepositoryState::Clean);
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    assert_eq!(head_commit.parent_count(), 2);
+
     // Check that index has data.txt staged with stage 0 (no conflict)
     let index = repo.index().unwrap();
     let stage0_entry = index.get_path(std::path::Path::new("data.txt"), 0);

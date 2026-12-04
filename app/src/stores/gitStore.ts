@@ -88,6 +88,7 @@ export interface GitState {
   mergeVerification: MergeTestVerification | null;
   isVerifyingTests: boolean;
   conflictedFiles: GitStatusEntry[];
+  lastMergeReadyToPush: boolean;
 
   // Pre-Commit Secret Shield & Remote Sync state (TASK-030 / FEAT-SCR09-021)
   remotes: GitRemoteItem[];
@@ -232,6 +233,7 @@ const initialState = {
   mergeVerification: null,
   isVerifyingTests: false,
   conflictedFiles: [],
+  lastMergeReadyToPush: false,
 
   remotes: [] as GitRemoteItem[],
   isSyncConfirmModalOpen: false,
@@ -901,7 +903,10 @@ export const useGitStore = create<GitState>((set, get) => {
           projectId: projectPath || null,
           targetBranch: branchName,
         });
-        set({ lastActionMessage: result.message });
+        set({
+          lastActionMessage: result.message,
+          lastMergeReadyToPush: Boolean(result.success && !result.hasConflicts),
+        });
         await get().loadRepoStatus(projectPath);
         await get().loadBranches(projectPath);
         await get().loadCommitGraph(projectPath);
@@ -1029,7 +1034,12 @@ export const useGitStore = create<GitState>((set, get) => {
             isMergeModalOpen: false,
             conflictData: null,
             activeConflictFile: null,
+            lastMergeReadyToPush: true,
+            lastActionMessage: 'Конфликт разрешен, merge-коммит создан и готов к отправке',
           });
+          await get().loadBranches(projectPath);
+          await get().loadCommitGraph(projectPath);
+          await get().fetchGitInfo(projectPath);
         }
         return true;
       } catch (err) {
@@ -1053,6 +1063,7 @@ export const useGitStore = create<GitState>((set, get) => {
           activeConflictFile: null,
           aiConflictResolution: null,
           mergeVerification: null,
+          lastMergeReadyToPush: false,
           lastActionMessage: 'Слияние успешно отменено (Abort)',
         });
         await get().loadRepoStatus(projectPath);
@@ -1151,6 +1162,8 @@ export const useGitStore = create<GitState>((set, get) => {
           isSyncConfirmModalOpen: false,
           pendingSyncConfirmation: null,
           syncOperationType: null,
+          lastMergeReadyToPush:
+            op === 'push' || op === 'push_all' ? false : get().lastMergeReadyToPush,
           lastActionMessage: formatSyncSuccessMessage(op, result.transferredBytes),
         });
         await get().loadRepoStatus(projectId);
@@ -1185,7 +1198,7 @@ export const useGitStore = create<GitState>((set, get) => {
 
     clearSecretViolations: () => set({ secretScanResult: null, isSecretAlertModalOpen: false }),
 
-    clearMessage: () => set({ lastActionMessage: null, error: null }),
+    clearMessage: () => set({ lastActionMessage: null, error: null, lastMergeReadyToPush: false }),
 
     reset: () => {
       latestInfoRequestId += 1;

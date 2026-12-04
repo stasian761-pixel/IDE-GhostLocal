@@ -536,6 +536,71 @@ pub async fn run_merge_tests_impl(
     }
 }
 
+/// Collects all MERGE_HEAD commits for the active merge state (Rule 13).
+fn collect_merge_head_commits<'a>(repo: &'a Repository) -> Result<Vec<git2::Commit<'a>>, String> {
+    let mut merge_oids = Vec::new();
+    let mut repo_mut = Repository::open(repo.path())
+        .map_err(|e| format!("Не удалось открыть репозиторий: {e}"))?;
+    repo_mut
+        .mergehead_foreach(|oid| {
+            merge_oids.push(*oid);
+            true
+        })
+        .map_err(|e| format!("Не удалось прочитать MERGE_HEAD: {e}"))?;
+
+    let mut merge_commits = Vec::with_capacity(merge_oids.len());
+    for oid in merge_oids {
+        let commit = repo
+            .find_commit(oid)
+            .map_err(|e| format!("Не удалось найти коммит слияния {oid}: {e}"))?;
+        merge_commits.push(commit);
+    }
+    Ok(merge_commits)
+}
+
+/// Finalizes a merge commit once all conflicts are resolved in the index (Rule 13).
+fn finalize_resolved_merge_commit(
+    repo: &Repository,
+    index: &mut git2::Index,
+) -> Result<(), String> {
+    if index.has_conflicts() || repo.state() != git2::RepositoryState::Merge {
+        return Ok(());
+    }
+
+    let head_commit = repo
+        .head()
+        .map_err(|e| format!("Не удалось получить HEAD для merge-коммита: {e}"))?
+        .peel_to_commit()
+        .map_err(|e| format!("HEAD не указывает на коммит: {e}"))?;
+    let merge_commits = collect_merge_head_commits(repo)?;
+    let tree_oid = index
+        .write_tree_to(repo)
+        .map_err(|e| format!("Ошибка записи дерева слияния: {e}"))?;
+    let tree = repo
+        .find_tree(tree_oid)
+        .map_err(|e| format!("Дерево слияния не найдено: {e}"))?;
+    let sig = repo
+        .signature()
+        .or_else(|_| git2::Signature::now("LocalGhost User", "user@localghost.local"))
+        .map_err(|e| format!("Ошибка создания подписи merge-коммита: {e}"))?;
+
+    let mut parent_refs: Vec<&git2::Commit<'_>> = vec![&head_commit];
+    parent_refs.extend(merge_commits.iter());
+
+    repo.commit(
+        Some("HEAD"),
+        &sig,
+        &sig,
+        "Merge branch (conflicts resolved)",
+        &tree,
+        &parent_refs,
+    )
+    .map_err(|e| format!("Ошибка создания merge-коммита: {e}"))?;
+
+    repo.cleanup_state()
+        .map_err(|e| format!("Ошибка очистки состояния merge: {e}"))
+}
+
 /// Completes conflict resolution, updates worktree and marks resolved in index (Rule 13).
 pub fn complete_conflict_resolution_impl(
     repo: &Repository,
@@ -555,6 +620,8 @@ pub fn complete_conflict_resolution_impl(
     index
         .write()
         .map_err(|e| format!("Ошибка сохранения индекса: {e}"))?;
+
+    finalize_resolved_merge_commit(repo, &mut index)?;
 
     Ok(!index.has_conflicts())
 }

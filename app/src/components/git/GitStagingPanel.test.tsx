@@ -694,6 +694,67 @@ describe('GitStagingPanel (TASK-026 / SCR-09 / Git Native Manager UI)', () => {
     expect(mergeBranchSpy).toHaveBeenCalledWith('feature/real-branch', '/projects/demo-app');
   });
 
+  it('triggers merge and GitHub push via GitMergePopover and shows post-merge push banner button', async () => {
+    const mergeBranchSpy = vi.fn().mockResolvedValue({
+      success: true,
+      hasConflicts: false,
+      conflictedFiles: [],
+      message: 'Ветка успешно объединена',
+    });
+    const prepareSyncSpy = vi.fn().mockResolvedValue(null);
+
+    useGitStore.setState({
+      isRepo: true,
+      currentBranch: 'main',
+      remotes: [{ name: 'origin', url: 'https://github.com/org/repo.git', isGithub: true }],
+      branchesList: [
+        {
+          name: 'main',
+          isRemote: false,
+          isCurrentHead: true,
+          tipSha: 'aaa',
+          aheadCount: 0,
+          behindCount: 0,
+        },
+        {
+          name: 'feature/push-me',
+          isRemote: false,
+          isCurrentHead: false,
+          tipSha: 'bbb',
+          aheadCount: 1,
+          behindCount: 0,
+        },
+      ],
+      lastActionMessage: 'Ветка успешно объединена',
+      lastMergeReadyToPush: true,
+      loadRepoStatus: vi.fn(),
+      loadBranches: vi.fn().mockResolvedValue([]),
+      loadRemotes: vi.fn().mockResolvedValue([]),
+      mergeBranch: mergeBranchSpy,
+      prepareRemoteSync: prepareSyncSpy,
+    });
+
+    render(<GitStagingPanel />);
+
+    // 1. Post-merge banner shows "Отправить в GitHub"
+    const bannerPushBtn = screen.getByRole('button', {
+      name: 'Отправить результат слияния на удалённый сервер',
+    });
+    expect(bannerPushBtn).toHaveTextContent('Отправить в GitHub');
+    fireEvent.click(bannerPushBtn);
+    expect(prepareSyncSpy).toHaveBeenCalledWith('push', '/projects/demo-app');
+
+    // 2. Merge popover shows "Слить и отправить в GitHub"
+    fireEvent.click(screen.getByRole('button', { name: 'Слияние веток (Merge)' }));
+    const mergeAndPushBtn = screen.getByRole('button', { name: 'Слить и отправить в GitHub' });
+    await act(async () => {
+      fireEvent.click(mergeAndPushBtn);
+    });
+    expect(mergeBranchSpy).toHaveBeenCalledWith('feature/push-me', '/projects/demo-app');
+    expect(prepareSyncSpy).toHaveBeenCalledTimes(2);
+    expect(prepareSyncSpy).toHaveBeenLastCalledWith('push', '/projects/demo-app');
+  });
+
   it('creates and checks out a branch from branch switcher menu via button and Enter', async () => {
     const createAndCheckoutSpy = vi.fn().mockResolvedValue(true);
 
