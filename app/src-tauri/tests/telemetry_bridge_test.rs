@@ -16,7 +16,10 @@ fn test_telemetry_get_current_dto() {
     assert_eq!(telemetry.vram_warning_threshold_mb, 7000);
     assert!(telemetry.vram_used_mb <= telemetry.vram_total_mb);
     assert!(telemetry.ram_total_mb > 0);
-    assert!(telemetry.air_gapped_shield_ok, "Air-Gapped Shield must always be active");
+    assert!(
+        telemetry.air_gapped_shield_ok,
+        "Air-Gapped Shield must always be active"
+    );
     assert_eq!(telemetry.git_branch, None);
     assert_eq!(telemetry.git_dirty_count, 0);
 }
@@ -47,9 +50,15 @@ fn test_save_error_rule_in_learned_rules() {
     use localghost_core::commands::telemetry_bridge::get_learned_rules_impl;
     let rules = get_learned_rules_impl(&db).expect("Get learned rules");
     assert!(!rules.is_empty());
-    let found = rules.iter().find(|r| r.id == rule_id).expect("Found saved rule");
+    let found = rules
+        .iter()
+        .find(|r| r.id == rule_id)
+        .expect("Found saved rule");
     assert_eq!(found.rule_category, "antipattern-rollback");
-    assert_eq!(found.rule_text, "Запрещено использовать тип any в TypeScript коде");
+    assert_eq!(
+        found.rule_text,
+        "Запрещено использовать тип any в TypeScript коде"
+    );
     assert_eq!(found.trigger_pattern, "Строгая типизация без any");
     assert!(found.is_active);
 

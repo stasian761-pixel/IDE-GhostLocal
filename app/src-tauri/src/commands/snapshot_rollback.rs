@@ -96,8 +96,12 @@ pub fn atomic_move_file(source: &Path, target: &Path) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn atomic_move_file(source: &Path, target: &Path) -> Result<(), String> {
-    std::fs::rename(source, target)
-        .map_err(|e| format!("Atomic rename failed from {:?} to {:?}: {}", source, target, e))
+    std::fs::rename(source, target).map_err(|e| {
+        format!(
+            "Atomic rename failed from {:?} to {:?}: {}",
+            source, target, e
+        )
+    })
 }
 
 fn collect_project_files(root: &Path, max_count: usize) -> Result<Vec<String>, String> {
@@ -518,7 +522,10 @@ where
 
         let temp_filename = format!(
             "{}.rollback.{}.tmp",
-            target_path.file_name().unwrap_or_default().to_string_lossy(),
+            target_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy(),
             Uuid::new_v4().simple()
         );
         let temp_path = target_path.with_file_name(temp_filename);
@@ -645,7 +652,10 @@ where
 
     let temp_filename = format!(
         "{}.rollback.{}.tmp",
-        target_path.file_name().unwrap_or_default().to_string_lossy(),
+        target_path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy(),
         Uuid::new_v4().simple()
     );
     let temp_path = target_path.with_file_name(temp_filename);

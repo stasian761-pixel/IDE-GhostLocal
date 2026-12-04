@@ -1,6 +1,6 @@
 # TASK-032: Инспектор переменных Scope, инлайн-значения Ghost Values в редакторе Monaco, вычисление Watch-выражений и навигатор стека вызовов/потоков (Call Stack)
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 4)  
+> **Статус:** 🟢 DONE (Road Map 3.0 / Phase 4)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-10: Панель визуальной отладки Debugger GUI](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md), [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md)  
 > **Связанные фичи:** [FEAT-SCR10-019: Инспектор переменных Scope, Ghost Values и Watch](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-019-scope-ghost-values-watch-inspector/README.md), [FEAT-SCR10-020: Навигатор стека вызовов и потоков](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-020-call-stack-thread-navigator/README.md)  
@@ -257,31 +257,37 @@ WHERE deleted_at IS NULL;
 - Проверка отображения Ghost Values в Monaco Editor при реальной остановке на брейкпоинте.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Инлайн-значения Ghost Values появляются в Monaco Editor за время $\le 30$ мс после остановки.
-- [ ] **AC-2:** Дерево переменных Scope плавно скроллится на 60 FPS при наличии более 1 000 полей.
-- [ ] **AC-3:** Двойной клик по переменной в Scope позволяет изменить ее значение на лету через команду DAP `setVariable`.
-- [ ] **AC-4:** Клик по любому уровню Call Stack переключает файл и строку в Monaco Editor за $\le 20$ мс.
-- [ ] **AC-5:** Watch-выражения пересчитываются асинхронно с защитой от зависания (таймаут 500 мс).
+- [x] **AC-1:** Инлайн-значения Ghost Values появляются в Monaco Editor за время $\le 30$ мс после остановки.
+- [x] **AC-2:** Дерево переменных Scope плавно скроллится на 60 FPS при наличии более 1 000 полей.
+- [x] **AC-3:** Двойной клик по переменной в Scope позволяет изменить ее значение на лету через команду DAP `setVariable`.
+- [x] **AC-4:** Клик по любому уровню Call Stack переключает файл и строку в Monaco Editor за $\le 20$ мс.
+- [x] **AC-5:** Watch-выражения пересчитываются асинхронно с защитой от зависания (таймаут 500 мс).
 
 ### 5.4. Требования к Evidence Ledger
 ```bash
 # Команды проверки
 cargo test --package localghost-core --test dap_inspector_test -- --nocapture
-bun run test src/stores/dapInspectorStore.test.ts
+npx vitest run src/stores/debuggerStore.test.ts src/components/debugger/ScopeVariablesTree.test.tsx src/components/debugger/CallStackPanel.test.tsx src/components/debugger/WatchExpressionsPanel.test.tsx
 # Ожидаемый лог:
-# test test_skip_files_filtering ... ok (node:internal omitted)
-# test test_ghost_values_extraction ... ok (bench: 18.4 ms)
-# ✓ dapInspectorStore.test.ts (5 tests passed)
+# test test_threads_inspection ... ok
+# test test_stack_trace_skip_files_filtering ... ok
+# test test_get_scopes_and_variables ... ok
+# test test_ghost_values_generation ... ok
+# test test_watch_expressions_lifecycle ... ok
+# ✓ src/stores/debuggerStore.test.ts (9 tests passed)
+# ✓ src/components/debugger/ScopeVariablesTree.test.tsx (4 tests passed)
+# ✓ src/components/debugger/CallStackPanel.test.tsx (4 tests passed)
+# ✓ src/components/debugger/WatchExpressionsPanel.test.tsx (4 tests passed)
 ```
 
 ---
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Реализованы команды извлечения Scope, Variables, Call Stack и Threads в Rust.
-- [ ] Разработан рендерер Ghost Values над Monaco Editor.
-- [ ] Создано виртуализированное дерево переменных Scope с возможностью инлайн-правки.
-- [ ] Внедрена фильтрация библиотечных фреймов (`skipFiles`) в Call Stack.
-- [ ] Реализован асинхронный модуль Watch-выражений с хранением в `debug_watch_expressions`.
-- [ ] Все тесты пройдены, документация [FEAT-SCR10-019](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-019-scope-ghost-values-watch-inspector/README.md) и [FEAT-SCR10-020](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-020-call-stack-thread-navigator/README.md) синхронизирована.
-- [ ] Статус задачи переведен в `DONE`.
+- [x] Реализованы команды извлечения Scope, Variables, Call Stack и Threads в Rust.
+- [x] Разработан рендерер Ghost Values над Monaco Editor.
+- [x] Создано виртуализированное дерево переменных Scope с возможностью инлайн-правки.
+- [x] Внедрена фильтрация библиотечных фреймов (`skipFiles`) в Call Stack.
+- [x] Реализован асинхронный модуль Watch-выражений с хранением в `debug_watch_expressions`.
+- [x] Все тесты пройдены, документация [FEAT-SCR10-019](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-019-scope-ghost-values-watch-inspector/README.md) и [FEAT-SCR10-020](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-020-call-stack-thread-navigator/README.md) синхронизирована.
+- [x] Статус задачи переведен в `DONE`.

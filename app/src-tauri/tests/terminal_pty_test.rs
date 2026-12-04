@@ -110,4 +110,3 @@ fn test_terminal_session_close_and_job_object_cleanup() {
     manager.close("unknown-session");
     assert_eq!(manager.active_sessions().len(), 0);
 }
-

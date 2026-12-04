@@ -1,6 +1,4 @@
-use localghost_core::commands::subagents::{
-    censor_secrets, cmd_pipeline_abort, parse_test_output,
-};
+use localghost_core::commands::subagents::{censor_secrets, cmd_pipeline_abort, parse_test_output};
 
 #[test]
 fn test_censor_secrets_api_keys_and_passwords() {

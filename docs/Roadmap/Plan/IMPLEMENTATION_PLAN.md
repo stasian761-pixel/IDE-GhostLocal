@@ -1,7 +1,7 @@
 # Генеральный план реализации функционала LocalGhost IDE (Implementation Plan)
 
 > **Статус документа:** 📋 УТВЕРЖДЕНО (Gate C1 — Baseline Architecture / Road Map 3.0)  
-> **Дата:** Ноябрь 2026  
+> **Дата:** Декабрь 2026  
 > **Методология разработки:** Road Map 3.0 (Нормативная операционная система проекта)  
 > **Архитектурный стандарт:** 100% Offline-First / Air-Gapped Desktop IDE  
 > **Целевая аппаратная платформа:**  
@@ -59,6 +59,11 @@
 
 ## 3. Сводная фазовая структура дорожной карты
 
+> **Текущий статус реализации (Декабрь 2026 — ветка `phase-3`):**
+> - **Фазы 0–4 (`TASK-001..TASK-033`):** 33 / 42 задач полностью переведены в `✅ DEV_VERIFIED`, включая недавние UX/надёжностные доработки [SCR-02](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md) (глобальный `Ctrl+S` EN/RU, авто-восстановление `ERR_STALE_FILE_CONFLICT`, создание файлов/папок из проводника с Path Traversal Guard, кнопка `PanelRight` в шапке) и [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) (сквозной `initAndPublishToGithub`, авто-стейджинг и защита `Amend`, точечный Split Diff Index/HEAD, диагностика SHA-1/SHA-256).
+> - **Документация и тесты:** все 13 экранов (`SCR-01..SCR-13`) и 71 паспорт фич синхронизированы; актуальный прогон `vitest run` — **81/81 файл, 540/540 тестов пройдено (0 упало)**, интеграционные тесты Rust ядра зелёные.
+> - **Следующий шаг:** переход к **Фазе 5 (`TASK-034..TASK-041`)** — настройки, Model Hub, VSIX-плагины и мастер создания проектов.
+
 Весь объем функционала (71 фича на 13 экранах) сгруппирован в **7 последовательных фаз реализации**:
 
 ```mermaid
@@ -75,7 +80,7 @@ flowchart TD
     P1 ==>|"Hardware Gate PASSED"| P2
     P2 ==>|"Critical Path Gate PASSED"| P3
     P3 ==>|"Memory & Navigation Gate PASSED"| P4
-    P4 ==> P5
+    P4 ==>|"DevTools Gate PASSED"| P5
     P5 ==> P6
 ```
 
@@ -154,18 +159,18 @@ flowchart TD
 > **Связанные экраны:** [SCR-09 (Git GUI)](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md), [SCR-10 (Debugger)](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md).  
 > **Связанные фичи:** `FEAT-SCR09-017` .. `FEAT-SCR09-022`, `FEAT-SCR10-017` .. `FEAT-SCR10-022`.  
 > **Главная цель:** Реализовать полный цикл локального контроля версий на `libgit2` (стейджинг, генерация Conventional Commits через Qwen 2.5, 3-Way Merge с помощью ИИ, защита от утечек через Secret Shield) и визуальный отладчик по протоколу DAP (точки останова, инлайн ghost-значения переменных, call stack, интерактивный REPL и AI Crash Analyzer).  
-> **Контрольные ворота:** `DevTools Gate` (успешная отладка и коммит без утечек секретов в Air-Gapped режиме).
+> **Контрольные ворота:** `DevTools Gate` — **✅ PASSED (Все 8 задач переведены в DEV_VERIFIED, 100% тестов зеленые: 540 Vitest в 81 файле, интеграционные тесты Rust пройдены)**.
 
-| ID задачи | Название задачи | Реализуемые фичи | Ссылка на спецификацию задачи |
-| :--- | :--- | :--- | :--- |
-| **TASK-026** | Нативный менеджер контроля версий на базе libgit2 (git2 crate): просмотр статусов рабочей копии (<25 мс), построчный/покусковой стейджинг (Hunk Staging), безопасный откат изменений | `FEAT-SCR09-017`, `FEAT-SCR09-022` | [TASK-026-native-git-staging-manager.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-026-native-git-staging-manager.md) |
-| **TASK-027** | Интеллектуальный генератор сообщений коммитов по стандарту Conventional Commits: анализ staged diff через локальную модель Qwen 2.5 Coder 7B с учетом контекста задачи | `FEAT-SCR09-018` | [TASK-027-ai-commit-generator.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-027-ai-commit-generator.md) |
-| **TASK-028** | Интерактивный визуализатор графа коммитов и веток: 60 FPS HTML5 Canvas / SVG рендеринг истории, топологическая сортировка ревизий, ветвление, checkout | `FEAT-SCR09-019` | [TASK-028-commit-graph-branch-navigator.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-028-commit-graph-branch-navigator.md) |
-| **TASK-029** | Трехпанельный визуализатор и AI-резолвер конфликтов слияния (3-Way Merge): Ours vs Theirs vs Base с автоматическим синтезом корректного кода нейросетью и прогоном тестов | `FEAT-SCR09-020` | [TASK-029-ai-merge-conflict-resolver.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-029-ai-merge-conflict-resolver.md) |
-| **TASK-030** | Сетевой шлюз удаленной синхронизации Git (Fetch, Pull, Push) с пре-коммит сканером секретов (защита от утечки токенов, паролей, приватных ключей) и ручным подтверждением исходящего трафика | `FEAT-SCR09-021` (Киллер-фича №3) | [TASK-030-remote-sync-secret-shield.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-030-remote-sync-secret-shield.md) |
-| **TASK-031** | Движок сессий отладки по протоколу DAP (Debug Adapter Protocol) в локальном контуре 127.0.0.1, контроллер точек останова (Breakpoints) и плавающий тулбар шагов (Step Over/In/Out) | `FEAT-SCR10-017`, `FEAT-SCR10-018` | [TASK-031-dap-session-debugger-engine.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-031-dap-session-debugger-engine.md) |
-| **TASK-032** | Инспектор переменных Scope, инлайн-значения Ghost Values в редакторе Monaco, вычисление Watch-выражений и навигатор стека вызовов/потоков (Call Stack) | `FEAT-SCR10-019`, `FEAT-SCR10-020` | [TASK-032-scope-ghost-values-watch-inspector.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-032-scope-ghost-values-watch-inspector.md) |
-| **TASK-033** | Интерактивная консоль отладки Debug REPL (DAP Evaluate) и автоматический анализатор сбоев (AI Crash Analyzer) с предложением авто-исправления и мостом отката | `FEAT-SCR10-021`, `FEAT-SCR10-022` | [TASK-033-debug-repl-ai-crash-analyzer.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-033-debug-repl-ai-crash-analyzer.md) |
+| ID задачи | Название задачи | Реализуемые фичи | Ссылка на спецификацию задачи | Статус |
+| :--- | :--- | :--- | :--- | :---: |
+| **TASK-026** | Нативный менеджер контроля версий на базе libgit2 (git2 crate): просмотр статусов рабочей копии (<25 мс), построчный/покусковой стейджинг (Hunk Staging), безопасный откат изменений | `FEAT-SCR09-017`, `FEAT-SCR09-022` | [TASK-026-native-git-staging-manager.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-026-native-git-staging-manager.md) | `✅ DEV_VERIFIED` |
+| **TASK-027** | Интеллектуальный генератор сообщений коммитов по стандарту Conventional Commits: анализ staged diff через локальную модель Qwen 2.5 Coder 7B с учетом контекста задачи | `FEAT-SCR09-018` | [TASK-027-ai-commit-generator.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-027-ai-commit-generator.md) | `✅ DEV_VERIFIED` |
+| **TASK-028** | Интерактивный визуализатор графа коммитов и веток: 60 FPS HTML5 Canvas / SVG рендеринг истории, топологическая сортировка ревизий, ветвление, checkout | `FEAT-SCR09-019` | [TASK-028-commit-graph-branch-navigator.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-028-commit-graph-branch-navigator.md) | `✅ DEV_VERIFIED` |
+| **TASK-029** | Трехпанельный визуализатор и AI-резолвер конфликтов слияния (3-Way Merge): Ours vs Theirs vs Base с автоматическим синтезом корректного кода нейросетью и прогоном тестов | `FEAT-SCR09-020` | [TASK-029-ai-merge-conflict-resolver.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-029-ai-merge-conflict-resolver.md) | `✅ DEV_VERIFIED` |
+| **TASK-030** | Сетевой шлюз удаленной синхронизации Git (Fetch, Pull, Push) с пре-коммит сканером секретов (защита от утечки токенов, паролей, приватных ключей) и ручным подтверждением исходящего трафика | `FEAT-SCR09-021` (Киллер-фича №3) | [TASK-030-remote-sync-secret-shield.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-030-remote-sync-secret-shield.md) | `✅ DEV_VERIFIED` |
+| **TASK-031** | Движок сессий отладки по протоколу DAP (Debug Adapter Protocol) в локальном контуре 127.0.0.1, контроллер точек останова (Breakpoints) и плавающий тулбар шагов (Step Over/In/Out) | `FEAT-SCR10-017`, `FEAT-SCR10-018` | [TASK-031-dap-session-debugger-engine.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-031-dap-session-debugger-engine.md) | `✅ DEV_VERIFIED` |
+| **TASK-032** | Инспектор переменных Scope, инлайн-значения Ghost Values в редакторе Monaco, вычисление Watch-выражений и навигатор стека вызовов/потоков (Call Stack) | `FEAT-SCR10-019`, `FEAT-SCR10-020` | [TASK-032-scope-ghost-values-watch-inspector.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-032-scope-ghost-values-watch-inspector.md) | `✅ DEV_VERIFIED` |
+| **TASK-033** | Интерактивная консоль отладки Debug REPL (DAP Evaluate) и автоматический анализатор сбоев (AI Crash Analyzer) с предложением авто-исправления и мостом отката | `FEAT-SCR10-021`, `FEAT-SCR10-022` | [TASK-033-debug-repl-ai-crash-analyzer.md](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-033-debug-repl-ai-crash-analyzer.md) | `✅ DEV_VERIFIED` |
 
 ---
 

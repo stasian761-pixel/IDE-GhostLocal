@@ -1,6 +1,7 @@
-import { Cpu, GitBranch, ShieldCheck, Terminal as TerminalIcon } from 'lucide-react';
+import { Cpu, GitBranch, Play, ShieldCheck, Terminal as TerminalIcon } from 'lucide-react';
 import type React from 'react';
 import { useEffect } from 'react';
+import { useGitStore } from '../../stores/gitStore';
 import { useTelemetryStore } from '../../stores/telemetryStore';
 import { useTerminalStore } from '../../stores/terminalStore';
 import { StatusBarModelSwitcher } from './StatusBarModelSwitcher';
@@ -24,15 +25,20 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
     tokensPerSecEma,
     isGenerating,
     shieldOk,
-    gitBranch,
-    gitDirtyCount,
     cursorLine,
     cursorColumn,
     activeLanguage,
     fetchTelemetry,
   } = useTelemetryStore();
 
+  const isRepo = useGitStore((state) => state.isRepo);
+  const storeBranch = useGitStore((state) => state.currentBranch);
+  const storeDirtyCount = useGitStore((state) => state.dirtyCount);
+  const gitBranch = isRepo ? storeBranch : null;
+  const gitDirtyCount = isRepo ? storeDirtyCount : 0;
+
   const isTerminalOpen = useTerminalStore((state) => state.isOpen);
+  const activeSessionId = useTerminalStore((state) => state.activeSessionId);
   const toggleTerminal = useTerminalStore((state) => state.toggleTerminal);
 
   useEffect(() => {
@@ -58,7 +64,7 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
       className={`h-[26px] min-h-[26px] max-h-[26px] border-t border-[#1E293B] bg-[#0E141C] text-[11px] font-mono text-slate-400 px-3 flex items-center justify-between select-none z-30 ${className}`}
     >
       {/* Left Segment: Git & Offline Shield */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 shrink-0">
         {/* Git Branch Widget */}
         <button
           type="button"
@@ -88,18 +94,18 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
       </div>
 
       {/* Center Segment: Cursor Position & Language */}
-      <div className="flex items-center gap-3 text-slate-500">
-        <span aria-label={`Строка ${cursorLine}, колонка ${cursorColumn}`}>
+      <div className="flex items-center gap-3 text-slate-500 shrink min-w-0 overflow-hidden">
+        <span aria-label={`Строка ${cursorLine}, колонка ${cursorColumn}`} className="shrink-0">
           Стр {cursorLine}, Кол {cursorColumn}
         </span>
-        <span className="text-slate-700">•</span>
-        <span>UTF-8</span>
-        <span className="text-slate-700">•</span>
-        <span className="text-slate-400 font-medium">{activeLanguage}</span>
+        <span className="text-slate-700 shrink-0">•</span>
+        <span className="shrink-0">UTF-8</span>
+        <span className="text-slate-700 shrink-0">•</span>
+        <span className="text-slate-400 font-medium truncate">{activeLanguage}</span>
       </div>
 
       {/* Right Segment: VRAM, Speed, Model Switcher, Terminal */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 shrink-0">
         {/* VRAM Meter */}
         <button
           type="button"
@@ -140,11 +146,38 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
           onClick={toggleTerminal}
           aria-label="Переключить панель терминала (Ctrl+`)"
           className={`flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#5BF0B8] ${
-            isTerminalOpen ? 'bg-[#1E293B] text-[#5BF0B8]' : 'text-slate-400 hover:text-slate-200'
+            isTerminalOpen && activeSessionId !== 'debug-repl'
+              ? 'bg-[#1E293B] text-[#5BF0B8]'
+              : 'text-slate-400 hover:text-slate-200'
           }`}
         >
           <TerminalIcon className="h-3 w-3" />
           <span>Терминал</span>
+        </button>
+
+        <span className="text-slate-700">•</span>
+
+        {/* Toggle REPL Button */}
+        <button
+          type="button"
+          onClick={() => {
+            const term = useTerminalStore.getState();
+            if (term.isOpen && term.activeSessionId === 'debug-repl') {
+              term.closeTerminal();
+            } else {
+              term.openTerminal();
+              term.setActiveSession('debug-repl');
+            }
+          }}
+          aria-label="Открыть консоль Debug REPL"
+          className={`flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#5BF0B8] ${
+            isTerminalOpen && activeSessionId === 'debug-repl'
+              ? 'bg-[#1E293B] text-[#5BF0B8]'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Play className="h-3 w-3 text-[#5BF0B8]" />
+          <span>REPL</span>
         </button>
       </div>
     </footer>

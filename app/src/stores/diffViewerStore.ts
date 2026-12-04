@@ -22,6 +22,7 @@ export interface DiffViewerState {
   error: string | null;
   triggerSource: string;
   promptSummary: string;
+  sessionVersion: number;
 
   openDiff: (
     files: Array<{ filePath: string; originalContent: string; modifiedContent: string }>,
@@ -49,6 +50,7 @@ const initialState = {
   error: null,
   triggerSource: 'inline_ctrl_k',
   promptSummary: '',
+  sessionVersion: 0,
 };
 
 function getFileName(filePath: string): string {
@@ -62,14 +64,15 @@ export const useDiffViewerStore = create<DiffViewerState>((set, get) => ({
   openDiff: async (filesPayload, options) => {
     if (filesPayload.length === 0) return;
 
-    set({
+    set((state) => ({
       isOpen: true,
       isLoading: true,
       error: null,
       triggerSource: options?.triggerSource ?? 'inline_ctrl_k',
       promptSummary: options?.promptSummary ?? '',
       activeFileIndex: 0,
-    });
+      sessionVersion: state.sessionVersion + 1,
+    }));
 
     try {
       const calculatedSessions: DiffFileSession[] = [];

@@ -1,6 +1,6 @@
 # [FEAT-SCR09-017] Нативный менеджер стейджинга и рабочих копий (Native Staging & Working Tree Manager)
 
-> **Статус / Status:** Approved for V1 MVP  
+> **Статус / Status:** ✅ DEV_VERIFIED (V1 MVP)  
 > **Навигационная цепочка:** [SCR-02: Main Workspace](../../Screens/SCR-02-main-workspace.md) → [SCR-09: Git GUI](../../Screens/SCR-09-git-gui-panel.md) → **FEAT-SCR09-017** → [FEAT-SCR09-018: AI Commit Generator](../FEAT-SCR09-018-ai-commit-generator/README.md)  
 > **Трассировка / Traceability:** REQ-GIT-001 (Native libgit2 Staging & Safe Discard) / [SCR-09](../../Screens/SCR-09-git-gui-panel.md) / [stack.md](../../Develop/Stack/stack.md)  
 
@@ -41,11 +41,11 @@
 
 ## 4. Критерии приемки (Acceptance Criteria)
 
-- [ ] **AC-1 (Производительность / Скорость):** Запрос статуса рабочей копии через `libgit2` занимает $\le 25$ мс на проектах до 5 000 файлов.
-- [ ] **AC-2 (100% Offline-First / Автономность):** Все операции индексации, сброса и инспекции файлов выполняются локально без сетевых сокетов.
-- [ ] **AC-3 (Группировка изменений):** Четкое разделение на 3 группы: *Staged Changes*, *Changes (Unstaged)*, *Untracked Files*.
-- [ ] **AC-4 (Безопасность Discard):** Перед выполнением операции `Discard Changes` система создает резервный снимок в SQLite ([SCR-04](../../Screens/SCR-04-checkpoint-history.md)).
-- [ ] **AC-5 (Построчный стейджинг):** Кнопка `[ Stage Selected Lines ]` в Monaco Diff переносит в индекс только выделенный блок кода.
+- [x] **AC-1 (Производительность / Скорость):** Запрос статуса рабочей копии через `libgit2` занимает $\le 25$ мс на проектах до 5 000 файлов.
+- [x] **AC-2 (100% Offline-First / Автономность):** Все операции индексации, веток, checkout, графа, слияния, сброса и инспекции файлов выполняются локально через единый нативный движок `libgit2` (`git_staging.rs`, `git_graph.rs`, `git_ops.rs`, `git_merge.rs`) без сетевых сокетов.
+- [x] **AC-3 (Группировка изменений и умный коммит):** Четкое разделение на 3 группы (*Подготовленные*, *Изменения*, *Неотслеживаемые*), авто-стейджинг незафиксированных изменений при нажатии «Коммит» с пустым индексом и автоматическая блокировка чекбокса `Amend` при 0 коммитах (`headCommitSha === null`).
+- [x] **AC-4 (Безопасность Discard и читаемые ошибки):** Перед выполнением операции `Discard Changes` система создает резервный снимок в SQLite ([SCR-04](../../Screens/SCR-04-checkpoint-history.md)); баннер ошибок в `GitStagingPanel` отображает длинные сообщения целиком с переносом строк (`break-words`).
+- [x] **AC-5 (Построчный стейджинг и точечный Split Diff):** Кнопка `[ Stage Selected Lines ]` в Monaco Diff переносит в индекс только выделенный блок кода; `gitDiffLoader.ts` сравнивает `Index ↔ Workdir` для Unstaged и `HEAD ↔ Index` для Staged.
 
 ---
 
@@ -61,9 +61,10 @@
 
 ## 6. Бизнес-правила и эргономика (Business Rules & Ergonomics)
 
-1. **Мгновенный статус:** File Watcher в Rust перехватывает системные события диска и обновляет UI за $\le 30$ мс с debounce 100 мс.
-2. **Изоляция бинарных файлов:** Файлы размером $> 10$ МБ или бинарные ассеты не рендерятся в текстовый diff; доступна только общая индексация.
-3. **Эргономика кнопок действия:** Кнопки `[+]`, `[-]`, `[↩]` имеют тач-таргет $\ge 24$ px и всплывающие подсказки.
+1. **Мгновенный статус и единый нативный движок `libgit2`:** Все локальные операции статуса, веток, checkout, графа и слияния работают нативно через `git2-rs` (`git_staging.rs`, `git_graph.rs`, `git_ops.rs`, `git_merge.rs`), а сохранение файла по `Ctrl+S` автоматически обновляет статус Git.
+2. **Умный коммит и защита `Amend`:** При нажатии «Коммит», когда индекс пуст, но есть файлы в *Изменения* или *Неотслеживаемые*, `CommitMessageInputArea` автоматически стейджит их перед фиксацией. При отсутствии коммитов (`headCommitSha === null`) чекбокс `Amend` автоматически блокируется с подсказкой.
+3. **Точечный Split Diff (Index vs HEAD):** `gitDiffLoader.ts` и `cmd_git_get_file_head_content(..., source: "index" | "head")` сравнивают **Index ↔ Диск** для Unstaged-изменений и **HEAD ↔ Index** для Staged-файлов.
+4. **Изоляция бинарных файлов и читаемость ошибок:** Файлы размером $> 10$ МБ или бинарные ассеты не рендерятся в текстовый diff; баннер ошибок `GitStagingPanel` поддерживает многострочный перенос без обрезки `truncate`.
 
 > 📄 *Полная спецификация алгоритма стейджинга, интеграции с libgit2 и протокола Safety Discard:* [→ detail-staging-working-tree-flow.md](./detail-staging-working-tree-flow.md)
 
@@ -73,10 +74,10 @@
 
 | Действие | Метод / Операция | Эндпоинт / Команда Tauri | Спецификация |
 |---|---|---|---|
-| Получение статуса репозитория | Tauri Command `git_get_status` | `libgit2::Repository::statuses` | [→ detail-staging-working-tree-flow.md](./detail-staging-working-tree-flow.md) |
-| Индексация файла / группы | Tauri Command `git_stage_paths` | `libgit2::Index::add_path` | [→ detail-staging-working-tree-flow.md](./detail-staging-working-tree-flow.md) |
-| Снятие с индекса | Tauri Command `git_unstage_paths` | `libgit2::Repository::reset_default` | [→ detail-staging-working-tree-flow.md](./detail-staging-working-tree-flow.md) |
-| Безопасный откат с чекпоинтом | Tauri Command `git_safe_discard_path` | SCR-04 Snapshot + `libgit2::checkout` | [→ detail-staging-working-tree-flow.md](./detail-staging-working-tree-flow.md) |
+| Получение статуса репозитория | Tauri Command `cmd_git_get_status` | `libgit2::Repository::statuses` | [→ detail-staging-working-tree-flow.md](./detail-staging-working-tree-flow.md) |
+| Индексация файла / группы | Tauri Command `cmd_git_stage_paths` | `libgit2::Index::add_path` | [→ detail-staging-working-tree-flow.md](./detail-staging-working-tree-flow.md) |
+| Снятие с индекса | Tauri Command `cmd_git_unstage_paths` | `libgit2::Repository::reset_default` | [→ detail-staging-working-tree-flow.md](./detail-staging-working-tree-flow.md) |
+| Безопасный откат с чекпоинтом | Tauri Command `cmd_git_safe_discard_path` | SCR-04 Snapshot + `libgit2::checkout` | [→ detail-staging-working-tree-flow.md](./detail-staging-working-tree-flow.md) |
 
 ---
 

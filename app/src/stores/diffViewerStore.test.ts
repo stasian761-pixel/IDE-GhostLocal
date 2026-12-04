@@ -264,4 +264,20 @@ describe('diffViewerStore (TASK-014 / FEAT-SCR02-007)', () => {
     expect(useDiffViewerStore.getState().error).toBe('Permission denied on disk');
     expect(useDiffViewerStore.getState().isOpen).toBe(true);
   });
+
+  it('increments sessionVersion when openDiff is called repeatedly for the same file', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(mockCalculation);
+    await useDiffViewerStore
+      .getState()
+      .openDiff([{ filePath: 'src/main.rs', originalContent: 'v1', modifiedContent: 'v2' }]);
+    const firstVersion = useDiffViewerStore.getState().sessionVersion;
+
+    vi.mocked(invoke).mockResolvedValueOnce(mockCalculation);
+    await useDiffViewerStore
+      .getState()
+      .openDiff([{ filePath: 'src/main.rs', originalContent: 'v1', modifiedContent: 'v3' }]);
+
+    expect(useDiffViewerStore.getState().sessionVersion).toBe(firstVersion + 1);
+    expect(useDiffViewerStore.getState().files[0].modifiedContent).toBe('v3');
+  });
 });

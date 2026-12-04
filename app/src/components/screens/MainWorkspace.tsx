@@ -2,11 +2,13 @@ import {
   ArrowLeft,
   BookOpen,
   Brain,
+  Bug,
   Cpu,
   FolderTree,
   GitGraph,
   History,
   MessageSquareCode,
+  PanelRight,
   Play,
   RotateCcw,
   Terminal,
@@ -17,20 +19,35 @@ import type { EditorTab } from '../../core/ipc/types';
 import { useAppStore } from '../../stores/appStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useCheckpointStore } from '../../stores/checkpointStore';
+import { useDebuggerStore } from '../../stores/debuggerStore';
 import { useDiffViewerStore } from '../../stores/diffViewerStore';
+import { useGitStore } from '../../stores/gitStore';
+import { useQuickOpenStore } from '../../stores/quickOpenStore';
 import { useTelemetryStore } from '../../stores/telemetryStore';
 import { useTerminalStore } from '../../stores/terminalStore';
 import { useTimelineStore } from '../../stores/timelineStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { AgentSidebarContainer } from '../chat/AgentSidebarContainer';
+import { SideQuestionPane } from '../chat/SideQuestionPane';
 import { CheckpointHistoryModal } from '../checkpoints/CheckpointHistoryModal';
 import { PostRollbackLearnModal } from '../checkpoints/PostRollbackLearnModal';
 import { PostRollbackSynergyBanner } from '../checkpoints/PostRollbackSynergyBanner';
 import { RollbackOverlayModal } from '../checkpoints/RollbackOverlayModal';
 import { UnsavedChangesConflictDialog } from '../checkpoints/UnsavedChangesConflictDialog';
+import { CustomizationsModal } from '../customizations/CustomizationsModal';
+import { AiCrashAnalyzerModal } from '../debugger/AiCrashAnalyzerModal';
+import { DebugSidebarPanel } from '../debugger/DebugSidebarPanel';
+import { FloatingDebugToolbar } from '../debugger/FloatingDebugToolbar';
 import { SplitDiffContainer } from '../diff/SplitDiffContainer';
+import { AddRemoteModal } from '../git/AddRemoteModal';
+import { GitRepositoryVisualizerModal } from '../git/GitRepositoryVisualizerModal';
+import { GitStagingPanel } from '../git/GitStagingPanel';
+import { RemoteSyncConsentModal } from '../git/RemoteSyncConsentModal';
+import { SecretShieldAlertModal } from '../git/SecretShieldAlertModal';
+import { ThreeWayMergeModal } from '../git/ThreeWayMergeModal';
 import { LearnedRulesModal } from '../knowledge/LearnedRulesModal';
 import { WorkspaceStatusBar } from '../layout/WorkspaceStatusBar';
+import { QuickOpenOverlay } from '../palette/QuickOpenOverlay';
 import { ModelRegistryManager } from '../settings/ModelRegistryManager';
 import { BottomPanelContainer } from '../terminal/BottomPanelContainer';
 import { DirtyFileCloseDialog } from '../workspace/DirtyFileCloseDialog';
@@ -39,10 +56,6 @@ import { FileTreeExplorer } from '../workspace/FileTreeExplorer';
 import { MonacoEditorPane } from '../workspace/MonacoEditorPane';
 import { getLanguageFromPath } from '../workspace/monacoConfig';
 import { AdaptiveMemoryModal } from './AdaptiveMemoryModal';
-import { CustomizationsModal } from '../customizations/CustomizationsModal';
-import { QuickOpenOverlay } from '../palette/QuickOpenOverlay';
-import { useQuickOpenStore } from '../../stores/quickOpenStore';
-import { SideQuestionPane } from '../chat/SideQuestionPane';
 
 export const MainWorkspace: React.FC = () => {
   const activeProjectId = useAppStore((state) => state.activeProjectId);
@@ -77,12 +90,14 @@ export const MainWorkspace: React.FC = () => {
   const [isAdaptiveMemoryOpen, setIsAdaptiveMemoryOpen] = useState(false);
   const [isCustomizationsOpen, setIsCustomizationsOpen] = useState(false);
   const [closingDirtyTab, setClosingDirtyTab] = useState<EditorTab | null>(null);
+  const [activeSidebarTab, setActiveSidebarTab] = useState<'files' | 'git' | 'debugger'>('files');
+  const gitDirtyCount = useGitStore((state) => state.dirtyCount);
 
-  // Resizable File Tree Explorer (Screenshot 1)
-  const [fileTreeWidth, setFileTreeWidth] = useState(256);
+  // Resizable File Tree Explorer / Git Staging Sidebar (SCR-01 & SCR-09)
+  const [fileTreeWidth, setFileTreeWidth] = useState(280);
   const [isTreeResizing, setIsTreeResizing] = useState(false);
   const startTreeXRef = useRef(0);
-  const startTreeWidthRef = useRef(256);
+  const startTreeWidthRef = useRef(280);
 
   const startTreeResizing = useCallback(
     (e: React.MouseEvent) => {
@@ -99,7 +114,7 @@ export const MainWorkspace: React.FC = () => {
 
     const handleMouseMove = (e: MouseEvent) => {
       const delta = e.clientX - startTreeXRef.current;
-      const newWidth = Math.max(160, Math.min(600, startTreeWidthRef.current + delta));
+      const newWidth = Math.max(200, Math.min(600, startTreeWidthRef.current + delta));
       setFileTreeWidth(newWidth);
     };
 
@@ -109,10 +124,12 @@ export const MainWorkspace: React.FC = () => {
 
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('blur', handleMouseUp);
 
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('blur', handleMouseUp);
     };
   }, [isTreeResizing]);
 
@@ -124,21 +141,71 @@ export const MainWorkspace: React.FC = () => {
     };
   }, []);
 
-  // Initialize workspace directory tree when project path changes
+  // Initialize workspace directory tree and Git status when project path changes
   useEffect(() => {
-    const targetPath = activeProjectPath || activeProjectId;
-    if (targetPath && targetPath !== projectPath) {
-      setProjectPath(targetPath);
-      loadDirectoryTree(targetPath);
+    const targetPath = activeProjectPath || projectPath;
+    if (targetPath) {
+      if (targetPath !== projectPath) {
+        setProjectPath(targetPath);
+      } else if (!useWorkspaceStore.getState().fileTree) {
+        void loadDirectoryTree(targetPath);
+      }
+      void useGitStore.getState().loadRepoStatus(targetPath);
+      void useGitStore.getState().fetchGitInfo(targetPath);
     }
-  }, [activeProjectPath, activeProjectId, projectPath, setProjectPath, loadDirectoryTree]);
+  }, [activeProjectPath, projectPath, setProjectPath, loadDirectoryTree]);
 
   const isTimelineModalOpen = useTimelineStore((state) => state.historyModalOpen);
   const setTimelineModalOpen = useTimelineStore((state) => state.setHistoryModalOpen);
 
   // Global Hotkeys: Ctrl+~ (Terminal), Ctrl+B (File Tree), Ctrl+Alt+Z (Instant Rollback), Ctrl+Alt+H (Timeline History)
+  const handleDebuggerHotkeys = useCallback((e: KeyboardEvent, pId: string) => {
+    const store = useDebuggerStore.getState();
+    if (e.key === 'F5') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        store.stopSession(pId);
+      } else if (store.sessionStatus.isActive) {
+        store.resume(pId);
+      } else {
+        store.startSession(pId);
+      }
+      return true;
+    }
+    if (e.key === 'F10' && store.sessionStatus.isActive) {
+      e.preventDefault();
+      store.stepOver(pId);
+      return true;
+    }
+    if (e.key === 'F11' && store.sessionStatus.isActive) {
+      e.preventDefault();
+      if (e.shiftKey) {
+        store.stepOut(pId);
+      } else {
+        store.stepInto(pId);
+      }
+      return true;
+    }
+    return false;
+  }, []);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const currentPid = activeProjectId || 'default';
+      if (handleDebuggerHotkeys(e, currentPid)) {
+        return;
+      }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        (e.code === 'KeyS' || e.key.toLowerCase() === 's' || e.key.toLowerCase() === 'ы')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        void saveActiveFile();
+        return;
+      }
       if (
         (e.ctrlKey || e.metaKey) &&
         e.altKey &&
@@ -175,6 +242,34 @@ export const MainWorkspace: React.FC = () => {
         setIsCustomizationsOpen((prev) => !prev);
       } else if (
         (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        (e.code === 'KeyD' || e.key === 'd' || e.key === 'D' || e.key === 'в' || e.key === 'В')
+      ) {
+        e.preventDefault();
+        if (sidebarCollapsed) {
+          toggleSidebar();
+          setActiveSidebarTab('debugger');
+        } else if (activeSidebarTab === 'debugger') {
+          toggleSidebar();
+        } else {
+          setActiveSidebarTab('debugger');
+        }
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        (e.code === 'KeyG' || e.key === 'g' || e.key === 'G' || e.key === 'п' || e.key === 'П')
+      ) {
+        e.preventDefault();
+        if (sidebarCollapsed) {
+          toggleSidebar();
+          setActiveSidebarTab('git');
+        } else if (activeSidebarTab === 'git') {
+          toggleSidebar();
+        } else {
+          setActiveSidebarTab('git');
+        }
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
         (e.code === 'KeyP' || e.key === 'p' || e.key === 'P' || e.key === 'з' || e.key === 'З')
       ) {
         e.preventDefault();
@@ -184,11 +279,28 @@ export const MainWorkspace: React.FC = () => {
         } else {
           useQuickOpenStore.getState().open('');
         }
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.altKey &&
+        (e.code === 'KeyG' || e.key === 'g' || e.key === 'G' || e.key === 'п' || e.key === 'П')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const isOpen = useGitStore.getState().isFullGraphModalOpen;
+        useGitStore.getState().setFullGraphModalOpen(!isOpen);
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [toggleSidebar, toggleTerminal]);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [
+    toggleSidebar,
+    toggleTerminal,
+    sidebarCollapsed,
+    activeSidebarTab,
+    activeProjectId,
+    handleDebuggerHotkeys,
+    saveActiveFile,
+  ]);
 
   const handleCloseTabRequest = (tab: EditorTab) => {
     if (tab.isDirty) {
@@ -275,11 +387,42 @@ export const MainWorkspace: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => {
+              const pId = activeProjectId || 'default';
+              const s = useDebuggerStore.getState();
+              if (s.sessionStatus.isActive) {
+                s.resume(pId);
+              } else {
+                s.startSession(pId);
+              }
+            }}
             aria-label="Запустить проект или отладчик"
             className="flex items-center gap-1 rounded bg-[#5BF0B8] px-2 py-0.5 text-[11px] font-medium text-[#0E141C] hover:bg-[#5BF0B8]/90 focus-visible:ring-1 focus-visible:ring-[#5BF0B8]"
           >
             <Play className="h-3 w-3 fill-current" />
             <span>Запустить (F5)</span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleChatSidebar}
+            aria-label={
+              isChatSidebarOpen
+                ? 'Скрыть боковую панель AI (Ctrl+J)'
+                : 'Открыть боковую панель AI (Ctrl+J)'
+            }
+            title={
+              isChatSidebarOpen
+                ? 'Скрыть панель AI-конвейера (Ctrl+J)'
+                : 'Открыть панель AI-конвейера (Ctrl+J)'
+            }
+            aria-pressed={isChatSidebarOpen}
+            className={`flex h-6 w-6 items-center justify-center rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#5BF0B8] ${
+              isChatSidebarOpen
+                ? 'bg-[#1E293B] border border-[#5BF0B8]/50 text-[#5BF0B8]'
+                : 'bg-[#0E141C] border border-[#1E293B] text-[#94A3B8] hover:bg-[#1E293B] hover:text-[#E2E8F0] hover:border-[#5BF0B8]/40'
+            }`}
+          >
+            <PanelRight className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
@@ -291,10 +434,21 @@ export const MainWorkspace: React.FC = () => {
           <div className="flex flex-col gap-3">
             <button
               type="button"
-              onClick={toggleSidebar}
+              onClick={() => {
+                if (sidebarCollapsed) {
+                  toggleSidebar();
+                  setActiveSidebarTab('files');
+                } else if (activeSidebarTab === 'files') {
+                  toggleSidebar();
+                } else {
+                  setActiveSidebarTab('files');
+                }
+              }}
               aria-label="Файловый проводник (Ctrl+B)"
               className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
-                !sidebarCollapsed ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
+                !sidebarCollapsed && activeSidebarTab === 'files'
+                  ? 'text-[#5BF0B8] bg-[#0E141C]'
+                  : ''
               }`}
             >
               <FolderTree className="h-4 w-4" />
@@ -332,10 +486,50 @@ export const MainWorkspace: React.FC = () => {
             </button>
             <button
               type="button"
-              aria-label="Git репозиторий"
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0]"
+              onClick={() => {
+                if (sidebarCollapsed) {
+                  toggleSidebar();
+                  setActiveSidebarTab('git');
+                } else if (activeSidebarTab === 'git') {
+                  toggleSidebar();
+                } else {
+                  setActiveSidebarTab('git');
+                }
+              }}
+              aria-label="Контроль версий Git (Ctrl+Shift+G)"
+              title="Контроль версий Git (Ctrl+Shift+G)"
+              className={`relative flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
+                !sidebarCollapsed && activeSidebarTab === 'git' ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
+              }`}
             >
               <GitGraph className="h-4 w-4" />
+              {gitDirtyCount > 0 && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#5BF0B8] px-1 text-[9px] font-bold text-black">
+                  {gitDirtyCount > 99 ? '99+' : gitDirtyCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (sidebarCollapsed) {
+                  toggleSidebar();
+                  setActiveSidebarTab('debugger');
+                } else if (activeSidebarTab === 'debugger') {
+                  toggleSidebar();
+                } else {
+                  setActiveSidebarTab('debugger');
+                }
+              }}
+              aria-label="Отладка и запуск DAP (Ctrl+Shift+D)"
+              title="Отладка и запуск DAP (Ctrl+Shift+D)"
+              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#5BF0B8] transition-colors cursor-pointer ${
+                !sidebarCollapsed && activeSidebarTab === 'debugger'
+                  ? 'text-[#5BF0B8] bg-[#0E141C]'
+                  : 'text-[#94A3B8]'
+              }`}
+            >
+              <Bug className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -379,20 +573,26 @@ export const MainWorkspace: React.FC = () => {
           </div>
         </div>
 
-        {/* Collapsible and Resizable File Explorer Sidebar (Screenshot 1) */}
+        {/* Collapsible and Resizable Sidebar (Files / Git Staging) */}
         {!sidebarCollapsed && (
           <div
             style={{ width: `${fileTreeWidth}px` }}
             className="relative h-full shrink-0 border-r border-[#1E293B]"
           >
-            <FileTreeExplorer />
-            {/* Drag Resizer on right border of File Explorer */}
+            {activeSidebarTab === 'files' ? (
+              <FileTreeExplorer />
+            ) : activeSidebarTab === 'git' ? (
+              <GitStagingPanel />
+            ) : (
+              <DebugSidebarPanel projectId={activeProjectId || 'default'} />
+            )}
+            {/* Drag Resizer on right border of Sidebar */}
             <div
               role="separator"
               tabIndex={0}
               aria-orientation="vertical"
               aria-valuenow={fileTreeWidth}
-              aria-valuemin={160}
+              aria-valuemin={200}
               aria-valuemax={600}
               aria-label="Изменить размер проводника файлов"
               onMouseDown={startTreeResizing}
@@ -439,7 +639,13 @@ export const MainWorkspace: React.FC = () => {
       </div>
 
       {/* Workspace Bottom Status Bar (TASK-019 / FEAT-SCR02-010) */}
-      <WorkspaceStatusBar onOpenAutoTuner={() => setIsAutoTunerOpen(true)} />
+      <WorkspaceStatusBar
+        onOpenAutoTuner={() => setIsAutoTunerOpen(true)}
+        onGitClick={() => {
+          setActiveSidebarTab('git');
+          if (sidebarCollapsed) toggleSidebar();
+        }}
+      />
 
       {/* Dirty Tab Confirmation Dialog */}
       {closingDirtyTab && (
@@ -484,6 +690,11 @@ export const MainWorkspace: React.FC = () => {
         onClose={() => setIsAdaptiveMemoryOpen(false)}
         projectId={activeProjectPath || activeProjectId || 'current_project'}
       />
+      <GitRepositoryVisualizerModal />
+      <ThreeWayMergeModal />
+      <SecretShieldAlertModal />
+      <RemoteSyncConsentModal />
+      <AddRemoteModal />
       <QuickOpenOverlay
         projectId={activeProjectPath || projectPath || activeProjectId || 'current_project'}
         activeFilePath={activeTab?.filePath}
@@ -502,6 +713,10 @@ export const MainWorkspace: React.FC = () => {
         }}
         onExecuteCommand={handleExecutePaletteCommand}
       />
+      {/* Floating Debugger Toolbar (TASK-031 / FEAT-SCR10-017 / FEAT-SCR10-018) */}
+      <FloatingDebugToolbar projectId={activeProjectId || 'default'} />
+      {/* AI Crash Analyzer Modal (TASK-033 / FEAT-SCR10-022) */}
+      <AiCrashAnalyzerModal projectId={activeProjectId || 'default'} />
     </div>
   );
 };

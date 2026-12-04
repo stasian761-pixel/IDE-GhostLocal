@@ -1,6 +1,6 @@
 use localghost_core::commands::fs_workspace::{
-    create_file_impl, delete_path_impl, get_directory_tree_impl, read_file_impl,
-    rename_path_impl, write_file_atomic_impl, FileWritePayload,
+    create_file_impl, delete_path_impl, get_directory_tree_impl, read_file_impl, rename_path_impl,
+    write_file_atomic_impl, FileWritePayload,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -134,8 +134,11 @@ fn test_create_rename_and_delete_operations() {
     assert!(file_path.exists());
 
     // 2. Rename file
-    let renamed = rename_path_impl(&file_path.to_string_lossy(), &renamed_path.to_string_lossy())
-        .expect("Rename failed");
+    let renamed = rename_path_impl(
+        &file_path.to_string_lossy(),
+        &renamed_path.to_string_lossy(),
+    )
+    .expect("Rename failed");
     assert!(renamed);
     assert!(!file_path.exists());
     assert!(renamed_path.exists());

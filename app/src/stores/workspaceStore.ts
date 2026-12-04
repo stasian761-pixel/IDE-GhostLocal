@@ -1,7 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import type { EditorTab, FileReadResult, FileTreeNode, FileWritePayload } from '../core/ipc/types';
+import { useAppStore } from './appStore';
 import { useDiffViewerStore } from './diffViewerStore';
+import { useGitStore } from './gitStore';
 
 export interface WorkspaceState {
   projectPath: string | null;
@@ -11,6 +13,7 @@ export interface WorkspaceState {
   isLoadingTree: boolean;
   sidebarCollapsed: boolean;
   error: string | null;
+  staleConflictTabId: string | null;
 
   setProjectPath: (path: string | null) => void;
   loadDirectoryTree: (rootPath?: string) => Promise<void>;
@@ -21,7 +24,7 @@ export interface WorkspaceState {
   setActiveTab: (tabId: string) => void;
   markTabDirty: (tabId: string, isDirty: boolean) => void;
   updateTabContent: (tabId: string, content: string) => void;
-  saveActiveFile: () => Promise<boolean>;
+  saveActiveFile: (force?: boolean) => Promise<boolean>;
   reloadOpenTabs: () => Promise<void>;
   discardDirtyTabs: () => void;
   createFile: (parentPath: string, name: string, isDir?: boolean) => Promise<boolean>;
@@ -33,6 +36,39 @@ export interface WorkspaceState {
 }
 
 const MAX_OPEN_TABS = 20;
+let isSavingActiveFile = false;
+
+async function writeTabWithStaleRecovery(
+  tab: EditorTab,
+  force: boolean,
+): Promise<{ ok: true; newMtime: number } | { ok: false; isConflict: boolean; message: string }> {
+  const payload: FileWritePayload = {
+    filePath: tab.filePath,
+    content: tab.content,
+    expectedMtimeMs: force ? undefined : tab.mtimeMs,
+  };
+  try {
+    const newMtime = await invoke<number>('cmd_fs_write_file_atomic', { payload });
+    return { ok: true, newMtime };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (force || !message.includes('ERR_STALE_FILE_CONFLICT')) {
+      return { ok: false, isConflict: false, message };
+    }
+    try {
+      const disk = await invoke<FileReadResult>('cmd_fs_read_file', { filePath: tab.filePath });
+      if (disk?.content === tab.savedContent) {
+        const forcedMtime = await invoke<number>('cmd_fs_write_file_atomic', {
+          payload: { filePath: tab.filePath, content: tab.content, expectedMtimeMs: undefined },
+        });
+        return { ok: true, newMtime: forcedMtime };
+      }
+    } catch {
+      // Fall through to conflict state when disk read fails
+    }
+    return { ok: false, isConflict: true, message };
+  }
+}
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   projectPath: null,
@@ -42,9 +78,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   isLoadingTree: false,
   sidebarCollapsed: false,
   error: null,
+  staleConflictTabId: null,
 
   setProjectPath: (path: string | null) => {
     set({ projectPath: path });
+    if (path) {
+      void get().loadDirectoryTree(path);
+    } else {
+      set({ fileTree: null });
+    }
   },
 
   loadDirectoryTree: async (rootPath?: string) => {
@@ -139,7 +181,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
     }
 
-    set({ openTabs: updated, activeTabId: nextActive });
+    set((state) => ({
+      openTabs: updated,
+      activeTabId: nextActive,
+      staleConflictTabId: state.staleConflictTabId === tabId ? null : state.staleConflictTabId,
+    }));
   },
 
   closeOtherTabs: (tabId: string) => {
@@ -183,40 +229,49 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }));
   },
 
-  saveActiveFile: async () => {
+  saveActiveFile: async (force = false) => {
     const { openTabs, activeTabId } = get();
     const tab = openTabs.find((t) => t.id === activeTabId);
     if (!tab) return false;
 
-    // Nothing to save if clean
-    if (!tab.isDirty) return true;
+    if (!tab.isDirty && !force) return true;
+    if (isSavingActiveFile) return true;
 
-    const payload: FileWritePayload = {
-      filePath: tab.filePath,
-      content: tab.content,
-      expectedMtimeMs: tab.mtimeMs,
-    };
-
+    isSavingActiveFile = true;
     try {
-      const newMtime = await invoke<number>('cmd_fs_write_file_atomic', { payload });
-      set((state) => ({
-        openTabs: state.openTabs.map((t) =>
-          t.id === tab.id
-            ? {
-                ...t,
-                savedContent: t.content,
-                isDirty: false,
-                mtimeMs: newMtime,
-              }
-            : t,
-        ),
-        error: null,
-      }));
-      return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      set({ error: `Сбой атомарного сохранения: ${message}` });
+      const result = await writeTabWithStaleRecovery(tab, force);
+      if (result.ok) {
+        set((state) => ({
+          openTabs: state.openTabs.map((t) =>
+            t.id === tab.id
+              ? { ...t, savedContent: t.content, isDirty: false, mtimeMs: result.newMtime }
+              : t,
+          ),
+          error: null,
+          staleConflictTabId: null,
+        }));
+        const currentProject = get().projectPath;
+        if (currentProject) {
+          try {
+            void useGitStore.getState().loadRepoStatus(currentProject);
+          } catch {
+            // Git refresh is best-effort and must not fail file save
+          }
+        }
+        return true;
+      }
+      if (result.isConflict) {
+        set({
+          staleConflictTabId: tab.id,
+          error:
+            'Файл был изменён на диске. Нажмите «Перезаписать» для принудительного сохранения или «С диска» для обновления.',
+        });
+        return false;
+      }
+      set({ staleConflictTabId: null, error: `Сбой атомарного сохранения: ${result.message}` });
       return false;
+    } finally {
+      isSavingActiveFile = false;
     }
   },
 
@@ -243,7 +298,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           }
         }),
       );
-      set({ openTabs: updatedTabs });
+      set({ openTabs: updatedTabs, staleConflictTabId: null });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       set({ error: `Сбой перезагрузки вкладок: ${message}` });
@@ -261,13 +316,49 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   createFile: async (parentPath: string, name: string, isDir = false) => {
-    const separator = parentPath.includes('\\') ? '\\' : '/';
-    const cleanParent = parentPath.replace(/[\\/]+$/, '');
-    const fullPath = `${cleanParent}${separator}${name}`;
+    const effectiveParent =
+      parentPath.trim() || get().projectPath || useAppStore.getState().activeProjectPath || '';
+    if (!effectiveParent) {
+      set({ error: 'Откройте папку проекта перед созданием файла' });
+      return false;
+    }
 
+    const separator = effectiveParent.includes('\\') ? '\\' : '/';
+    const cleanParent = effectiveParent.replace(/[\\/]+$/, '');
+    const normalizedName = name
+      .trim()
+      .replace(/^[/\\]+/, '')
+      .replace(/\//g, separator);
+    if (!normalizedName) {
+      set({ error: 'Укажите имя файла или папки' });
+      return false;
+    }
+    const segments = normalizedName.split(/[\\/]/).filter(Boolean);
+    if (
+      segments.length === 0 ||
+      segments.some((seg) => seg === '..' || seg === '.' || seg.includes(':'))
+    ) {
+      set({ error: 'Недопустимое имя файла или папки: выход за пределы проекта запрещён' });
+      return false;
+    }
+
+    const fullPath = `${cleanParent}${separator}${normalizedName}`;
     try {
       await invoke('cmd_fs_create_file', { filePath: fullPath, isDir });
-      await get().loadDirectoryTree();
+      set({ error: null });
+      await get().loadDirectoryTree(get().projectPath || effectiveParent);
+      if (!isDir) {
+        const fileName = fullPath.split(/[\\/]/).pop() || normalizedName;
+        await get().openFile(fullPath, fileName);
+      }
+      const root = get().projectPath || useAppStore.getState().activeProjectPath;
+      if (root) {
+        try {
+          void useGitStore.getState().loadRepoStatus(root);
+        } catch {
+          // Git refresh is best-effort and must not fail file creation
+        }
+      }
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -340,6 +431,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   resetError: () => {
-    set({ error: null });
+    set({ error: null, staleConflictTabId: null });
   },
 }));

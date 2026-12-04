@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileReadResult, FileTreeNode } from '../core/ipc/types';
+import { useAppStore } from './appStore';
+import { useGitStore } from './gitStore';
 import { useWorkspaceStore } from './workspaceStore';
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -199,6 +201,32 @@ describe('workspaceStore (TASK-012 / FEAT-SCR02-005)', () => {
     expect(tab.mtimeMs).toBe(updatedMtime);
   });
 
+  it('saveActiveFile refreshes gitStore repository status for current project', async () => {
+    const loadRepoStatusSpy = vi.fn().mockResolvedValue(null);
+    useGitStore.setState({ loadRepoStatus: loadRepoStatusSpy });
+    vi.mocked(invoke).mockResolvedValueOnce(1700000099000);
+
+    useWorkspaceStore.setState({
+      projectPath: 'C:/repo',
+      openTabs: [
+        {
+          id: 'tab-git-sync',
+          filePath: 'C:/repo/config.py',
+          fileName: 'config.py',
+          isDirty: true,
+          mtimeMs: 1700000000000,
+          content: 'line1\nline2\n',
+          savedContent: 'line1\n',
+        },
+      ],
+      activeTabId: 'tab-git-sync',
+    });
+
+    const ok = await useWorkspaceStore.getState().saveActiveFile();
+    expect(ok).toBe(true);
+    expect(loadRepoStatusSpy).toHaveBeenCalledWith('C:/repo');
+  });
+
   it('closeTab removes tab and selects neighboring tab', () => {
     useWorkspaceStore.setState({
       openTabs: [
@@ -350,5 +378,156 @@ describe('workspaceStore (TASK-012 / FEAT-SCR02-005)', () => {
     expect(tab.savedContent).toBe('restored disk content');
     expect(tab.isDirty).toBe(false);
     expect(tab.mtimeMs).toBe(200);
+  });
+
+  it('createFile creates file, reloads tree, auto-opens in editor, and refreshes git status', async () => {
+    const loadRepoStatusSpy = vi.fn().mockResolvedValue(null);
+    useGitStore.setState({ loadRepoStatus: loadRepoStatusSpy });
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'cmd_fs_create_file') return undefined;
+      if (cmd === 'cmd_fs_get_directory_tree') return mockTree;
+      if (cmd === 'cmd_fs_read_file') {
+        return {
+          content: '',
+          lineEnding: 'LF',
+          encoding: 'utf-8',
+          isReadonly: false,
+          mtimeMs: 1700000001000,
+        };
+      }
+      return undefined;
+    });
+
+    const ok = await useWorkspaceStore.getState().createFile('C:/repo', 'hello.py', false);
+    expect(ok).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('cmd_fs_create_file', {
+      filePath: 'C:/repo/hello.py',
+      isDir: false,
+    });
+    expect(invoke).toHaveBeenCalledWith('cmd_fs_get_directory_tree', {
+      rootPath: 'C:/repo',
+      maxDepth: 6,
+    });
+    expect(
+      useWorkspaceStore.getState().openTabs.some((t) => t.filePath === 'C:/repo/hello.py'),
+    ).toBe(true);
+    expect(loadRepoStatusSpy).toHaveBeenCalledWith('C:/repo');
+  });
+
+  it('createFile sets clear error and returns false when parentPath and project are both empty', async () => {
+    useWorkspaceStore.setState({ projectPath: null });
+    useAppStore.setState({ activeProjectPath: null });
+
+    const ok = await useWorkspaceStore.getState().createFile('', 'orphan.ts', false);
+    expect(ok).toBe(false);
+    expect(useWorkspaceStore.getState().error).toBe('Откройте папку проекта перед созданием файла');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('createFile blocks path traversal names like ../../evil.txt without calling invoke', async () => {
+    const ok = await useWorkspaceStore.getState().createFile('C:/repo', '../../evil.txt', false);
+    expect(ok).toBe(false);
+    expect(useWorkspaceStore.getState().error).toBe(
+      'Недопустимое имя файла или папки: выход за пределы проекта запрещён',
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('saveActiveFile auto-recovers on ERR_STALE_FILE_CONFLICT when disk content matches savedContent', async () => {
+    useGitStore.setState({ loadRepoStatus: vi.fn().mockResolvedValue(null) });
+    useWorkspaceStore.setState({
+      projectPath: 'C:/repo',
+      openTabs: [
+        {
+          id: 'tab-stale-auto',
+          filePath: 'C:/repo/gitit.md',
+          fileName: 'gitit.md',
+          isDirty: true,
+          mtimeMs: 1000,
+          content: 'updated line\n',
+          savedContent: 'initial line\n',
+        },
+      ],
+      activeTabId: 'tab-stale-auto',
+      staleConflictTabId: null,
+    });
+
+    vi.mocked(invoke)
+      .mockRejectedValueOnce(
+        new Error('ERR_STALE_FILE_CONFLICT: Файл был изменен другой программой на диске'),
+      )
+      .mockResolvedValueOnce({
+        content: 'initial line\n',
+        lineEnding: 'LF',
+        encoding: 'utf-8',
+        isReadonly: false,
+        mtimeMs: 2000,
+      })
+      .mockResolvedValueOnce(3000);
+
+    const ok = await useWorkspaceStore.getState().saveActiveFile();
+    expect(ok).toBe(true);
+    expect(invoke).toHaveBeenLastCalledWith('cmd_fs_write_file_atomic', {
+      payload: {
+        filePath: 'C:/repo/gitit.md',
+        content: 'updated line\n',
+        expectedMtimeMs: undefined,
+      },
+    });
+    expect(useWorkspaceStore.getState().openTabs[0].isDirty).toBe(false);
+    expect(useWorkspaceStore.getState().openTabs[0].mtimeMs).toBe(3000);
+    expect(useWorkspaceStore.getState().error).toBeNull();
+    expect(useWorkspaceStore.getState().staleConflictTabId).toBeNull();
+  });
+
+  it('saveActiveFile sets staleConflictTabId on real disk divergence and allows force overwrite', async () => {
+    useGitStore.setState({ loadRepoStatus: vi.fn().mockResolvedValue(null) });
+    useWorkspaceStore.setState({
+      projectPath: 'C:/repo',
+      openTabs: [
+        {
+          id: 'tab-stale-real',
+          filePath: 'C:/repo/gitit.md',
+          fileName: 'gitit.md',
+          isDirty: true,
+          mtimeMs: 1000,
+          content: 'my local edits\n',
+          savedContent: 'initial line\n',
+        },
+      ],
+      activeTabId: 'tab-stale-real',
+      staleConflictTabId: null,
+    });
+
+    vi.mocked(invoke)
+      .mockRejectedValueOnce(
+        new Error('ERR_STALE_FILE_CONFLICT: Файл был изменен другой программой на диске'),
+      )
+      .mockResolvedValueOnce({
+        content: 'external program edits\n',
+        lineEnding: 'LF',
+        encoding: 'utf-8',
+        isReadonly: false,
+        mtimeMs: 2500,
+      });
+
+    const firstAttempt = await useWorkspaceStore.getState().saveActiveFile();
+    expect(firstAttempt).toBe(false);
+    expect(useWorkspaceStore.getState().staleConflictTabId).toBe('tab-stale-real');
+    expect(useWorkspaceStore.getState().error).toContain('Перезаписать');
+
+    vi.mocked(invoke).mockResolvedValueOnce(4000);
+    const forced = await useWorkspaceStore.getState().saveActiveFile(true);
+    expect(forced).toBe(true);
+    expect(invoke).toHaveBeenLastCalledWith('cmd_fs_write_file_atomic', {
+      payload: {
+        filePath: 'C:/repo/gitit.md',
+        content: 'my local edits\n',
+        expectedMtimeMs: undefined,
+      },
+    });
+    expect(useWorkspaceStore.getState().staleConflictTabId).toBeNull();
+    expect(useWorkspaceStore.getState().error).toBeNull();
+    expect(useWorkspaceStore.getState().openTabs[0].isDirty).toBe(false);
   });
 });

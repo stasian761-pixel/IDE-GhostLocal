@@ -1,272 +1,260 @@
-import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useChatStore } from "../../stores/chatStore";
-import { useGitStore } from "../../stores/gitStore";
-import { useModelRegistryStore } from "../../stores/modelRegistryStore";
-import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { ChatInputArea } from "./ChatInputArea";
+import '@testing-library/jest-dom/vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useChatStore } from '../../stores/chatStore';
+import { useGitStore } from '../../stores/gitStore';
+import { useModelRegistryStore } from '../../stores/modelRegistryStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { ChatInputArea } from './ChatInputArea';
 
-describe("ChatInputArea Component (Cursor Agentic Window / Inline Quotes / TASK-015)", () => {
-	const sendMessageMock = vi.fn();
-	const abortPipelineMock = vi.fn();
-	const switchModelMock = vi.fn();
+describe('ChatInputArea Component (Cursor Agentic Window / Inline Quotes / TASK-015)', () => {
+  const sendMessageMock = vi.fn();
+  const abortPipelineMock = vi.fn();
+  const switchModelMock = vi.fn();
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		useChatStore.getState().reset();
-		useGitStore.getState().reset();
-		useChatStore.setState({
-			sendMessage: sendMessageMock,
-			abortPipeline: abortPipelineMock,
-		});
-		useWorkspaceStore.setState({
-			projectPath: "/projects/demo-project",
-			openTabs: [
-				{
-					id: "tab-1",
-					filePath: "/projects/demo-project/src/main.ts",
-					fileName: "main.ts",
-					isDirty: false,
-					mtimeMs: 1234,
-					content: 'console.log("hello");',
-					savedContent: 'console.log("hello");',
-				},
-			],
-			activeTabId: "tab-1",
-		});
-		useGitStore.setState({
-			currentBranch: "feat/ai-chat",
-			branches: ["main", "feat/ai-chat"],
-		});
-		useModelRegistryStore.setState({
-			models: [
-				{
-					id: "model-qwen-7b",
-					modelName: "Qwen 2.5 Coder 7B",
-					parameterSize: "7B",
-					quantization: "Q4_K_M",
-					contextLength: 32768,
-					nGpuLayers: 33,
-					ggufPath: "/models/qwen2.5-coder-7b.gguf",
-					isActive: true,
-					createdAt: "2026-01-01",
-					updatedAt: "2026-01-01",
-				},
-				{
-					id: "model-deepseek",
-					modelName: "DeepSeek R1 Distill",
-					parameterSize: "8B",
-					quantization: "Q4_K_M",
-					contextLength: 32768,
-					nGpuLayers: 33,
-					ggufPath: "/models/deepseek-r1-8b.gguf",
-					isActive: false,
-					createdAt: "2026-01-01",
-					updatedAt: "2026-01-01",
-				},
-			],
-			activeModel: {
-				id: "model-qwen-7b",
-				modelName: "Qwen 2.5 Coder 7B",
-				parameterSize: "7B",
-				quantization: "Q4_K_M",
-				contextLength: 32768,
-				nGpuLayers: 33,
-				ggufPath: "/models/qwen2.5-coder-7b.gguf",
-				isActive: true,
-				createdAt: "2026-01-01",
-				updatedAt: "2026-01-01",
-			},
-			switchModel: switchModelMock,
-			fetchModels: vi.fn(),
-		});
-	});
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useChatStore.getState().reset();
+    useGitStore.getState().reset();
+    useChatStore.setState({
+      sendMessage: sendMessageMock,
+      abortPipeline: abortPipelineMock,
+    });
+    useWorkspaceStore.setState({
+      projectPath: '/projects/demo-project',
+      openTabs: [
+        {
+          id: 'tab-1',
+          filePath: '/projects/demo-project/src/main.ts',
+          fileName: 'main.ts',
+          isDirty: false,
+          mtimeMs: 1234,
+          content: 'console.log("hello");',
+          savedContent: 'console.log("hello");',
+        },
+      ],
+      activeTabId: 'tab-1',
+    });
+    useGitStore.setState({
+      isRepo: true,
+      currentBranch: 'feat/ai-chat',
+      branches: ['main', 'feat/ai-chat'],
+    });
+    useModelRegistryStore.setState({
+      models: [
+        {
+          id: 'model-qwen-7b',
+          modelName: 'Qwen 2.5 Coder 7B',
+          parameterSize: '7B',
+          quantization: 'Q4_K_M',
+          contextLength: 32768,
+          nGpuLayers: 33,
+          ggufPath: '/models/qwen2.5-coder-7b.gguf',
+          isActive: true,
+          createdAt: '2026-01-01',
+          updatedAt: '2026-01-01',
+        },
+        {
+          id: 'model-deepseek',
+          modelName: 'DeepSeek R1 Distill',
+          parameterSize: '8B',
+          quantization: 'Q4_K_M',
+          contextLength: 32768,
+          nGpuLayers: 33,
+          ggufPath: '/models/deepseek-r1-8b.gguf',
+          isActive: false,
+          createdAt: '2026-01-01',
+          updatedAt: '2026-01-01',
+        },
+      ],
+      activeModel: {
+        id: 'model-qwen-7b',
+        modelName: 'Qwen 2.5 Coder 7B',
+        parameterSize: '7B',
+        quantization: 'Q4_K_M',
+        contextLength: 32768,
+        nGpuLayers: 33,
+        ggufPath: '/models/qwen2.5-coder-7b.gguf',
+        isActive: true,
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+      switchModel: switchModelMock,
+      fetchModels: vi.fn(),
+    });
+  });
 
-	it("renders unified input textarea, mode toggle, model selector, and attach file buttons", () => {
-		render(<ChatInputArea />);
+  it('renders unified input textarea, mode toggle, model selector, and attach file buttons', () => {
+    render(<ChatInputArea />);
 
-		expect(
-			screen.getByPlaceholderText(/Опишите задачу для автономного конвейера/i),
-		).toBeInTheDocument();
-		expect(
-			screen.getByRole("button", { name: /Парный конвейер/i }),
-		).toBeInTheDocument();
-		expect(
-			screen.getByTitle(/Прикрепить текущий файл: main.ts/i),
-		).toBeInTheDocument();
-		expect(
-			screen.getByRole("button", { name: /Выбрать модель агента/i }),
-		).toBeInTheDocument();
-		expect(screen.getByText("Qwen 2.5 Coder 7B")).toBeInTheDocument();
-	});
+    expect(
+      screen.getByPlaceholderText(/Опишите задачу для автономного конвейера/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Парный конвейер/i })).toBeInTheDocument();
+    expect(screen.getByTitle(/Прикрепить файл, папку или правила/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Выбрать модель агента/i })).toBeInTheDocument();
+    expect(screen.getByText('Qwen 2.5 Coder 7B')).toBeInTheDocument();
+  });
 
-	it('renders Project Name and Git Branch, and does NOT render "Локальный ПК"', () => {
-		render(<ChatInputArea />);
+  it('renders Project Name and Git Branch, and does NOT render "Локальный ПК"', () => {
+    render(<ChatInputArea />);
 
-		expect(screen.getByText("demo-project")).toBeInTheDocument();
-		expect(screen.getByText("feat/ai-chat")).toBeInTheDocument();
-		expect(screen.queryByText("Локальный ПК")).toBeNull();
-	});
+    expect(screen.getByText('demo-project')).toBeInTheDocument();
+    expect(screen.getByText('feat/ai-chat')).toBeInTheDocument();
+    expect(screen.queryByText('Локальный ПК')).toBeNull();
+  });
 
-	it("handles sending prompt on Enter key or send button click", () => {
-		render(<ChatInputArea />);
+  it('handles sending prompt on Enter key or send button click', () => {
+    render(<ChatInputArea />);
 
-		const textarea = screen.getByPlaceholderText(/Опишите задачу/i);
-		fireEvent.change(textarea, { target: { value: "Напиши юнит-тесты" } });
+    const textarea = screen.getByPlaceholderText(/Опишите задачу/i);
+    fireEvent.change(textarea, { target: { value: 'Напиши юнит-тесты' } });
 
-		const sendBtn = screen.getByRole("button", { name: /Отправить задачу/i });
-		fireEvent.click(sendBtn);
+    const sendBtn = screen.getByRole('button', { name: /Отправить задачу/i });
+    fireEvent.click(sendBtn);
 
-		expect(sendMessageMock).toHaveBeenCalledWith("Напиши юнит-тесты", []);
-		expect((textarea as HTMLTextAreaElement).value).toBe("");
-	});
+    expect(sendMessageMock).toHaveBeenCalledWith('Напиши юнит-тесты', []);
+    expect((textarea as HTMLTextAreaElement).value).toBe('');
+  });
 
-	it("attaches active file via paperclip button into attachedContext and displays in top attachments tray", () => {
-		render(<ChatInputArea />);
+  it('attaches active file via [+] context menu into attachedContext and displays in top attachments tray', () => {
+    render(<ChatInputArea />);
 
-		const attachBtn = screen.getByTitle(/Прикрепить текущий файл: main.ts/i);
-		fireEvent.click(attachBtn);
+    const addContextBtn = screen.getByTitle(/Прикрепить файл, папку или правила/i);
+    fireEvent.click(addContextBtn);
 
-		expect(useChatStore.getState().attachedContext).toHaveLength(1);
-		expect(useChatStore.getState().attachedContext[0].name).toBe("main.ts");
-		expect(screen.getByTestId("context-attachments-tray")).toBeInTheDocument();
-		expect(screen.getByText("@file/main.ts")).toBeInTheDocument();
-	});
+    const activeFileBtn = screen.getByText(/Текущий: main.ts/i);
+    fireEvent.click(activeFileBtn);
 
-	it("renders QuotePreviewCard in context shelf above the unified prompt textarea (Screenshot 4 design)", () => {
-		render(<ChatInputArea />);
+    expect(useChatStore.getState().attachedContext).toHaveLength(1);
+    expect(useChatStore.getState().attachedContext[0].name).toBe('main.ts');
+    expect(screen.getByTestId('context-attachments-tray')).toBeInTheDocument();
+    expect(screen.getByText('@file/main.ts')).toBeInTheDocument();
+  });
 
-		// Simulate user quoting text
-		act(() => {
-			useChatStore.setState({
-				activeQuote: {
-					messageId: "msg-1",
-					authorRole: "coder",
-					snippetText: "Результат проверки по умолчанию",
-				},
-			});
-		});
+  it('renders QuotePreviewCard in context shelf above the unified prompt textarea (Screenshot 4 design)', () => {
+    render(<ChatInputArea />);
 
-		// Quote preview card is rendered with inline chip and hover tooltip (Screenshot 4)
-		expect(screen.getByTestId("context-attachments-tray")).toBeInTheDocument();
-		expect(
-			screen.getAllByText(/Результат проверки по умолчанию/i).length,
-		).toBeGreaterThanOrEqual(1);
-		expect(screen.getByText("“")).toBeInTheDocument();
-		expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    // Simulate user quoting text
+    act(() => {
+      useChatStore.setState({
+        activeQuote: {
+          messageId: 'msg-1',
+          authorRole: 'coder',
+          snippetText: 'Результат проверки по умолчанию',
+        },
+      });
+    });
 
-		// The single unified textarea receives the user prompt without fragmented inner borders
-		const textarea = screen.getByPlaceholderText(
-			/Задайте вопрос к цитате или опишите задачу.../i,
-		);
-		expect(textarea).toHaveStyle({ outline: "none" });
-		fireEvent.change(textarea, {
-			target: { value: "Хочу чтобы ты пояснил что это за исправление?" },
-		});
+    // Quote preview card is rendered with inline chip and hover tooltip (Screenshot 4)
+    expect(screen.getByTestId('context-attachments-tray')).toBeInTheDocument();
+    expect(screen.getAllByText(/Результат проверки по умолчанию/i).length).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(screen.getByText('“')).toBeInTheDocument();
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
 
-		const sendBtn = screen.getByRole("button", { name: /Отправить задачу/i });
-		fireEvent.click(sendBtn);
+    // The single unified textarea receives the user prompt without fragmented inner borders
+    const textarea = screen.getByPlaceholderText(/Задайте вопрос к цитате или опишите задачу.../i);
+    expect(textarea).toHaveStyle({ outline: 'none' });
+    fireEvent.change(textarea, {
+      target: { value: 'Хочу чтобы ты пояснил что это за исправление?' },
+    });
 
-		expect(sendMessageMock).toHaveBeenCalledWith(
-			"Хочу чтобы ты пояснил что это за исправление? > [Цитата: Результат проверки по умолчанию]",
-			[],
-		);
-	});
+    const sendBtn = screen.getByRole('button', { name: /Отправить задачу/i });
+    fireEvent.click(sendBtn);
 
-	it("allows removing quote from context tray", () => {
-		render(<ChatInputArea />);
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      'Хочу чтобы ты пояснил что это за исправление? > [Цитата: Результат проверки по умолчанию]',
+      [],
+    );
+  });
 
-		act(() => {
-			useChatStore.setState({
-				activeQuote: {
-					messageId: "msg-1",
-					authorRole: "coder",
-					snippetText: "Удаляемая цитата",
-				},
-			});
-		});
+  it('allows removing quote from context tray', () => {
+    render(<ChatInputArea />);
 
-		expect(
-			screen.getAllByText(/Удаляемая цитата/i).length,
-		).toBeGreaterThanOrEqual(1);
+    act(() => {
+      useChatStore.setState({
+        activeQuote: {
+          messageId: 'msg-1',
+          authorRole: 'coder',
+          snippetText: 'Удаляемая цитата',
+        },
+      });
+    });
 
-		const clearQuoteBtn = screen.getByRole("button", {
-			name: /Сбросить цитату/i,
-		});
-		fireEvent.click(clearQuoteBtn);
+    expect(screen.getAllByText(/Удаляемая цитата/i).length).toBeGreaterThanOrEqual(1);
 
-		expect(screen.queryByText(/Удаляемая цитата/i)).toBeNull();
-	});
+    const clearQuoteBtn = screen.getByRole('button', {
+      name: /Сбросить цитату/i,
+    });
+    fireEvent.click(clearQuoteBtn);
 
-	it("opens model selector dropdown and switches active model on click", () => {
-		render(<ChatInputArea />);
+    expect(screen.queryByText(/Удаляемая цитата/i)).toBeNull();
+  });
 
-		const modelSelectorBtn = screen.getByRole("button", {
-			name: /Выбрать модель агента/i,
-		});
-		fireEvent.click(modelSelectorBtn);
+  it('opens model selector dropdown and switches active model on click', () => {
+    render(<ChatInputArea />);
 
-		expect(
-			screen.getByRole("menu", { name: /Список моделей/i }),
-		).toBeInTheDocument();
-		expect(screen.getByText("DeepSeek R1 Distill")).toBeInTheDocument();
+    const modelSelectorBtn = screen.getByRole('button', {
+      name: /Выбрать модель агента/i,
+    });
+    fireEvent.click(modelSelectorBtn);
 
-		// Select second model
-		const deepSeekBtn = screen.getByText("DeepSeek R1 Distill");
-		fireEvent.click(deepSeekBtn);
+    expect(screen.getByRole('menu', { name: /Список моделей/i })).toBeInTheDocument();
+    expect(screen.getByText('DeepSeek R1 Distill')).toBeInTheDocument();
 
-		expect(switchModelMock).toHaveBeenCalledWith("model-deepseek");
-	});
+    // Select second model
+    const deepSeekBtn = screen.getByText('DeepSeek R1 Distill');
+    fireEvent.click(deepSeekBtn);
 
-	it("handles drag and drop of file item payload into context attachments tray", () => {
-		render(<ChatInputArea />);
+    expect(switchModelMock).toHaveBeenCalledWith('model-deepseek');
+  });
 
-		const container = screen
-			.getByPlaceholderText(/Опишите задачу/i)
-			.closest("div")?.parentElement;
-		expect(container).toBeInTheDocument();
+  it('handles drag and drop of file item payload into context attachments tray', () => {
+    render(<ChatInputArea />);
 
-		const dataTransfer = {
-			getData: (format: string) => {
-				if (format === "application/json") {
-					return JSON.stringify({
-						path: "/projects/demo-project/src/services/api.ts",
-						name: "api.ts",
-						isDir: false,
-						type: "file",
-					});
-				}
-				return "";
-			},
-			files: [],
-		};
+    const container = screen.getByPlaceholderText(/Опишите задачу/i).closest('div')?.parentElement;
+    expect(container).toBeInTheDocument();
 
-		if (container) {
-			fireEvent.dragOver(container);
-			fireEvent.drop(container, { dataTransfer });
-		}
+    const dataTransfer = {
+      getData: (format: string) => {
+        if (format === 'application/json') {
+          return JSON.stringify({
+            path: '/projects/demo-project/src/services/api.ts',
+            name: 'api.ts',
+            isDir: false,
+            type: 'file',
+          });
+        }
+        return '';
+      },
+      files: [],
+    };
 
-		expect(useChatStore.getState().attachedContext).toHaveLength(1);
-		expect(useChatStore.getState().attachedContext[0].name).toBe("api.ts");
-	});
+    if (container) {
+      fireEvent.dragOver(container);
+      fireEvent.drop(container, { dataTransfer });
+    }
 
-	it("toggles autocomplete menu when typing @ symbol and adds mention", () => {
-		render(<ChatInputArea />);
+    expect(useChatStore.getState().attachedContext).toHaveLength(1);
+    expect(useChatStore.getState().attachedContext[0].name).toBe('api.ts');
+  });
 
-		const textarea = screen.getByPlaceholderText(/Опишите задачу/i);
-		act(() => {
-			fireEvent.change(textarea, { target: { value: "Проверь код @" } });
-		});
+  it('toggles autocomplete menu when typing @ symbol and adds mention', () => {
+    render(<ChatInputArea />);
 
-		expect(
-			screen.getByRole("menu", { name: /Быстрый контекст/i }),
-		).toBeInTheDocument();
-		expect(screen.getByText(/Вся рабочая папка/i)).toBeInTheDocument();
-		expect(screen.getByText(/Правила проекта/i)).toBeInTheDocument();
+    const textarea = screen.getByPlaceholderText(/Опишите задачу/i);
+    act(() => {
+      fireEvent.change(textarea, { target: { value: 'Проверь код @' } });
+    });
 
-		// Select mention
-		fireEvent.click(screen.getByText(/Правила проекта/i));
-		expect(screen.queryByRole("menu")).toBeNull();
-	});
+    expect(screen.getByRole('menu', { name: /Быстрый контекст/i })).toBeInTheDocument();
+    expect(screen.getByText(/Вся рабочая папка/i)).toBeInTheDocument();
+    expect(screen.getByText(/Правила проекта/i)).toBeInTheDocument();
+
+    // Select mention
+    fireEvent.click(screen.getByText(/Правила проекта/i));
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
 });

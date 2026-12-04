@@ -14,15 +14,17 @@ describe('terminalStore', () => {
     useTerminalStore.getState().reset();
   });
 
-  it('initializes with default hidden state and two pre-configured tabs', () => {
+  it('initializes with default hidden state and pre-configured tabs', () => {
     const state = useTerminalStore.getState();
     expect(state.isOpen).toBe(false);
     expect(state.panelHeight).toBe(260);
-    expect(state.sessions.length).toBe(2);
+    expect(state.sessions.length).toBe(3);
     expect(state.sessions[0].title).toBe('Терминал 1');
     expect(state.sessions[0].type).toBe('terminal');
-    expect(state.sessions[1].title).toBe('Логи Sidecar');
-    expect(state.sessions[1].type).toBe('sidecar_logs');
+    expect(state.sessions[1].title).toBe('Debug REPL');
+    expect(state.sessions[1].type).toBe('repl');
+    expect(state.sessions[2].title).toBe('Логи Sidecar');
+    expect(state.sessions[2].type).toBe('sidecar_logs');
     expect(state.activeSessionId).toBe('term-1');
     expect(state.isMaximized).toBe(false);
   });
@@ -32,7 +34,7 @@ describe('terminalStore', () => {
 
     const state = useTerminalStore.getState();
     expect(state.isOpen).toBe(true);
-    expect(state.sessions.length).toBe(2);
+    expect(state.sessions.length).toBe(3);
     expect(state.activeSessionId).toBe('term-1');
 
     // Toggle again closes

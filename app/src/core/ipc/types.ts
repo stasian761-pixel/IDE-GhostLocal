@@ -704,7 +704,7 @@ export interface RetentionPolicyConfig {
 export interface TerminalSession {
   id: string;
   title: string;
-  type: 'terminal' | 'sidecar_logs';
+  type: 'terminal' | 'sidecar_logs' | 'repl';
   cwd?: string;
   isRunning: boolean;
 }
@@ -793,4 +793,443 @@ export interface GitActionResultDto {
   success: boolean;
   message: string;
   action: string;
+}
+
+/**
+ * Git file staging and change status types (TASK-026 / FEAT-SCR09-017).
+ */
+export type GitFileStatus =
+  | 'modified'
+  | 'added'
+  | 'deleted'
+  | 'renamed'
+  | 'untracked'
+  | 'conflicted';
+
+export interface GitStatusEntry {
+  path: string;
+  status: GitFileStatus;
+  isStaged: boolean;
+  oldPath?: string | null;
+  linesAdded: number;
+  linesDeleted: number;
+}
+
+export interface GitRepositoryState {
+  isRepo: boolean;
+  currentBranch?: string | null;
+  isDetachedHead: boolean;
+  headCommitSha?: string | null;
+  hasIndexLock: boolean;
+  lockOwnerPid?: number | null;
+  stagedFiles: GitStatusEntry[];
+  unstagedFiles: GitStatusEntry[];
+  untrackedFiles: GitStatusEntry[];
+}
+
+export interface DiffHunkPatch {
+  filePath: string;
+  hunkIndex: number;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  patchHeader: string;
+  patchBody: string;
+}
+
+/**
+ * Request payload for AI commit message generation (TASK-027 / FEAT-SCR09-018).
+ */
+export interface GenerateCommitRequest {
+  projectId: string;
+  userContextHint?: string | null;
+  maxTokens?: number;
+}
+
+/**
+ * Structured Conventional Commit parsed output (TASK-027 / FEAT-SCR09-018).
+ */
+export interface ParsedConventionalCommit {
+  commitType: string;
+  scope?: string | null;
+  subject: string;
+  body?: string | null;
+  rawMessage: string;
+  headerLength: number;
+  isHeaderValidLength: boolean;
+}
+
+/**
+ * Summary of staged git diff for AI prompt generation (TASK-027 / FEAT-SCR09-018).
+ */
+export interface DiffSummary {
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  truncatedDiff: string;
+}
+
+/**
+ * Node in topological Git commit history graph (TASK-028 / FEAT-SCR09-019).
+ */
+export interface CommitGraphNode {
+  sha: string;
+  shortSha: string;
+  parents: string[];
+  authorName: string;
+  authorEmail: string;
+  authorTimestamp: number;
+  summary: string;
+  branchLabels: string[];
+  tagLabels: string[];
+  isHead: boolean;
+  laneIndex: number;
+  passesThrough: number[];
+}
+
+/**
+ * Branch metadata with ahead/behind counts (TASK-028 / FEAT-SCR09-019).
+ */
+export interface BranchItem {
+  name: string;
+  isRemote: boolean;
+  isCurrentHead: boolean;
+  tipSha: string;
+  aheadCount: number;
+  behindCount: number;
+}
+
+/**
+ * Git stash entry (TASK-028 / FEAT-SCR09-019).
+ */
+export interface StashItem {
+  index: number;
+  message: string;
+  commitSha: string;
+  createdAt: number;
+}
+
+/**
+ * File change diff in a commit (TASK-028 / FEAT-SCR09-019).
+ */
+export interface CommitFileDiff {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+/**
+ * Detailed commit metadata and changed files (TASK-028 / FEAT-SCR09-019).
+ */
+export interface CommitDetails {
+  sha: string;
+  message: string;
+  author: string;
+  timestamp: number;
+  files: CommitFileDiff[];
+  stats: [number, number];
+}
+
+/**
+ * Paginated commit history page (TASK-028 / FEAT-SCR09-019).
+ */
+export interface CommitHistoryPage {
+  nodes: CommitGraphNode[];
+  totalCount: number;
+  hasMore: boolean;
+}
+
+/**
+ * Single conflict hunk in a 3-way merge file (TASK-029 / FEAT-SCR09-020).
+ */
+export interface ConflictHunk {
+  hunkId: number;
+  baseText: string;
+  oursText: string;
+  theirsText: string;
+  startLineOurs: number;
+  startLineTheirs: number;
+  resolvedText: string | null;
+  isResolved: boolean;
+}
+
+/**
+ * 3-Way merge data containing all 3 file versions and conflict hunks (TASK-029 / FEAT-SCR09-020).
+ */
+export interface FileConflictData {
+  filePath: string;
+  baseContent: string;
+  oursContent: string;
+  theirsContent: string;
+  hunks: ConflictHunk[];
+  totalConflicts: number;
+  remainingConflicts: number;
+}
+
+/**
+ * AI merge resolution result synthesized by local neural model (TASK-029 / FEAT-SCR09-020).
+ */
+export interface AiMergeResolutionResult {
+  hunkId: number;
+  synthesizedCode: string;
+  explanation: string;
+  confidenceScore: number;
+}
+
+/**
+ * Result of running verification test suite on merged code (TASK-029 / FEAT-SCR09-020).
+ */
+export interface MergeTestVerification {
+  passed: boolean;
+  totalTests: number;
+  passedTests: number;
+  failedTests: number;
+  outputLog: string;
+}
+
+/**
+ * Outcome of git merge operation (TASK-029 / FEAT-SCR09-020).
+ */
+export interface MergeResultDto {
+  success: boolean;
+  hasConflicts: boolean;
+  conflictedFiles: string[];
+  commitSha?: string | null;
+  message: string;
+}
+
+/**
+ * Secret violation detected by Pre-Commit Secret Shield (TASK-030 / FEAT-SCR09-021).
+ */
+export interface SecretDetectionViolation {
+  filePath: string;
+  lineNumber: number;
+  secretType: string;
+  maskedSnippet: string;
+  entropyScore: number;
+  suggestion: string;
+}
+
+/**
+ * Result of scanning staged git diff for secrets before commit (TASK-030 / FEAT-SCR09-021).
+ */
+export interface PreCommitShieldResult {
+  isAllowed: boolean;
+  violations: SecretDetectionViolation[];
+  scanTimeMicros: number;
+}
+
+/**
+ * Configured Git remote repository metadata (FEAT-SCR09-019 / FEAT-SCR09-021).
+ */
+export interface GitRemoteItem {
+  name: string;
+  url: string;
+  isGithub: boolean;
+}
+
+/**
+ * Supported remote synchronization operations via Air-Gapped Gateway.
+ */
+export type RemoteSyncOperation = 'push' | 'push_all' | 'pull' | 'fetch';
+
+/**
+ * Metadata for confirming remote git sync operation in Air-Gapped mode (TASK-030 / FEAT-SCR09-021).
+ */
+export interface RemoteSyncConfirmation {
+  remoteName: string;
+  remoteUrl: string;
+  targetBranch: string;
+  outgoingCommitsCount: number;
+  payloadBytesEstimate: number;
+  isGithub?: boolean;
+  branchesToPush?: string[];
+  setsUpstream?: boolean;
+}
+
+/**
+ * Outcome of remote git sync operation (TASK-030 / FEAT-SCR09-021).
+ */
+export interface SyncOperationResult {
+  success: boolean;
+  operation: string;
+  transferredBytes: number;
+  errorMessage?: string | null;
+}
+
+/**
+ * Kind of breakpoint in debugger (TASK-031 / FEAT-SCR10-018).
+ */
+export type BreakpointKind = 'standard' | 'conditional' | 'logpoint' | 'exception';
+
+/**
+ * Breakpoint entity for Monaco Gutter & DAP engine (TASK-031 / FEAT-SCR10-018).
+ */
+export interface DebugBreakpoint {
+  id: string;
+  projectId: string;
+  filePath: string;
+  lineNumber: number;
+  columnNumber?: number | null;
+  isEnabled: boolean;
+  kind: BreakpointKind;
+  conditionExpression?: string | null;
+  hitCondition?: string | null;
+  logMessage?: string | null;
+  isVerified: boolean;
+}
+
+/**
+ * Execution state of the DAP debugging session (TASK-031 / FEAT-SCR10-017).
+ */
+export type DapExecutionState =
+  | 'idle'
+  | 'launching'
+  | 'running'
+  | 'paused_on_breakpoint'
+  | 'paused_on_step'
+  | 'paused_on_exception'
+  | 'terminated';
+
+/**
+ * Live status of DAP debugging session (TASK-031 / FEAT-SCR10-017).
+ */
+export interface DapSessionStatus {
+  isActive: boolean;
+  state: DapExecutionState;
+  currentFile?: string | null;
+  currentLine?: number | null;
+  threadId?: number | null;
+  sessionName: string;
+  memoryUsedBytes: number;
+}
+
+/**
+ * Launch configuration profile for DAP session (TASK-031 / FEAT-SCR10-017).
+ */
+export interface DebugLaunchConfig {
+  id: string;
+  projectId: string;
+  name: string;
+  adapterType: 'node' | 'python' | 'lldb' | 'gdb';
+  requestType: 'launch' | 'attach';
+  program: string;
+  runtimeExecutable?: string | null;
+  runtimeArgs?: string[];
+  args?: string[];
+  cwd?: string;
+  port?: number | null;
+}
+
+/**
+ * Variable entity in DAP Scope (TASK-032 / FEAT-SCR10-019).
+ */
+export interface DapVariable {
+  name: string;
+  value: string;
+  varType?: string | null;
+  variablesReference: number;
+  indexedVariables?: number | null;
+  memoryReference?: string | null;
+}
+
+/**
+ * Scope category in DAP execution frame (TASK-032 / FEAT-SCR10-019).
+ */
+export interface DapScope {
+  name: string;
+  variablesReference: number;
+  expensive: boolean;
+}
+
+/**
+ * Stack frame in execution call stack (TASK-032 / FEAT-SCR10-020).
+ */
+export interface DapStackFrame {
+  id: number;
+  name: string;
+  sourcePath?: string | null;
+  line: number;
+  column: number;
+  isUserCode: boolean;
+}
+
+/**
+ * Thread in running debuggee process (TASK-032 / FEAT-SCR10-020).
+ */
+export interface DapThread {
+  id: number;
+  name: string;
+  isActive: boolean;
+}
+
+/**
+ * Inline Ghost Value annotation for Monaco Editor (TASK-032 / FEAT-SCR10-019).
+ */
+export interface GhostValueAnnotation {
+  lineNumber: number;
+  displayText: string;
+}
+
+/**
+ * User-defined Watch expression (TASK-032 / FEAT-SCR10-019).
+ */
+export interface WatchExpression {
+  id: string;
+  expression: string;
+  resultValue?: string | null;
+  resultType?: string | null;
+  errorMessage?: string | null;
+}
+
+/**
+ * Result of evaluating expression in Debug REPL (TASK-033 / FEAT-SCR10-021).
+ */
+export interface ReplEvaluateResult {
+  expression: string;
+  result: string;
+  resultType?: string | null;
+  variablesReference: number;
+  isError: boolean;
+  executionTimeMs: number;
+}
+
+/**
+ * Autocompletion suggestion item in Debug REPL (TASK-033 / FEAT-SCR10-021).
+ */
+export interface ReplCompletionItem {
+  label: string;
+  kind: string;
+  text?: string | null;
+}
+
+/**
+ * Snapshot of intercepted application crash / uncaught exception (TASK-033 / FEAT-SCR10-022).
+ */
+export interface CrashDiagnosticSnapshot {
+  id: string;
+  projectId: string;
+  sessionId: string;
+  exceptionType: string;
+  exceptionMessage: string;
+  filePath: string;
+  lineNumber: number;
+  stackTraceRaw: string;
+  localScopeSnapshot: Record<string, unknown>;
+  surroundingCode: string;
+  rootCauseAnalysis?: string | null;
+  proposedPatchDiff?: string | null;
+  checkpointId?: string | null;
+  createdAt: string;
+}
+
+/**
+ * Result of applying AI crash diagnostic fix patch (TASK-033 / FEAT-SCR10-022).
+ */
+export interface ApplyPatchResult {
+  success: boolean;
+  appliedFiles: string[];
+  message: string;
 }

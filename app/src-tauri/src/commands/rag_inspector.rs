@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::commands::indexer::{approximate_tokens, blob_to_vector, compute_embedding_768, cosine_similarity};
+use crate::commands::indexer::{
+    approximate_tokens, blob_to_vector, compute_embedding_768, cosine_similarity,
+};
 use crate::storage::db_manager::DatabaseManager;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,7 +204,17 @@ pub async fn cmd_rag_inspect_query(
             let content: String = row.get(7)?;
             let blob: Vec<u8> = row.get(8)?;
 
-            Ok((rowid, id, file_path, start_line, end_line, chunk_type, symbol_name, content, blob))
+            Ok((
+                rowid,
+                id,
+                file_path,
+                start_line,
+                end_line,
+                chunk_type,
+                symbol_name,
+                content,
+                blob,
+            ))
         })
         .map_err(|e| format!("Query map error: {e}"))?;
 
@@ -213,7 +225,9 @@ pub async fn cmd_rag_inspect_query(
         let vec_sim = cosine_similarity(&query_embedding, &emb);
         let fts_score = compute_keyword_match_rank(&query, &content);
 
-        all_chunks.push((rowid, id, path, s_line, e_line, n_type, sym, content, vec_sim, fts_score));
+        all_chunks.push((
+            rowid, id, path, s_line, e_line, n_type, sym, content, vec_sim, fts_score,
+        ));
     }
 
     // Rank by vector similarity
@@ -257,7 +271,11 @@ pub async fn cmd_rag_inspect_query(
         });
     }
 
-    results.sort_by(|a, b| b.rrf_score.partial_cmp(&a.rrf_score).unwrap_or(std::cmp::Ordering::Equal));
+    results.sort_by(|a, b| {
+        b.rrf_score
+            .partial_cmp(&a.rrf_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     if top_k > 0 && results.len() > top_k {
         results.truncate(top_k);
@@ -359,8 +377,7 @@ pub async fn cmd_rules_detect_conflicts(
             let (id_b, title_b, text_b, glob_b) = &rules[j];
 
             if let Some(c) = detect_rule_pair_conflict(
-                id_a, title_a, text_a, glob_a,
-                id_b, title_b, text_b, glob_b,
+                id_a, title_a, text_a, glob_a, id_b, title_b, text_b, glob_b,
             ) {
                 conflicts.push(c);
             }

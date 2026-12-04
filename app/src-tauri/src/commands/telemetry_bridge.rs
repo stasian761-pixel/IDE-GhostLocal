@@ -232,7 +232,8 @@ pub fn generate_unified_patch_impl(
     }
 
     if unified_patch_output.is_empty() {
-        unified_patch_output = "# Различия между снимком и рабочей директорией отсутствуют\n".to_string();
+        unified_patch_output =
+            "# Различия между снимком и рабочей директорией отсутствуют\n".to_string();
     }
 
     Ok(unified_patch_output)
@@ -277,14 +278,18 @@ pub fn export_git_commit_impl(
             }
             _ => format!(
                 "{:x}",
-                Sha256::digest(format!("{}:{}", payload.checkpoint_id, payload.commit_message).as_bytes())
+                Sha256::digest(
+                    format!("{}:{}", payload.checkpoint_id, payload.commit_message).as_bytes()
+                )
             ),
         }
     } else {
         // Synthetic deterministic commit hash for offline/air-gapped repo representation
         format!(
             "{:x}",
-            Sha256::digest(format!("{}:{}", payload.checkpoint_id, payload.commit_message).as_bytes())
+            Sha256::digest(
+                format!("{}:{}", payload.checkpoint_id, payload.commit_message).as_bytes()
+            )
         )
     };
 
@@ -364,10 +369,7 @@ pub async fn cmd_bridge_get_learned_rules(app: AppHandle) -> Result<Vec<LearnedR
 }
 
 #[tauri::command]
-pub async fn cmd_bridge_delete_learned_rule(
-    app: AppHandle,
-    rule_id: String,
-) -> Result<(), String> {
+pub async fn cmd_bridge_delete_learned_rule(app: AppHandle, rule_id: String) -> Result<(), String> {
     let db = app
         .try_state::<Arc<DatabaseManager>>()
         .ok_or_else(|| "DatabaseManager не инициализирован".to_string())?;

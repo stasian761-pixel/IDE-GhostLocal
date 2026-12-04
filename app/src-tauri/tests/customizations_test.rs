@@ -9,7 +9,10 @@ async fn test_customizations_list_scans_workspace() {
     let base_path = dir.path();
 
     // Create a mock skill: .agents/skills/my-super-skill/SKILL.md
-    let skill_dir = base_path.join(".agents").join("skills").join("my-super-skill");
+    let skill_dir = base_path
+        .join(".agents")
+        .join("skills")
+        .join("my-super-skill");
     std::fs::create_dir_all(&skill_dir).unwrap();
     let skill_content = r#"---
 name: my-super-skill
@@ -109,7 +112,10 @@ async fn test_customization_save_skill_creates_file_and_command() {
         .join("auto-cleaner")
         .join("SKILL.md");
 
-    assert!(expected_file.exists(), "Target SKILL.md file must exist on disk");
+    assert!(
+        expected_file.exists(),
+        "Target SKILL.md file must exist on disk"
+    );
 
     let saved_content = std::fs::read_to_string(&expected_file).unwrap();
     assert!(saved_content.contains("name: auto-cleaner"));
@@ -123,7 +129,10 @@ async fn test_customizations_list_parses_multiline_yaml_descriptions() {
     let base_path = dir.path();
 
     // Create a mock skill with `>-` multiline scalar
-    let skill_dir = base_path.join(".agents").join("skills").join("multiline-skill");
+    let skill_dir = base_path
+        .join(".agents")
+        .join("skills")
+        .join("multiline-skill");
     std::fs::create_dir_all(&skill_dir).unwrap();
     let skill_content = r#"---
 name: multiline-skill

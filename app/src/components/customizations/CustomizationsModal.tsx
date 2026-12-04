@@ -424,10 +424,13 @@ export const CustomizationsModal: React.FC<CustomizationsModalProps> = ({ isOpen
               <div className="rounded-xl border border-[#1E293B] bg-[#141B24]/60 p-4">
                 <div className="flex items-center gap-2 text-[#5BF0B8] mb-1">
                   <Sparkles className="h-4 w-4" />
-                  <span className="font-semibold text-sm">Каталог навыков и плагинов LocalGhost</span>
+                  <span className="font-semibold text-sm">
+                    Каталог навыков и плагинов LocalGhost
+                  </span>
                 </div>
                 <p className="text-xs text-[#94A3B8]">
-                  Все плагины и скиллы работают 100% Offline-First без передачи данных во внешнюю сеть.
+                  Все плагины и скиллы работают 100% Offline-First без передачи данных во внешнюю
+                  сеть.
                 </p>
               </div>
 
@@ -483,10 +486,7 @@ export const CustomizationsModal: React.FC<CustomizationsModalProps> = ({ isOpen
       <CustomizationFileViewerModal />
 
       {/* Create Skill Form Modal (Screenshot 2) */}
-      <CreateSkillModal
-        isOpen={isCreateSkillOpen}
-        onClose={() => setIsCreateSkillOpen(false)}
-      />
+      <CreateSkillModal isOpen={isCreateSkillOpen} onClose={() => setIsCreateSkillOpen(false)} />
     </dialog>
   );
 };

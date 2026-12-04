@@ -101,13 +101,19 @@ pub fn censor_secrets(text: &str) -> String {
     }
 
     // 6. Generic password/secret/token assignments: (password|token|secret|api_key) = "..."
-    if let Ok(re) = Regex::new(r#"(?i)(password|secret|token|api[_\-]?key)\s*([:=])\s*["']([^"']+)["']"#) {
+    if let Ok(re) =
+        Regex::new(r#"(?i)(password|secret|token|api[_\-]?key)\s*([:=])\s*["']([^"']+)["']"#)
+    {
         censored = re.replace_all(&censored, "$1$2\"[REDACTED]\"").to_string();
     }
 
     // 7. RSA/EC/OPENSSH Private Keys
-    if let Ok(re) = Regex::new(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----") {
-        censored = re.replace_all(&censored, "[REDACTED_PRIVATE_KEY]").to_string();
+    if let Ok(re) =
+        Regex::new(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----")
+    {
+        censored = re
+            .replace_all(&censored, "[REDACTED_PRIVATE_KEY]")
+            .to_string();
     }
 
     censored
@@ -189,7 +195,11 @@ pub fn parse_test_output(stdout: &str, stderr: &str) -> TestExecutionReport {
         let mut capturing = false;
 
         for line in combined.lines() {
-            if line.contains("FAIL") || line.contains("FAILED") || line.contains("AssertionError") || line.contains("panicked at") {
+            if line.contains("FAIL")
+                || line.contains("FAILED")
+                || line.contains("AssertionError")
+                || line.contains("panicked at")
+            {
                 capturing = true;
             }
             if capturing {
@@ -286,7 +296,12 @@ pub fn generate_subagent_fallback_code(prompt: &str) -> String {
     let p = prompt.to_lowercase();
     if p.contains("умнож") || p.contains("multiply") {
         "/**\n * Функция умножения двух чисел с валидацией.\n */\nexport function multiply(a: number, b: number): number {\n  if (typeof a !== 'number' || typeof b !== 'number' || Number.isNaN(a) || Number.isNaN(b)) {\n    throw new TypeError('Оба аргумента должны быть корректными числами');\n  }\n  return a * b;\n}\n".to_string()
-    } else if p.contains("сложен") || p.contains("слож") || p.contains("sum") || p.contains("add") || p.contains("плюс") {
+    } else if p.contains("сложен")
+        || p.contains("слож")
+        || p.contains("sum")
+        || p.contains("add")
+        || p.contains("плюс")
+    {
         "/**\n * Функция сложения двух чисел с валидацией типов.\n */\nexport function sum(a: number, b: number): number {\n  if (typeof a !== 'number' || typeof b !== 'number' || Number.isNaN(a) || Number.isNaN(b)) {\n    throw new TypeError('Оба аргумента должны быть валидными числами');\n  }\n  return a + b;\n}\n".to_string()
     } else if p.contains("делен") || p.contains("divide") {
         "/**\n * Функция деления с проверкой деления на ноль.\n */\nexport function divide(a: number, b: number): number {\n  if (typeof a !== 'number' || typeof b !== 'number') {\n    throw new TypeError('Параметры должны быть числами');\n  }\n  if (b === 0) {\n    throw new RangeError('Деление на ноль невозможно');\n  }\n  return a / b;\n}\n".to_string()
@@ -551,7 +566,10 @@ pub async fn cmd_pipeline_start(
                 )),
                 test_report: Some(report),
                 patch_diff: Some(generated_code),
-                explanation: Some("Код проверен, регрессий не выявлено. Готов к просмотру в Split Diff.".to_string()),
+                explanation: Some(
+                    "Код проверен, регрессий не выявлено. Готов к просмотру в Split Diff."
+                        .to_string(),
+                ),
             });
             break;
         } else if current_iteration < max_iterations {
@@ -583,7 +601,10 @@ pub async fn cmd_pipeline_start(
                 )),
                 test_report: Some(report),
                 patch_diff: None,
-                explanation: Some("Кодер не смог устранить ошибки за 2 итерации. Проверьте замечания Ревьюера.".to_string()),
+                explanation: Some(
+                    "Кодер не смог устранить ошибки за 2 итерации. Проверьте замечания Ревьюера."
+                        .to_string(),
+                ),
             });
             break;
         }

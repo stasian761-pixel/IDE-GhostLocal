@@ -119,7 +119,9 @@ export const useCustomizationsStore = create<CustomizationsState>((set, get) => 
     if (!registry) return undefined;
     const cleanCmd = command.startsWith('/') ? command : `/${command}`;
     return registry.skills_and_rules.find(
-      (item) => item.command.toLowerCase() === cleanCmd.toLowerCase() || item.name.toLowerCase() === command.toLowerCase(),
+      (item) =>
+        item.command.toLowerCase() === cleanCmd.toLowerCase() ||
+        item.name.toLowerCase() === command.toLowerCase(),
     );
   },
 }));

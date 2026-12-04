@@ -112,7 +112,10 @@ fn test_sync_rules_to_json_file_skips_private() {
 
     let content = std::fs::read_to_string(&json_path).unwrap();
     assert!(content.contains("Public rule"));
-    assert!(!content.contains("Private personal shortcut"), "Private rules must never leak to file");
+    assert!(
+        !content.contains("Private personal shortcut"),
+        "Private rules must never leak to file"
+    );
 }
 
 #[test]
@@ -144,13 +147,18 @@ fn test_database_rules_crud_operations() {
             1, 0, 0.95
         )",
         rusqlite::params![id, now],
-    ).unwrap();
+    )
+    .unwrap();
 
     // 2. Query rule
-    let mut stmt = conn.prepare("SELECT rule_code, title, priority, is_enabled FROM learned_rules WHERE id = ?1").unwrap();
-    let (code, title, priority, enabled): (String, String, String, i64) = stmt.query_row(rusqlite::params![id], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-    }).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT rule_code, title, priority, is_enabled FROM learned_rules WHERE id = ?1")
+        .unwrap();
+    let (code, title, priority, enabled): (String, String, String, i64) = stmt
+        .query_row(rusqlite::params![id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap();
 
     assert_eq!(code, "RUL-001");
     assert_eq!(title, "Запрет unwrap в Rust");
@@ -158,12 +166,32 @@ fn test_database_rules_crud_operations() {
     assert_eq!(enabled, 1);
 
     // 3. Toggle
-    conn.execute("UPDATE learned_rules SET is_enabled = 0 WHERE id = ?1", rusqlite::params![id]).unwrap();
-    let enabled_after: i64 = conn.query_row("SELECT is_enabled FROM learned_rules WHERE id = ?1", rusqlite::params![id], |r| r.get(0)).unwrap();
+    conn.execute(
+        "UPDATE learned_rules SET is_enabled = 0 WHERE id = ?1",
+        rusqlite::params![id],
+    )
+    .unwrap();
+    let enabled_after: i64 = conn
+        .query_row(
+            "SELECT is_enabled FROM learned_rules WHERE id = ?1",
+            rusqlite::params![id],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(enabled_after, 0);
 
     // 4. Soft delete
-    conn.execute("UPDATE learned_rules SET deleted_at = datetime('now') WHERE id = ?1", rusqlite::params![id]).unwrap();
-    let count: i64 = conn.query_row("SELECT count(*) FROM learned_rules WHERE deleted_at IS NULL", [], |r| r.get(0)).unwrap();
+    conn.execute(
+        "UPDATE learned_rules SET deleted_at = datetime('now') WHERE id = ?1",
+        rusqlite::params![id],
+    )
+    .unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM learned_rules WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 0);
 }

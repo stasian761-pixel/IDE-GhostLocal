@@ -1,4 +1,13 @@
-import { Activity, ChevronDown, Maximize2, Minimize2, Plus, TerminalSquare, X } from 'lucide-react';
+import {
+  Activity,
+  ChevronDown,
+  Maximize2,
+  Minimize2,
+  PlaySquare,
+  Plus,
+  TerminalSquare,
+  X,
+} from 'lucide-react';
 import type React from 'react';
 import { useState } from 'react';
 import { useTerminalStore } from '../../stores/terminalStore';
@@ -22,6 +31,7 @@ export const TerminalTabsHeader: React.FC = () => {
         {sessions.map((session) => {
           const isActive = session.id === activeSessionId;
           const isLogs = session.type === 'sidecar_logs';
+          const isRepl = session.type === 'repl';
 
           return (
             <div
@@ -43,6 +53,8 @@ export const TerminalTabsHeader: React.FC = () => {
             >
               {isLogs ? (
                 <Activity className="h-3.5 w-3.5 text-[#9B77F5] shrink-0" />
+              ) : isRepl ? (
+                <PlaySquare className="h-3.5 w-3.5 text-[#5BF0B8] shrink-0" />
               ) : (
                 <TerminalSquare className="h-3.5 w-3.5 text-[#5BF0B8] shrink-0" />
               )}
@@ -101,6 +113,17 @@ export const TerminalTabsHeader: React.FC = () => {
               >
                 <TerminalSquare className="h-3.5 w-3.5 text-[#5BF0B8]" />
                 PowerShell / ConPTY
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void createSession('repl', 'Debug REPL');
+                  setMenuOpen(false);
+                }}
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[#1a2330] hover:text-[#5BF0B8]"
+              >
+                <PlaySquare className="h-3.5 w-3.5 text-[#5BF0B8]" />
+                Debug REPL консоль
               </button>
               <button
                 type="button"

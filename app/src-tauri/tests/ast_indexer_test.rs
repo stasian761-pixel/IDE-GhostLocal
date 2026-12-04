@@ -1,7 +1,6 @@
 use localghost_core::commands::episodic::calculate_utility_score;
 use localghost_core::commands::indexer::{
-    chunk_source_code, compute_embedding_768, cosine_similarity,
-    detect_language, is_ignored_path,
+    chunk_source_code, compute_embedding_768, cosine_similarity, detect_language, is_ignored_path,
 };
 use localghost_core::commands::palette::extract_symbols_from_content;
 use localghost_core::commands::quick_open::fuzzy_match;

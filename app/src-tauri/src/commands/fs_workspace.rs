@@ -55,7 +55,9 @@ const EXCLUDED_DIRS: &[&str] = &[
 ];
 
 fn is_excluded_dir_name(name: &str) -> bool {
-    EXCLUDED_DIRS.iter().any(|&ex| ex.eq_ignore_ascii_case(name))
+    EXCLUDED_DIRS
+        .iter()
+        .any(|&ex| ex.eq_ignore_ascii_case(name))
 }
 
 /// Recursively builds a directory tree structure.
@@ -153,7 +155,9 @@ pub fn get_directory_tree_impl(
 ) -> Result<FileTreeNode, String> {
     let p = Path::new(root_path);
     if !p.exists() {
-        return Err(format!("Указанный корневой путь не существует: {root_path}"));
+        return Err(format!(
+            "Указанный корневой путь не существует: {root_path}"
+        ));
     }
     let depth = max_depth.unwrap_or(8);
     build_directory_tree(p, 0, depth)
@@ -166,8 +170,8 @@ pub fn read_file_impl(file_path: &str) -> Result<FileReadResult, String> {
         return Err(format!("Файл не существует: {file_path}"));
     }
 
-    let meta = std::fs::metadata(p)
-        .map_err(|e| format!("Не удалось получить метаданные файла: {e}"))?;
+    let meta =
+        std::fs::metadata(p).map_err(|e| format!("Не удалось получить метаданные файла: {e}"))?;
 
     if meta.len() > MAX_FILE_SIZE_BYTES {
         return Err(format!(
@@ -184,8 +188,7 @@ pub fn read_file_impl(file_path: &str) -> Result<FileReadResult, String> {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
-    let bytes = std::fs::read(p)
-        .map_err(|e| format!("Ошибка чтения содержимого файла: {e}"))?;
+    let bytes = std::fs::read(p).map_err(|e| format!("Ошибка чтения содержимого файла: {e}"))?;
 
     let content = String::from_utf8(bytes)
         .map_err(|e| format!("Файл содержит невалидный UTF-8 или бинарные данные: {e}"))?;
@@ -222,7 +225,8 @@ pub fn write_file_atomic_impl(payload: FileWritePayload) -> Result<u64, String> 
                 if let Ok(mtime) = meta.modified() {
                     if let Ok(d) = mtime.duration_since(std::time::UNIX_EPOCH) {
                         let current_mtime = d.as_millis() as u64;
-                        if current_mtime > expected && current_mtime.saturating_sub(expected) > 500 {
+                        if current_mtime > expected && current_mtime.saturating_sub(expected) > 500
+                        {
                             return Err(
                                 "ERR_STALE_FILE_CONFLICT: Файл был изменен другой программой на диске"
                                     .to_string(),
@@ -235,10 +239,7 @@ pub fn write_file_atomic_impl(payload: FileWritePayload) -> Result<u64, String> 
     }
 
     // Create temporary file in the same directory
-    let file_stem = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("code");
+    let file_stem = path.file_name().and_then(|n| n.to_str()).unwrap_or("code");
     let temp_name = format!(".{file_stem}.tmp.{}", Uuid::new_v4());
     let temp_path = parent.join(temp_name);
 
@@ -255,11 +256,7 @@ pub fn write_file_atomic_impl(payload: FileWritePayload) -> Result<u64, String> 
             MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
 
-        let from_wide: Vec<u16> = temp_path
-            .as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
+        let from_wide: Vec<u16> = temp_path.as_os_str().encode_wide().chain(Some(0)).collect();
         let to_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
 
         let success = unsafe {
@@ -273,7 +270,9 @@ pub fn write_file_atomic_impl(payload: FileWritePayload) -> Result<u64, String> 
         if success == 0 {
             let err = std::io::Error::last_os_error();
             let _ = std::fs::remove_file(&temp_path);
-            return Err(format!("MoveFileExW failed to atomically replace file: {err}"));
+            return Err(format!(
+                "MoveFileExW failed to atomically replace file: {err}"
+            ));
         }
     }
 
@@ -329,8 +328,7 @@ pub fn delete_path_impl(path: &str, _to_trash: bool) -> Result<bool, String> {
         std::fs::remove_dir_all(p)
             .map_err(|e| format!("Не удалось удалить директорию {path}: {e}"))?;
     } else {
-        std::fs::remove_file(p)
-            .map_err(|e| format!("Не удалось удалить файл {path}: {e}"))?;
+        std::fs::remove_file(p).map_err(|e| format!("Не удалось удалить файл {path}: {e}"))?;
     }
 
     Ok(true)
@@ -427,4 +425,3 @@ pub async fn cmd_dialog_pick_folder() -> Result<Option<String>, String> {
         None => Ok(None),
     }
 }
-

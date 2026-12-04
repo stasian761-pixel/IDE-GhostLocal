@@ -1,6 +1,6 @@
 # TASK-030: Сетевой шлюз удаленной синхронизации Git (Fetch, Pull, Push) с пре-коммит сканером секретов (защита от утечки токенов, паролей, приватных ключей) и ручным подтверждением исходящего трафика
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 4)  
+> **Статус:** ✅ DONE (Road Map 3.0 / Phase 4)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-09: Панель контроля версий Git GUI](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md), [SCR-01: Экран приветствия](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md), [SCR-07: Модальное окно настроек](file:///k:/New%20project%20IDE/docs/Screens/SCR-07-settings-modal.md)  
 > **Связанные фичи:** [FEAT-SCR09-021: Сетевой шлюз синхронизации и Pre-Commit сканер секретов](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR09-021-remote-sync-precommit-shield/README.md)  
@@ -189,30 +189,42 @@ interface SecretShieldState {
 - Проверка подтверждения сетевого шлюза: сетевой вызов не выполняется без передачи флага `confirmed: true`.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Сканирование diff на наличие секретов выполняется за $\le 15$ мс.
-- [ ] **AC-2:** При наличии в diff токенов OpenAI, AWS или приватных ключей коммит жестко блокируется с выводом номера строки.
-- [ ] **AC-3:** Команды Push/Pull/Fetch вызывают модальное окно подтверждения с указанием URL репозитория.
-- [ ] **AC-4:** Сразу по завершении синхронизации сетевой сокет закрывается, и восстанавливается статус полной изоляции.
-- [ ] **AC-5:** До явного подтверждения пользователя ни один байт не передается во внешнюю сеть.
+- [x] **AC-1:** Сканирование diff на наличие секретов выполняется за $\le 15$ мс.
+- [x] **AC-2:** При наличии в diff токенов OpenAI, AWS или приватных ключей коммит жестко блокируется с выводом номера строки.
+- [x] **AC-3:** Команды Push/Pull/Fetch вызывают модальное окно подтверждения с указанием URL репозитория.
+- [x] **AC-4:** Сразу по завершении синхронизации сетевой сокет закрывается, и восстанавливается статус полной изоляции.
+- [x] **AC-5:** До явного подтверждения пользователя ни один байт не передается во внешнюю сеть.
 
 ### 5.4. Требования к Evidence Ledger
 ```bash
 # Команды проверки
-cargo test --package localghost-core --test secret_scanner_test -- --nocapture
-bun run test src/stores/secretShieldStore.test.ts
-# Ожидаемый лог:
-# test test_openai_token_detection ... ok (blocked at line 14)
-# test test_shannon_entropy_detection ... ok (entropy: 5.12 bits)
-# ✓ secretShieldStore.test.ts (4 tests passed)
+cargo test --package localghost-core --test secret_shield_test -- --nocapture
+# running 8 tests
+# test test_mask_secret_snippet ... ok
+# test test_check_sensitive_filename ... ok
+# test test_shannon_entropy_calculation ... ok
+# test test_scan_line_for_token_patterns ... ok
+# test test_scan_staged_diff_blocks_env_file ... ok
+# test test_scan_staged_diff_blocks_openai_key ... ok
+# test test_scan_staged_diff_clean_workspace ... ok
+# test test_remote_sync_preparation_and_consent_enforcement ... ok
+# test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+npx vitest run src/components/git/SecretShieldAlertModal.test.tsx src/components/git/RemoteSyncConsentModal.test.tsx src/stores/gitStore.test.ts
+# ✓ src/stores/gitStore.test.ts (39 tests)
+# ✓ src/components/git/SecretShieldAlertModal.test.tsx (4 tests)
+# ✓ src/components/git/RemoteSyncConsentModal.test.tsx (5 tests)
+# Test Files  3 passed (3)
+#      Tests  48 passed (48)
 ```
 
 ---
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Реализован сканер секретов на Rust (regex + Shannon entropy).
-- [ ] Разработан сетевой шлюз контролируемой Git-синхронизации (Fetch/Pull/Push).
-- [ ] Внедрены модальные окна `SecretLeakAlertModal` и `RemoteSyncConfirmationModal`.
-- [ ] Доказано соблюдение NFR: время проверки $\le 15$ мс, немедленное закрытие сокетов.
-- [ ] Все тесты пройдены, документация [FEAT-SCR09-021](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR09-021-remote-sync-precommit-shield/README.md) синхронизирована.
-- [ ] Статус задачи переведен в `DONE`.
+- [x] Реализован сканер секретов на Rust (regex + Shannon entropy).
+- [x] Разработан сетевой шлюз контролируемой Git-синхронизации (Fetch/Pull/Push).
+- [x] Внедрены модальные окна `SecretShieldAlertModal` и `RemoteSyncConsentModal`.
+- [x] Доказано соблюдение NFR: время проверки $\le 15$ мс, немедленное закрытие сокетов.
+- [x] Все тесты пройдены, документация [FEAT-SCR09-021](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR09-021-remote-sync-precommit-shield/README.md) синхронизирована.
+- [x] Статус задачи переведен в `DONE`.

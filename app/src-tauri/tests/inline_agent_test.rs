@@ -92,7 +92,8 @@ fn test_resolve_single_context_file_security_and_traversal() {
     assert!(missing.is_none());
 
     // 3. Path traversal attack
-    let traversal_res = resolve_single_context_file(root, "@file:../../Windows/System32/drivers/etc/hosts");
+    let traversal_res =
+        resolve_single_context_file(root, "@file:../../Windows/System32/drivers/etc/hosts");
     // Either returns Err (Security violation) or None because canonical target escapes root or doesn't resolve
     if let Err(err_msg) = traversal_res {
         assert!(err_msg.contains("Security Violation"));

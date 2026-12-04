@@ -1,6 +1,6 @@
 # [FEAT-SCR02-005] Многовкладочный редактор кода Monaco и проводник файлов (Monaco Code Editor & Workspace Tree)
 
-> **Статус / Status:** Approved for V1 MVP  
+> **Статус / Status:** ✅ DEV_VERIFIED (V1 MVP)  
 > **Навигационная цепочка:** [SCR-01: Welcome Screen](../../Screens/SCR-01-welcome-screen.md) → [SCR-02: Main Workspace](../../Screens/SCR-02-main-workspace.md) → **FEAT-SCR02-005** → [FEAT-SCR02-006: Inline Agent](../FEAT-SCR02-006-inline-agent-overlay/README.md)  
 > **Трассировка / Traceability:** REQ-CORE-001 (Monaco Engine & File System) / [SCR-02](../../Screens/SCR-02-main-workspace.md) / [stack.md](../../Develop/Stack/stack.md)  
 
@@ -41,11 +41,11 @@
 
 ## 4. Критерии приемки (Acceptance Criteria)
 
-- [ ] **AC-1 (Производительность / Скорость):** Переключение между открытыми вкладками занимает $\le 16$ мс (60 FPS); холодное открытие файла до 5 МБ $\le 35$ мс.
-- [ ] **AC-2 (100% Offline-First / Автономность):** Подсветка синтаксиса, валидация и автодополнение работают полностью локально без облачных LSP.
-- [ ] **AC-3 (Корректность данных и дефолты):** При изменении файла на вкладке отображается индикатор `●`; нажатие `Ctrl+S` выполняет атомарную запись и сбрасывает маркер.
-- [ ] **AC-4 (Идемпотентность и безопасность):** Сохранение файла производится через атомарную операцию Rust `tempfile + rename`, исключая повреждение данных.
-- [ ] **AC-5 (Обработка ошибок и Recovery):** При закрытии вкладки с несохраненным текстом (`Ctrl+W`) выводится диалог подтверждения (*«Сохранить / Не сохранять / Отмена»*).
+- [x] **AC-1 (Производительность / Скорость):** Переключение между открытыми вкладками занимает $\le 16$ мс (60 FPS); холодное открытие файла до 5 МБ $\le 35$ мс.
+- [x] **AC-2 (100% Offline-First / Автономность):** Подсветка синтаксиса, валидация и автодополнение работают полностью локально без облачных LSP.
+- [x] **AC-3 (Корректность данных и дефолты):** При изменении файла на вкладке отображается индикатор `●`; глобальный перехват `Ctrl+S` (capture-фаза, раскладки EN `KeyS`/`s` и RU `ы`) выполняет атомарную запись, сбрасывает маркер и автоматически обновляет статус Git (`useGitStore.loadRepoStatus`).
+- [x] **AC-4 (Идемпотентность и безопасность):** Сохранение файла производится через атомарную операцию Rust `tempfile + rename` (`cmd_fs_write_file_atomic`) с защитой от сдвига `mtime` (`writeTabWithStaleRecovery` в `workspaceStore.ts`: автоповтор записи, если содержимое диска совпадает с `savedContent`), а создание файлов/папок защищено от Path Traversal (`..`, `.`, `:`).
+- [x] **AC-5 (Обработка ошибок и Recovery):** При закрытии вкладки с несохраненным текстом (`Ctrl+W`) выводится диалог подтверждения (*«Сохранить / Не сохранять / Отмена»*); при реальном внешнем конфликте (`ERR_STALE_FILE_CONFLICT`) в проводнике отображается баннер с кнопками **«Перезаписать»** (`saveActiveFile(true)`) и **«С диска»** (`reloadOpenTabs()`).
 
 ---
 
@@ -62,9 +62,10 @@
 
 ## 6. Бизнес-правила и эргономика (Business Rules & Ergonomics)
 
-1. **Лимит активных вкладок:** Максимум 20 одновременно удерживаемых в памяти вкладок; при превышении активируется виртуализация.
-2. **Формат строк:** Символы перевода строк (CRLF / LF) сохраняются в оригинальном формате; автоопределение кодировки — UTF-8.
-3. **Эргономика проводника:** Горячая клавиша `Ctrl+B` плавно сворачивает панель; контекстное меню дерева файлов имеет тач-таргеты строк $\ge 28$ px.
+1. **Лимит активных вкладок:** Максимум 20 одновременно удерживаемых в памяти вкладок; при превышении активируется LRU-вытеснение чистых вкладок и виртуализация дерева (`@tanstack/react-virtual`).
+2. **Формат строк и глобальный `Ctrl+S`:** Символы перевода строк (CRLF / LF) сохраняются в оригинальном формате; кодировка — UTF-8. Глобальный слушатель `Ctrl+S` в capture-фазе поддерживает латинскую и русскую раскладки (`KeyS` / `s` / `ы`), защищен от параллельной двойной записи (`isSavingActiveFile`) и автоматически обновляет статус Git после записи.
+3. **Умное разрешение `ERR_STALE_FILE_CONFLICT`:** Helper `writeTabWithStaleRecovery` в `workspaceStore.ts` при расхождении `mtime` (например, после `git checkout` или антивируса) сверяет содержимое диска с `tab.savedContent` и при идентичности выполняет прозрачный автоповтор записи; при реальном изменении файла другой программой активируется `staleConflictTabId` и баннер с кнопками **«Перезаписать»** (`saveActiveFile(true)`) и **«С диска»** (`reloadOpenTabs()`).
+4. **Создание файлов и папок из проводника:** Инлайн-инпут `FileTreeCreateInput` поддерживает кнопки подтверждения (`✓`) и отмены (`✕`), пустая папка отображает кнопки «Создать файл» и «Создать папку», на строках папок при наведении/фокусе доступны иконки создания внутри папки, вновь созданный файл автоматически открывается в Monaco Editor, а имена проверяются на Path Traversal.
 
 > 📄 *Полная спецификация модели буферов Monaco, IPC-команд Rust и дерева файлов:* [→ detail-monaco-editor-core.md](./detail-monaco-editor-core.md)
 
@@ -74,9 +75,10 @@
 
 | Действие | Метод / Операция | Эндпоинт / Команда Tauri | Спецификация |
 |---|---|---|---|
-| Чтение структуры папки | Tauri Command `read_directory_tree` | Rust fs traversal | [→ detail-monaco-editor-core.md](./detail-monaco-editor-core.md) |
-| Чтение содержимого файла | Tauri Command `read_file_content` | Rust `std::fs::read` | [→ detail-monaco-editor-core.md](./detail-monaco-editor-core.md) |
-| Атомарная запись файла | Tauri Command `write_file_atomic` | Rust tempfile + rename | [→ detail-monaco-editor-core.md](./detail-monaco-editor-core.md) |
+| Чтение структуры папки | Tauri Command `cmd_fs_get_directory_tree` (алиас `cmd_fs_read_tree`) | Rust fs traversal | [→ detail-monaco-editor-core.md](./detail-monaco-editor-core.md) |
+| Чтение содержимого файла | Tauri Command `cmd_fs_read_file` | Rust `std::fs::read` | [→ detail-monaco-editor-core.md](./detail-monaco-editor-core.md) |
+| Атомарная запись файла | Tauri Command `cmd_fs_write_file_atomic` | Rust tempfile + rename + `mtime` guard | [→ detail-monaco-editor-core.md](./detail-monaco-editor-core.md) |
+| Создание файла или папки | Tauri Command `cmd_fs_create_file` (`isDir` / `cmd_fs_create_dir`) | Rust fs create + Path Traversal Guard | [→ detail-monaco-editor-core.md](./detail-monaco-editor-core.md) |
 | Подписка на изменения ФС | Tauri Event `fs:file-changed` | Rust `notify` crate | [→ detail-monaco-editor-core.md](./detail-monaco-editor-core.md) |
 
 ---

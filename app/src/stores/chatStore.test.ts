@@ -322,7 +322,8 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
           command: '/stack-selector',
           scope: 'Workspace',
           kind: 'skill',
-          description: 'Анализ требований, выбор и валидация архитектурного стека с учетом NFR и Road Map 3.0',
+          description:
+            'Анализ требований, выбор и валидация архитектурного стека с учетом NFR и Road Map 3.0',
           path: '/test/project/.agents/skills/stack-selector/SKILL.md',
         };
       }
@@ -351,7 +352,9 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
     expect(systemReply.content).toContain('Сводка навыка (Summary)');
 
     // File should be opened in Monaco Editor workspace tabs!
-    expect(useWorkspaceStore.getState().openTabs.some((t) => t.filePath.includes('SKILL.md'))).toBe(true);
+    expect(useWorkspaceStore.getState().openTabs.some((t) => t.filePath.includes('SKILL.md'))).toBe(
+      true,
+    );
 
     // Pipeline must NOT be started!
     expect(invoke).not.toHaveBeenCalledWith('cmd_pipeline_start', expect.anything());

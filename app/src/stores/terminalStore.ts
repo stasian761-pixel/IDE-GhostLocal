@@ -17,7 +17,7 @@ export interface TerminalState {
   setPanelHeight: (height: number) => void;
   toggleMaximize: () => void;
   createSession: (
-    type?: 'terminal' | 'sidecar_logs',
+    type?: 'terminal' | 'sidecar_logs' | 'repl',
     title?: string,
     cwd?: string,
   ) => Promise<string>;
@@ -35,6 +35,12 @@ const DEFAULT_SESSIONS: TerminalSession[] = [
     id: 'term-1',
     title: 'Терминал 1',
     type: 'terminal',
+    isRunning: true,
+  },
+  {
+    id: 'debug-repl',
+    title: 'Debug REPL',
+    type: 'repl',
     isRunning: true,
   },
   {

@@ -12,8 +12,8 @@ fn test_end_to_end_instant_rollback_and_safe_undo_guarantee() {
     let app_dir = tempdir().expect("Failed to create app temp dir");
     let proj_dir = tempdir().expect("Failed to create project temp dir");
 
-    let db = DatabaseManager::init(app_dir.path().to_path_buf())
-        .expect("DatabaseManager init failed");
+    let db =
+        DatabaseManager::init(app_dir.path().to_path_buf()).expect("DatabaseManager init failed");
     db.attach_project(proj_dir.path())
         .expect("attach_project failed");
 
@@ -35,13 +35,8 @@ fn test_end_to_end_instant_rollback_and_safe_undo_guarantee() {
     fs::write(&file_path, "export const state = 'v2_corrupted_by_ai';").unwrap();
 
     // 3. Perform instant rollback to cp1
-    let rollback_result = rollback_instant_impl(
-        &db,
-        Some(cp1.id.clone()),
-        None,
-        None::<fn(&_)>,
-    )
-    .expect("Instant rollback failed");
+    let rollback_result = rollback_instant_impl(&db, Some(cp1.id.clone()), None, None::<fn(&_)>)
+        .expect("Instant rollback failed");
 
     assert!(rollback_result.success);
     assert_eq!(rollback_result.restored_files_count, 1);
@@ -75,8 +70,8 @@ fn test_lifo_instant_rollback_defaults_to_latest_non_safety_checkpoint() {
     let app_dir = tempdir().expect("Failed to create app temp dir");
     let proj_dir = tempdir().expect("Failed to create project temp dir");
 
-    let db = DatabaseManager::init(app_dir.path().to_path_buf())
-        .expect("DatabaseManager init failed");
+    let db =
+        DatabaseManager::init(app_dir.path().to_path_buf()).expect("DatabaseManager init failed");
     db.attach_project(proj_dir.path())
         .expect("attach_project failed");
 
@@ -126,8 +121,8 @@ fn test_single_file_rollback() {
     let app_dir = tempdir().expect("Failed to create app temp dir");
     let proj_dir = tempdir().expect("Failed to create project temp dir");
 
-    let db = DatabaseManager::init(app_dir.path().to_path_buf())
-        .expect("DatabaseManager init failed");
+    let db =
+        DatabaseManager::init(app_dir.path().to_path_buf()).expect("DatabaseManager init failed");
     db.attach_project(proj_dir.path())
         .expect("attach_project failed");
 

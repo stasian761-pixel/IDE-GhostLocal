@@ -85,14 +85,15 @@ pub async fn cmd_episodic_get_events(
             let correction_text: String = row.get(3)?;
             let created_at: String = row.get(4)?;
 
-            let snapshot: ContextSnapshot = serde_json::from_str(&snapshot_json).unwrap_or(ContextSnapshot {
-                rule_id: None,
-                rule_title: None,
-                source_type: "manual".to_string(),
-                source_ref: None,
-                details: correction_text,
-                utility_delta: 0,
-            });
+            let snapshot: ContextSnapshot =
+                serde_json::from_str(&snapshot_json).unwrap_or(ContextSnapshot {
+                    rule_id: None,
+                    rule_title: None,
+                    source_type: "manual".to_string(),
+                    source_ref: None,
+                    details: correction_text,
+                    utility_delta: 0,
+                });
 
             Ok(EpisodicEventDto {
                 id,
@@ -217,12 +218,20 @@ pub async fn cmd_rules_vote(
 
     // Record episodic event
     let event = EpisodicEventInput {
-        event_type: if is_upvote { "rule_upvoted".to_string() } else { "rule_downvoted".to_string() },
+        event_type: if is_upvote {
+            "rule_upvoted".to_string()
+        } else {
+            "rule_downvoted".to_string()
+        },
         rule_id: Some(rule_id.clone()),
         rule_title: None,
         source_type: "manual".to_string(),
         source_ref: None,
-        details: if is_upvote { "Пользователь повысил приоритет правила (+1 upvote)".to_string() } else { "Пользователь понизил полезность правила (+1 downvote)".to_string() },
+        details: if is_upvote {
+            "Пользователь повысил приоритет правила (+1 upvote)".to_string()
+        } else {
+            "Пользователь понизил полезность правила (+1 downvote)".to_string()
+        },
         utility_delta: if is_upvote { 1 } else { -1 },
     };
     let _ = cmd_episodic_record_event(db_manager.clone(), project_id.clone(), event).await;
@@ -251,8 +260,13 @@ pub async fn cmd_rules_sync_git(
     let all_rules = cmd_rules_list(db_manager, project_id, None, None).await?;
     sync_rules_to_file(&active_dir, &all_rules)?;
 
-    let msg = commit_message.unwrap_or_else(|| "docs(rules): update learned_rules.json".to_string());
+    let msg =
+        commit_message.unwrap_or_else(|| "docs(rules): update learned_rules.json".to_string());
     let path_str = active_dir.join(".localghost").join("learned_rules.json");
 
-    Ok(format!("Правила успешно синхронизированы в файл '{}'. Подготовлено сообщение коммита: '{}'", path_str.display(), msg))
+    Ok(format!(
+        "Правила успешно синхронизированы в файл '{}'. Подготовлено сообщение коммита: '{}'",
+        path_str.display(),
+        msg
+    ))
 }

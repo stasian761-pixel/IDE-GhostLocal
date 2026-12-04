@@ -1,13 +1,4 @@
-import {
-  AlertTriangle,
-  BookOpen,
-  Brain,
-  Cpu,
-  Database,
-  History,
-  Sliders,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, BookOpen, Brain, Cpu, Database, History, Sliders, X } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import { useRagInspectorStore } from '../../stores/ragInspectorStore';

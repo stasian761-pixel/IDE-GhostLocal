@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCustomizationsStore } from './customizationsStore';
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -114,7 +114,11 @@ describe('useCustomizationsStore', () => {
 
     vi.mocked(invoke)
       .mockResolvedValueOnce(mockCreated) // for cmd_customization_save_skill
-      .mockResolvedValueOnce({ skills_and_rules: [mockCreated], custom_agents: [], plugins_count: 0 }); // for fetchCustomizations
+      .mockResolvedValueOnce({
+        skills_and_rules: [mockCreated],
+        custom_agents: [],
+        plugins_count: 0,
+      }); // for fetchCustomizations
 
     const res = await useCustomizationsStore
       .getState()

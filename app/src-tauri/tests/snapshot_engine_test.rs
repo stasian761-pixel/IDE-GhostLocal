@@ -10,14 +10,16 @@ use localghost_core::storage::zstd_engine::ZstdCompressionEngine;
 
 #[test]
 fn test_zstd_level_3_roundtrip_compression() {
-    let source_data = b"LocalGhost IDE Atomic Checkpoint Engine Zstandard Level 3 Compression SLA Test Data. ".repeat(100);
-    let compressed = ZstdCompressionEngine::compress(&source_data)
-        .expect("Zstd compression should succeed");
+    let source_data =
+        b"LocalGhost IDE Atomic Checkpoint Engine Zstandard Level 3 Compression SLA Test Data. "
+            .repeat(100);
+    let compressed =
+        ZstdCompressionEngine::compress(&source_data).expect("Zstd compression should succeed");
     assert!(!compressed.is_empty());
     assert!(compressed.len() < source_data.len());
 
-    let decompressed = ZstdCompressionEngine::decompress(&compressed)
-        .expect("Zstd decompression should succeed");
+    let decompressed =
+        ZstdCompressionEngine::decompress(&compressed).expect("Zstd decompression should succeed");
     assert_eq!(decompressed, source_data);
 }
 
@@ -26,8 +28,8 @@ fn test_create_checkpoint_and_sqlite_persistence() {
     let app_dir = tempdir().expect("Failed to create app temp dir");
     let proj_dir = tempdir().expect("Failed to create project temp dir");
 
-    let db = DatabaseManager::init(app_dir.path().to_path_buf())
-        .expect("DatabaseManager init failed");
+    let db =
+        DatabaseManager::init(app_dir.path().to_path_buf()).expect("DatabaseManager init failed");
     db.attach_project(proj_dir.path())
         .expect("attach_project failed");
 
@@ -41,14 +43,11 @@ fn test_create_checkpoint_and_sqlite_persistence() {
     let payload = CreateCheckpointPayload {
         message: "Начальный снимок проекта".to_string(),
         trigger_type: "manual".to_string(),
-        files: vec![
-            "src/main.rs".to_string(),
-            "README.md".to_string(),
-        ],
+        files: vec!["src/main.rs".to_string(), "README.md".to_string()],
     };
 
-    let checkpoint = create_checkpoint_impl(&db, payload)
-        .expect("create_checkpoint_impl should succeed");
+    let checkpoint =
+        create_checkpoint_impl(&db, payload).expect("create_checkpoint_impl should succeed");
 
     assert_eq!(checkpoint.total_files, 2);
     assert!(checkpoint.compressed_size_bytes > 0);
@@ -76,8 +75,8 @@ fn test_large_file_filter_above_50mb() {
     let app_dir = tempdir().expect("Failed to create app temp dir");
     let proj_dir = tempdir().expect("Failed to create project temp dir");
 
-    let db = DatabaseManager::init(app_dir.path().to_path_buf())
-        .expect("DatabaseManager init failed");
+    let db =
+        DatabaseManager::init(app_dir.path().to_path_buf()).expect("DatabaseManager init failed");
     db.attach_project(proj_dir.path())
         .expect("attach_project failed");
 
@@ -93,8 +92,8 @@ fn test_large_file_filter_above_50mb() {
         files: vec!["dataset.bin".to_string()],
     };
 
-    let checkpoint = create_checkpoint_impl(&db, payload)
-        .expect("Snapshot should succeed for large file");
+    let checkpoint =
+        create_checkpoint_impl(&db, payload).expect("Snapshot should succeed for large file");
 
     assert_eq!(checkpoint.total_files, 1);
     assert_eq!(checkpoint.compressed_size_bytes, 0);

@@ -34,7 +34,7 @@ describe('AdaptiveMemoryModal Component (SCR-06 / FEAT-SCR06-011..016)', () => {
 
   it('does not render when isOpen is false', () => {
     const { container } = render(
-      <AdaptiveMemoryModal isOpen={false} onClose={vi.fn()} projectId="test-proj" />
+      <AdaptiveMemoryModal isOpen={false} onClose={vi.fn()} projectId="test-proj" />,
     );
     expect(container.firstChild).toBeNull();
   });
@@ -43,17 +43,17 @@ describe('AdaptiveMemoryModal Component (SCR-06 / FEAT-SCR06-011..016)', () => {
     render(<AdaptiveMemoryModal isOpen={true} onClose={vi.fn()} projectId="test-proj" />);
 
     expect(
-      screen.getByText('БАЗА ЗНАНИЙ И АДАПТИВНАЯ ПАМЯТЬ', { exact: false })
+      screen.getByText('БАЗА ЗНАНИЙ И АДАПТИВНАЯ ПАМЯТЬ', { exact: false }),
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Вкладка: Правила и привычки' })).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Вкладка: Векторный AST-индекс' })
+      screen.getByRole('button', { name: 'Вкладка: Векторный AST-индекс' }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Вкладка: RAG-инспектор и токены' })
+      screen.getByRole('button', { name: 'Вкладка: RAG-инспектор и токены' }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Вкладка: Журнал автообучения' })
+      screen.getByRole('button', { name: 'Вкладка: Журнал автообучения' }),
     ).toBeInTheDocument();
   });
 
@@ -69,7 +69,7 @@ describe('AdaptiveMemoryModal Component (SCR-06 / FEAT-SCR06-011..016)', () => {
     expect(
       screen.getByText('Семантический AST-векторизатор и база знаний', {
         exact: false,
-      })
+      }),
     ).toBeInTheDocument();
 
     // Click Chronicle tab
@@ -81,7 +81,7 @@ describe('AdaptiveMemoryModal Component (SCR-06 / FEAT-SCR06-011..016)', () => {
     expect(
       screen.getByText('Журнал автообучения и эпизодическая хроника', {
         exact: false,
-      })
+      }),
     ).toBeInTheDocument();
   });
 

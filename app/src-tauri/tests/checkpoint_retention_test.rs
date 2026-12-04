@@ -2,8 +2,8 @@ use std::fs;
 use tempfile::tempdir;
 
 use localghost_core::commands::checkpoint_timeline::{
-    delete_single_impl, get_checkpoints_page_impl, get_storage_stats_impl, run_retention_prune_impl,
-    toggle_pin_impl, RetentionPolicyConfig,
+    delete_single_impl, get_checkpoints_page_impl, get_storage_stats_impl,
+    run_retention_prune_impl, toggle_pin_impl, RetentionPolicyConfig,
 };
 use localghost_core::commands::snapshot_rollback::{
     create_checkpoint_impl, CreateCheckpointPayload,
@@ -15,8 +15,8 @@ fn test_checkpoints_pagination_and_search() {
     let app_dir = tempdir().expect("Failed to create app temp dir");
     let proj_dir = tempdir().expect("Failed to create project temp dir");
 
-    let db = DatabaseManager::init(app_dir.path().to_path_buf())
-        .expect("DatabaseManager init failed");
+    let db =
+        DatabaseManager::init(app_dir.path().to_path_buf()).expect("DatabaseManager init failed");
     db.attach_project(proj_dir.path())
         .expect("attach_project failed");
 
@@ -81,8 +81,8 @@ fn test_toggle_pin_protects_from_retention_prune() {
     let app_dir = tempdir().expect("Failed to create app temp dir");
     let proj_dir = tempdir().expect("Failed to create project temp dir");
 
-    let db = DatabaseManager::init(app_dir.path().to_path_buf())
-        .expect("DatabaseManager init failed");
+    let db =
+        DatabaseManager::init(app_dir.path().to_path_buf()).expect("DatabaseManager init failed");
     db.attach_project(proj_dir.path())
         .expect("attach_project failed");
 
@@ -123,13 +123,20 @@ fn test_toggle_pin_protects_from_retention_prune() {
 
     // Check remaining items:
     // Pinned checkpoint MUST still exist!
-    let page = get_checkpoints_page_impl(&conn, 1, 10, None, None, None).expect("Page query failed");
+    let page =
+        get_checkpoints_page_impl(&conn, 1, 10, None, None, None).expect("Page query failed");
     let found_pinned = page.iter().any(|c| c.id == *pinned_id && c.is_pinned);
-    assert!(found_pinned, "Pinned checkpoint must be preserved during retention prune!");
+    assert!(
+        found_pinned,
+        "Pinned checkpoint must be preserved during retention prune!"
+    );
 
     // The latest checkpoint (ids[3]) must also still exist!
     let found_latest = page.iter().any(|c| c.id == ids[3]);
-    assert!(found_latest, "Latest checkpoint must NEVER be deleted during prune!");
+    assert!(
+        found_latest,
+        "Latest checkpoint must NEVER be deleted during prune!"
+    );
 }
 
 #[test]
@@ -137,8 +144,8 @@ fn test_retention_prune_by_count_and_age() {
     let app_dir = tempdir().expect("Failed to create app temp dir");
     let proj_dir = tempdir().expect("Failed to create project temp dir");
 
-    let db = DatabaseManager::init(app_dir.path().to_path_buf())
-        .expect("DatabaseManager init failed");
+    let db =
+        DatabaseManager::init(app_dir.path().to_path_buf()).expect("DatabaseManager init failed");
     db.attach_project(proj_dir.path())
         .expect("attach_project failed");
 
@@ -182,8 +189,8 @@ fn test_cannot_delete_pinned_but_can_delete_latest_or_unpinned() {
     let app_dir = tempdir().expect("Failed to create app temp dir");
     let proj_dir = tempdir().expect("Failed to create project temp dir");
 
-    let db = DatabaseManager::init(app_dir.path().to_path_buf())
-        .expect("DatabaseManager init failed");
+    let db =
+        DatabaseManager::init(app_dir.path().to_path_buf()).expect("DatabaseManager init failed");
     db.attach_project(proj_dir.path())
         .expect("attach_project failed");
 
@@ -233,14 +240,19 @@ fn test_cannot_delete_pinned_but_can_delete_latest_or_unpinned() {
 
     // 2. Attempt to delete latest unpinned cp3 -> must succeed per user requirement
     let ok_latest = delete_single_impl(&mut conn, &cp3.id);
-    assert!(ok_latest.is_ok(), "delete latest failed: {:?}", ok_latest.as_ref().err());
+    assert!(
+        ok_latest.is_ok(),
+        "delete latest failed: {:?}",
+        ok_latest.as_ref().err()
+    );
 
     // 3. Delete middle unpinned cp2 -> must succeed
     let ok_delete = delete_single_impl(&mut conn, &cp2.id);
     assert!(ok_delete.is_ok());
 
     // 4. Verify storage stats (only pinned cp1 remains)
-    let stats = get_storage_stats_impl(&conn, Some(proj_dir.path())).expect("get_storage_stats failed");
+    let stats =
+        get_storage_stats_impl(&conn, Some(proj_dir.path())).expect("get_storage_stats failed");
     assert_eq!(stats.total_checkpoints_count, 1);
     assert_eq!(stats.total_pinned_count, 1);
     assert_eq!(stats.storage_health, "normal");

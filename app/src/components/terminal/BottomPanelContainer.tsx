@@ -1,6 +1,8 @@
 import type React from 'react';
 import { useCallback, useEffect, useRef } from 'react';
+import { useAppStore } from '../../stores/appStore';
 import { useTerminalStore } from '../../stores/terminalStore';
+import { DebugReplConsole } from '../debugger/DebugReplConsole';
 import { PtyTerminal } from './PtyTerminal';
 import { SidecarLogsView } from './SidecarLogsView';
 import { TerminalTabsHeader } from './TerminalTabsHeader';
@@ -104,6 +106,8 @@ export const BottomPanelContainer: React.FC<BottomPanelContainerProps> = ({
         {activeSession ? (
           activeSession.type === 'sidecar_logs' ? (
             <SidecarLogsView />
+          ) : activeSession.type === 'repl' ? (
+            <DebugReplConsole projectId={useAppStore.getState().activeProjectId || 'default'} />
           ) : (
             <PtyTerminal
               key={activeSession.id}
@@ -113,7 +117,7 @@ export const BottomPanelContainer: React.FC<BottomPanelContainerProps> = ({
           )
         ) : (
           <div className="flex flex-1 items-center justify-center h-full text-xs text-slate-500">
-            Нет активных сессий терминала
+            Нет активных сессий
           </div>
         )}
       </div>

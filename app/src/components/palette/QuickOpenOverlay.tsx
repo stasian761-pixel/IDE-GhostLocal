@@ -39,6 +39,20 @@ export const QuickOpenOverlay: React.FC<QuickOpenOverlayProps> = ({
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const openContextRef = useRef({
+    projectId,
+    query,
+    activeFileContent,
+    activeFilePath,
+    setQuery,
+  });
+  openContextRef.current = {
+    projectId,
+    query,
+    activeFileContent,
+    activeFilePath,
+    setQuery,
+  };
 
   // Focus and select input once when modal opens (do not re-run on query changes)
   useEffect(() => {
@@ -47,15 +61,17 @@ export const QuickOpenOverlay: React.FC<QuickOpenOverlayProps> = ({
         inputRef.current?.focus();
         inputRef.current?.select();
       }, 30);
-      setQuery(projectId, query, activeFileContent, activeFilePath);
+      const ctx = openContextRef.current;
+      ctx.setQuery(ctx.projectId, ctx.query, ctx.activeFileContent, ctx.activeFilePath);
       return () => clearTimeout(timer);
     }
-  }, [isOpen]); // Only trigger when modal opens or closes
+  }, [isOpen]);
 
   // Handle active items list count
   let currentItemsCount = 0;
   if (mode === 'files') currentItemsCount = (fileResults ?? []).length;
-  else if (mode === 'commands' || mode === 'slash') currentItemsCount = (commandResults ?? []).length;
+  else if (mode === 'commands' || mode === 'slash')
+    currentItemsCount = (commandResults ?? []).length;
   else if (mode === 'symbols') currentItemsCount = (symbolResults ?? []).length;
   else if (mode === 'checkpoints') currentItemsCount = (checkpointResults ?? []).length;
   else if (mode === 'rag') currentItemsCount = (ragResults ?? []).length;

@@ -13,6 +13,9 @@ pub mod supervisor;
 pub mod telemetry;
 pub mod terminal;
 
+use commands::ai_commit::{
+    cmd_git_cancel_commit_generation, cmd_git_commit, cmd_git_generate_commit_message,
+};
 use commands::app_lifecycle::{cmd_get_app_info, cmd_minimize_to_tray, cmd_quit_application};
 use commands::benchmark::cmd_run_smoke_benchmark;
 use commands::checkpoint_timeline::{
@@ -21,6 +24,21 @@ use commands::checkpoint_timeline::{
 };
 use commands::customizations::{
     cmd_customization_read_file, cmd_customization_save_skill, cmd_customizations_list,
+};
+use commands::dap_engine::{
+    cmd_dap_get_breakpoints, cmd_dap_get_launch_configs, cmd_dap_pause, cmd_dap_resume,
+    cmd_dap_save_launch_config, cmd_dap_set_breakpoints, cmd_dap_start_session, cmd_dap_step_into,
+    cmd_dap_step_out, cmd_dap_step_over, cmd_dap_stop_session,
+};
+use commands::dap_inspector::{
+    cmd_dap_delete_watch_expression, cmd_dap_evaluate_watch, cmd_dap_get_ghost_values,
+    cmd_dap_get_scopes, cmd_dap_get_stack_trace, cmd_dap_get_threads, cmd_dap_get_variables,
+    cmd_dap_get_watch_expressions, cmd_dap_save_watch_expression,
+};
+use commands::dap_repl_crash::{
+    cmd_dap_analyze_crash_with_ai, cmd_dap_apply_crash_patch, cmd_dap_get_crash_diagnostics,
+    cmd_dap_intercept_crash, cmd_dap_repl_evaluate, cmd_dap_repl_get_completions,
+    cmd_dap_save_crash_rule,
 };
 use commands::diff_viewer::{
     cmd_diff_apply_full, cmd_diff_apply_selected_hunks, cmd_diff_compute_hunks,
@@ -32,7 +50,22 @@ use commands::fs_workspace::{
     cmd_dialog_pick_files, cmd_dialog_pick_folder, cmd_fs_create_file, cmd_fs_delete_path,
     cmd_fs_get_directory_tree, cmd_fs_read_file, cmd_fs_rename_path, cmd_fs_write_file_atomic,
 };
+use commands::git_graph::{
+    cmd_git_add_remote, cmd_git_checkout, cmd_git_create_branch, cmd_git_delete_branch,
+    cmd_git_explain_commit, cmd_git_get_branches, cmd_git_get_commit_details,
+    cmd_git_get_commit_graph, cmd_git_get_file_head_content, cmd_git_get_remotes,
+    cmd_git_remove_remote,
+};
+use commands::git_merge::{
+    cmd_git_abort_merge, cmd_git_ai_resolve_conflict, cmd_git_complete_conflict_resolution,
+    cmd_git_get_conflict_data, cmd_git_merge_branch, cmd_git_resolve_conflict_hunk,
+    cmd_git_verify_merge_tests,
+};
 use commands::git_ops::{cmd_git_action, cmd_git_checkout_branch, cmd_git_get_branches_info};
+use commands::git_staging::{
+    cmd_git_get_status, cmd_git_init_repository, cmd_git_safe_discard_path, cmd_git_stage_hunk,
+    cmd_git_stage_paths, cmd_git_unlock_index, cmd_git_unstage_paths,
+};
 use commands::hardware::cmd_run_hardware_audit;
 use commands::indexer::{
     cmd_indexer_get_status, cmd_indexer_pause, cmd_indexer_resume, cmd_indexer_semantic_search,
@@ -63,6 +96,9 @@ use commands::rules::{
     cmd_rules_create, cmd_rules_delete, cmd_rules_export_json, cmd_rules_list,
     cmd_rules_parse_cursorrules, cmd_rules_toggle, cmd_rules_update,
 };
+use commands::secret_shield::{
+    cmd_shield_execute_remote_sync, cmd_shield_prepare_remote_sync, cmd_shield_scan_staged_diff,
+};
 use commands::shield::{
     cmd_get_shield_status, cmd_request_network_consent, cmd_validate_network_request,
 };
@@ -88,8 +124,8 @@ use commands::vram::{
 };
 use commands::welcome::{
     cmd_welcome_get_air_gapped_status, cmd_welcome_get_hardware_status,
-    cmd_welcome_get_recent_projects, cmd_welcome_open_folder_dialog,
-    cmd_welcome_remove_recent, cmd_welcome_select_project, cmd_welcome_toggle_pin,
+    cmd_welcome_get_recent_projects, cmd_welcome_open_folder_dialog, cmd_welcome_remove_recent,
+    cmd_welcome_select_project, cmd_welcome_toggle_pin,
 };
 use commands::wizard::{
     cmd_check_wizard_completed, cmd_finalize_setup_wizard, cmd_load_hardware_profile,
@@ -103,6 +139,7 @@ use terminal::TerminalManager;
 
 pub fn run() {
     telemetry::init_telemetry();
+    commands::git_staging::ensure_git_owner_validation_disabled();
 
     // Initialize Win32 JobObject supervisor
     let supervisor = match Win32JobSupervisor::new() {
@@ -272,6 +309,72 @@ pub fn run() {
             cmd_git_get_branches_info,
             cmd_git_checkout_branch,
             cmd_git_action,
+            // Phase 4: TASK-026 Git Native Staging Manager
+            cmd_git_get_status,
+            cmd_git_stage_paths,
+            cmd_git_unstage_paths,
+            cmd_git_stage_hunk,
+            cmd_git_safe_discard_path,
+            cmd_git_init_repository,
+            cmd_git_unlock_index,
+            // Phase 4: TASK-027 AI Conventional Commit Generator
+            cmd_git_generate_commit_message,
+            cmd_git_cancel_commit_generation,
+            cmd_git_commit,
+            // Phase 4: TASK-028 Git Commit Graph & Branch Navigator
+            cmd_git_get_commit_graph,
+            cmd_git_get_branches,
+            cmd_git_create_branch,
+            cmd_git_delete_branch,
+            cmd_git_checkout,
+            cmd_git_get_commit_details,
+            cmd_git_explain_commit,
+            cmd_git_get_remotes,
+            cmd_git_add_remote,
+            cmd_git_remove_remote,
+            cmd_git_get_file_head_content,
+            // Phase 4: TASK-029 AI Merge Conflict Resolver
+            cmd_git_merge_branch,
+            cmd_git_get_conflict_data,
+            cmd_git_resolve_conflict_hunk,
+            cmd_git_ai_resolve_conflict,
+            cmd_git_verify_merge_tests,
+            cmd_git_complete_conflict_resolution,
+            cmd_git_abort_merge,
+            // Phase 4: TASK-030 Pre-Commit Secret Shield & Remote Sync Gateway
+            cmd_shield_scan_staged_diff,
+            cmd_shield_prepare_remote_sync,
+            cmd_shield_execute_remote_sync,
+            // Phase 4: TASK-031 DAP Session Debugger Engine
+            cmd_dap_start_session,
+            cmd_dap_stop_session,
+            cmd_dap_step_over,
+            cmd_dap_step_into,
+            cmd_dap_step_out,
+            cmd_dap_resume,
+            cmd_dap_pause,
+            cmd_dap_set_breakpoints,
+            cmd_dap_get_breakpoints,
+            cmd_dap_get_launch_configs,
+            cmd_dap_save_launch_config,
+            // Phase 4: TASK-032 DAP Inspector, Scope, Ghost Values & Watch
+            cmd_dap_get_scopes,
+            cmd_dap_get_variables,
+            cmd_dap_get_stack_trace,
+            cmd_dap_get_threads,
+            cmd_dap_get_ghost_values,
+            cmd_dap_evaluate_watch,
+            cmd_dap_get_watch_expressions,
+            cmd_dap_save_watch_expression,
+            cmd_dap_delete_watch_expression,
+            // Phase 4: TASK-033 Debug REPL & AI Crash Analyzer
+            cmd_dap_repl_evaluate,
+            cmd_dap_repl_get_completions,
+            cmd_dap_intercept_crash,
+            cmd_dap_analyze_crash_with_ai,
+            cmd_dap_apply_crash_patch,
+            cmd_dap_save_crash_rule,
+            cmd_dap_get_crash_diagnostics,
             cmd_rules_list,
             cmd_rules_create,
             cmd_rules_update,

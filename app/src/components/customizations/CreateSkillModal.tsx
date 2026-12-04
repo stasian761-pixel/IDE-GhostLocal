@@ -35,7 +35,11 @@ export const CreateSkillModal: React.FC<CreateSkillModalProps> = ({ isOpen, onCl
     setIsSubmitting(true);
     setErrorMsg(null);
 
-    const cleanName = skillName.trim().replace(/^\//, '').toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+    const cleanName = skillName
+      .trim()
+      .replace(/^\//, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '-');
     const desc = description.trim() || `Скилл ${cleanName}`;
 
     const res = await saveNewSkill(projectPath, cleanName, desc, instructions.trim());
@@ -102,7 +106,10 @@ export const CreateSkillModal: React.FC<CreateSkillModalProps> = ({ isOpen, onCl
               />
             </div>
             <span className="text-[10px] text-[#64748B]">
-              Файл будет сохранён в <span className="font-mono text-[#5BF0B8]">.agents/skills/{skillName || '<name>'}/SKILL.md</span>
+              Файл будет сохранён в{' '}
+              <span className="font-mono text-[#5BF0B8]">
+                .agents/skills/{skillName || '<name>'}/SKILL.md
+              </span>
             </span>
           </div>
 
@@ -121,7 +128,10 @@ export const CreateSkillModal: React.FC<CreateSkillModalProps> = ({ isOpen, onCl
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="skill-instructions-input" className="text-[11px] font-medium text-[#94A3B8]">
+            <label
+              htmlFor="skill-instructions-input"
+              className="text-[11px] font-medium text-[#94A3B8]"
+            >
               Инструкции для AI-агента (Markdown)
             </label>
             <textarea

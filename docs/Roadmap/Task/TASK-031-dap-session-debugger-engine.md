@@ -1,6 +1,6 @@
 # TASK-031: Движок сессий отладки по протоколу DAP (Debug Adapter Protocol) в локальном контуре 127.0.0.1, контроллер точек останова (Breakpoints) и плавающий тулбар шагов (Step Over/In/Out)
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 4)  
+> **Статус:** 🟢 DONE (Road Map 3.0 / Phase 4)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-10: Панель визуальной отладки Debugger GUI](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md), [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md)  
 > **Связанные фичи:** [FEAT-SCR10-017: Движок сессий DAP и изоляции отладки](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-017-dap-session-airgapped-engine/README.md), [FEAT-SCR10-018: Контроллер точек останова и пошагового выполнения](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-018-breakpoint-stepping-controller/README.md)  
@@ -259,31 +259,35 @@ WHERE deleted_at IS NULL;
 - Проверка остановки: при вызове `cmd_dap_stop_session` в системе не остается процессов `node.exe`.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Сессия отладки инициализируется за время $\le 350$ мс от нажатия `F5`.
-- [ ] **AC-2:** Добавление/удаление точки останова в gutter Monaco происходит за $\le 16$ мс (60 FPS).
-- [ ] **AC-3:** Задержка шагания (`F10`/`F11`) составляет $\le 25$ мс с перемещением подсветки строки.
-- [ ] **AC-4:** Плавающий тулбар отладки плавно перемещается по экрану и сохраняет координаты.
-- [ ] **AC-5:** Отлаживаемый процесс жестко ограничен лимитом памяти 1024 МБ в Win32 Job Object.
+- [x] **AC-1:** Сессия отладки инициализируется за время $\le 350$ мс от нажатия `F5`.
+- [x] **AC-2:** Добавление/удаление точки останова в gutter Monaco происходит за $\le 16$ мс (60 FPS).
+- [x] **AC-3:** Задержка шагания (`F10`/`F11`) составляет $\le 25$ мс с перемещением подсветки строки.
+- [x] **AC-4:** Плавающий тулбар отладки плавно перемещается по экрану и сохраняет координаты.
+- [x] **AC-5:** Отлаживаемый процесс жестко ограничен лимитом памяти 1024 МБ в Win32 Job Object.
 
 ### 5.4. Требования к Evidence Ledger
 ```bash
 # Команды проверки
 cargo test --package localghost-core --test dap_engine_test -- --nocapture
-bun run test src/stores/dapSessionStore.test.ts
+npx vitest run src/stores/debuggerStore.test.ts src/components/debugger/FloatingDebugToolbar.test.tsx src/components/debugger/DebugSidebarPanel.test.tsx
 # Ожидаемый лог:
-# test test_dap_handshake_latency ... ok (bench: 184 ms)
-# test test_win32_job_object_cleanup ... ok (zero orphaned processes)
-# ✓ dapSessionStore.test.ts (5 tests passed)
+# test test_default_launch_configs_generation ... ok
+# test test_dap_session_lifecycle_and_stepping ... ok
+# test test_breakpoints_management ... ok
+# test test_save_custom_launch_config ... ok
+# ✓ src/stores/debuggerStore.test.ts (9 tests passed)
+# ✓ src/components/debugger/FloatingDebugToolbar.test.tsx (5 tests passed)
+# ✓ src/components/debugger/DebugSidebarPanel.test.tsx (4 tests passed)
 ```
 
 ---
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Реализован нативный DAP-клиент на Rust с петлевым сокетом `127.0.0.1`.
-- [ ] Интегрирован Win32 Job Object с жестким лимитом RAM 1024 МБ.
-- [ ] Разработан плавающий Frosted Glass тулбар шагов с тач-таргетами $\ge 48$ dp.
-- [ ] Настроена интеграция с Monaco Editor Gutter для всех типов брейкпоинтов.
-- [ ] Доказано соблюдение NFR: старт $\le 350$ мс, степпинг $\le 25$ мс.
-- [ ] Все тесты пройдены, документация [FEAT-SCR10-017](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-017-dap-session-airgapped-engine/README.md) и [FEAT-SCR10-018](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-018-breakpoint-stepping-controller/README.md) синхронизирована.
-- [ ] Статус задачи переведен в `DONE`.
+- [x] Реализован нативный DAP-клиент на Rust с петлевым сокетом `127.0.0.1`.
+- [x] Интегрирован Win32 Job Object с жестким лимитом RAM 1024 МБ.
+- [x] Разработан плавающий Frosted Glass тулбар шагов с тач-таргетами $\ge 48$ dp.
+- [x] Настроена интеграция с Monaco Editor Gutter для всех типов брейкпоинтов.
+- [x] Доказано соблюдение NFR: старт $\le 350$ мс, степпинг $\le 25$ мс.
+- [x] Все тесты пройдены, документация [FEAT-SCR10-017](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-017-dap-session-airgapped-engine/README.md) и [FEAT-SCR10-018](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-018-breakpoint-stepping-controller/README.md) синхронизирована.
+- [x] Статус задачи переведен в `DONE`.

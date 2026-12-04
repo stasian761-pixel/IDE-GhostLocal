@@ -66,7 +66,13 @@ pub fn fuzzy_match(pattern: &str, candidate: &str) -> Option<(i32, Vec<usize>)> 
             }
 
             // Word boundary / separator bonus
-            if c_idx == 0 || candidate_chars[c_idx - 1] == '/' || candidate_chars[c_idx - 1] == '\\' || candidate_chars[c_idx - 1] == '_' || candidate_chars[c_idx - 1] == '-' || candidate_chars[c_idx - 1] == '.' {
+            if c_idx == 0
+                || candidate_chars[c_idx - 1] == '/'
+                || candidate_chars[c_idx - 1] == '\\'
+                || candidate_chars[c_idx - 1] == '_'
+                || candidate_chars[c_idx - 1] == '-'
+                || candidate_chars[c_idx - 1] == '.'
+            {
                 score += 30;
             }
 

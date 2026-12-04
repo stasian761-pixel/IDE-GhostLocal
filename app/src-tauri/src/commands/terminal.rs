@@ -92,4 +92,3 @@ pub async fn cmd_pty_kill(
     manager.close(&session_id);
     Ok(true)
 }
-

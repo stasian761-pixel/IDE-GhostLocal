@@ -120,7 +120,14 @@ pub fn get_recent_projects_impl(db: &DatabaseManager) -> Result<Vec<RecentProjec
             let is_pinned_int: i64 = row.get(4)?;
             let last_opened_at: String = row.get(5)?;
 
-            Ok((id, name, path, default_branch, is_pinned_int != 0, last_opened_at))
+            Ok((
+                id,
+                name,
+                path,
+                default_branch,
+                is_pinned_int != 0,
+                last_opened_at,
+            ))
         })
         .map_err(|e| format!("Failed to execute projects query: {e}"))?;
 
@@ -206,7 +213,10 @@ pub fn open_folder_impl(
     folder_path: &Path,
 ) -> Result<RecentProjectDto, String> {
     if !folder_path.exists() || !folder_path.is_dir() {
-        return Err(format!("Выбранный путь не является каталогом: {:?}", folder_path));
+        return Err(format!(
+            "Выбранный путь не является каталогом: {:?}",
+            folder_path
+        ));
     }
 
     // Attach project database (.localghost/project.db) and remember active project directory
@@ -283,7 +293,9 @@ pub fn select_project_impl(
 ) -> Result<RecentProjectDto, String> {
     let p = Path::new(project_path);
     if !p.exists() {
-        return Err(format!("Указанный путь не существует на диске: {project_path}"));
+        return Err(format!(
+            "Указанный путь не существует на диске: {project_path}"
+        ));
     }
 
     open_folder_impl(db, p)

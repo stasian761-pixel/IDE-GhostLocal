@@ -92,3 +92,65 @@ body {
   box-shadow: none !important;
   border: none !important;
 }
+
+/* Monaco Debugger Breakpoints and Ghost Values */
+.monaco-editor .glyph-margin {
+  cursor: pointer !important;
+}
+
+.debug-breakpoint-glyph {
+  background-color: #ef4444 !important;
+  border: 1px solid #fca5a5 !important;
+  border-radius: 50% !important;
+  width: 10px !important;
+  height: 10px !important;
+  margin-left: 5px !important;
+  margin-top: 4px !important;
+  cursor: pointer !important;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.7) !important;
+  transition: transform 0.1s ease;
+  z-index: 10 !important;
+}
+
+.debug-breakpoint-glyph:hover {
+  transform: scale(1.25);
+}
+
+.debug-breakpoint-glyph-hint {
+  background-color: rgba(239, 68, 68, 0.45) !important;
+  border: 1px dashed rgba(252, 165, 165, 0.6) !important;
+  border-radius: 50% !important;
+  width: 10px !important;
+  height: 10px !important;
+  margin-left: 5px !important;
+  margin-top: 4px !important;
+  cursor: pointer !important;
+  z-index: 9 !important;
+}
+
+.debug-ghost-value-inline {
+  color: #5bf0b8 !important;
+  font-style: italic !important;
+  opacity: 0.85 !important;
+  font-size: 11px !important;
+  padding-left: 12px;
+  user-select: none !important;
+}
+
+.debug-current-execution-line {
+  background: rgba(234, 179, 8, 0.18) !important;
+  border-top: 1px solid rgba(234, 179, 8, 0.4) !important;
+  border-bottom: 1px solid rgba(234, 179, 8, 0.4) !important;
+}
+
+.debug-execution-glyph {
+  width: 0 !important;
+  height: 0 !important;
+  border-top: 5px solid transparent !important;
+  border-bottom: 5px solid transparent !important;
+  border-left: 9px solid #eab308 !important;
+  margin-left: 6px !important;
+  margin-top: 4px !important;
+  filter: drop-shadow(0 0 4px rgba(234, 179, 8, 0.8)) !important;
+  z-index: 12 !important;
+}

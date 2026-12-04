@@ -2,8 +2,10 @@ import Editor, { type OnMount } from '@monaco-editor/react';
 import { FileCode } from 'lucide-react';
 import type * as monaco from 'monaco-editor';
 import type React from 'react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { InlineTargetRange } from '../../core/ipc/types';
+import { useAppStore } from '../../stores/appStore';
+import { useDebuggerStore } from '../../stores/debuggerStore';
 import { useDiffViewerStore } from '../../stores/diffViewerStore';
 import { useInlineAgentStore } from '../../stores/inlineAgentStore';
 import { useTelemetryStore } from '../../stores/telemetryStore';
@@ -21,9 +23,25 @@ export const MonacoEditorPane: React.FC = () => {
   const targetRange = useInlineAgentStore((state) => state.targetRange);
   const openDiff = useDiffViewerStore((state) => state.openDiff);
 
+  const activeProjectId = useAppStore((state) => state.activeProjectId);
+  const breakpoints = useDebuggerStore((state) => state.breakpoints);
+  const ghostValues = useDebuggerStore((state) => state.ghostValues);
+  const sessionStatus = useDebuggerStore((state) => state.sessionStatus);
+  const toggleBreakpoint = useDebuggerStore((state) => state.toggleBreakpoint);
+
+  const [hoveredGutterLine, setHoveredGutterLine] = useState<number | null>(null);
+
   const activeTab = openTabs.find((t) => t.id === activeTabId);
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const monacoRef = useRef<typeof monaco | null>(null);
+  const decorationsRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  const activeProjectIdRef = useRef(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
 
   // ResizeObserver with requestAnimationFrame debouncing (Регламент 11)
   useEffect(() => {
@@ -165,8 +183,98 @@ export const MonacoEditorPane: React.FC = () => {
     };
   }, []);
 
+  // Synchronize debugger breakpoints and ghost values with Monaco decorations
+  useEffect(() => {
+    if (!editorRef.current || !monacoRef.current || !activeTab) return;
+    const m = monacoRef.current;
+
+    const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+    const activePathNorm = norm(activeTab.filePath);
+
+    const fileBreakpoints = breakpoints.filter((b) => {
+      const bNorm = norm(b.filePath);
+      return (
+        bNorm === activePathNorm || activePathNorm.endsWith(bNorm) || bNorm.endsWith(activePathNorm)
+      );
+    });
+
+    const bpDecorations: monaco.editor.IModelDeltaDecoration[] = fileBreakpoints.map((bp) => ({
+      range: new m.Range(bp.lineNumber, 1, bp.lineNumber, 1),
+      options: {
+        isWholeLine: false,
+        glyphMarginClassName: 'debug-breakpoint-glyph',
+        glyphMarginHoverMessage: { value: `Точка останова: строка ${bp.lineNumber}` },
+      },
+    }));
+
+    const gvDecorations: monaco.editor.IModelDeltaDecoration[] = ghostValues.map((gv) => ({
+      range: new m.Range(gv.lineNumber, 1, gv.lineNumber, 1),
+      options: {
+        isWholeLine: false,
+        after: {
+          content: `   ${gv.displayText}`,
+          inlineClassName: 'debug-ghost-value-inline',
+        },
+      },
+    }));
+
+    const isPausedHere =
+      sessionStatus.state.startsWith('paused') &&
+      Boolean(sessionStatus.currentLine) &&
+      (!sessionStatus.currentFile ||
+        norm(sessionStatus.currentFile) === activePathNorm ||
+        activePathNorm.endsWith(norm(sessionStatus.currentFile)) ||
+        norm(sessionStatus.currentFile).endsWith(activePathNorm));
+
+    const execDecorations: monaco.editor.IModelDeltaDecoration[] =
+      isPausedHere && sessionStatus.currentLine
+        ? [
+            {
+              range: new m.Range(sessionStatus.currentLine, 1, sessionStatus.currentLine, 1),
+              options: {
+                isWholeLine: true,
+                className: 'debug-current-execution-line',
+                glyphMarginClassName: 'debug-execution-glyph',
+                glyphMarginHoverMessage: {
+                  value: `Текущая инструкция выполнения: строка ${sessionStatus.currentLine}`,
+                },
+              },
+            },
+          ]
+        : [];
+
+    const hintDecorations: monaco.editor.IModelDeltaDecoration[] =
+      hoveredGutterLine && !fileBreakpoints.some((b) => b.lineNumber === hoveredGutterLine)
+        ? [
+            {
+              range: new m.Range(hoveredGutterLine, 1, hoveredGutterLine, 1),
+              options: {
+                isWholeLine: false,
+                glyphMarginClassName: 'debug-breakpoint-glyph-hint',
+                glyphMarginHoverMessage: { value: 'Поставить точку останова' },
+              },
+            },
+          ]
+        : [];
+
+    const allDecorations = [
+      ...bpDecorations,
+      ...hintDecorations,
+      ...gvDecorations,
+      ...execDecorations,
+    ];
+
+    if (!decorationsRef.current) {
+      decorationsRef.current = editorRef.current.createDecorationsCollection(allDecorations);
+    } else {
+      decorationsRef.current.set(allDecorations);
+    }
+  }, [breakpoints, ghostValues, sessionStatus, activeTab, hoveredGutterLine]);
+
   const handleEditorMount: OnMount = (editor, monacoInstance) => {
     editorRef.current = editor;
+    monacoRef.current = monacoInstance;
+    decorationsRef.current = null;
     ensureLocalghostTheme(monacoInstance);
     editor.layout();
     requestAnimationFrame(() => {
@@ -186,6 +294,39 @@ export const MonacoEditorPane: React.FC = () => {
     // Track cursor position for status bar (TASK-019)
     editor.onDidChangeCursorPosition((e) => {
       useTelemetryStore.getState().setCursorPosition(e.position.lineNumber, e.position.column);
+    });
+
+    // Toggle debugger breakpoint on gutter (glyph margin / line numbers / line decorations) click
+    editor.onMouseDown((e) => {
+      const isGlyph = e.target.type === monacoInstance.editor.MouseTargetType.GUTTER_GLYPH_MARGIN;
+      const isLineNum = e.target.type === monacoInstance.editor.MouseTargetType.GUTTER_LINE_NUMBERS;
+      const isLineDec =
+        e.target.type === monacoInstance.editor.MouseTargetType.GUTTER_LINE_DECORATIONS;
+      if (isGlyph || isLineNum || isLineDec) {
+        const line = e.target.position?.lineNumber ?? e.target.range?.startLineNumber;
+        if (line && activeTabRef.current) {
+          const pId = activeProjectIdRef.current || 'default';
+          void toggleBreakpoint(pId, activeTabRef.current.filePath, line);
+        }
+      }
+    });
+
+    // Track hover over gutter for breakpoint hint
+    editor.onMouseMove((e) => {
+      const isGlyph = e.target.type === monacoInstance.editor.MouseTargetType.GUTTER_GLYPH_MARGIN;
+      const isLineNum = e.target.type === monacoInstance.editor.MouseTargetType.GUTTER_LINE_NUMBERS;
+      const isLineDec =
+        e.target.type === monacoInstance.editor.MouseTargetType.GUTTER_LINE_DECORATIONS;
+      if (isGlyph || isLineNum || isLineDec) {
+        const line = e.target.position?.lineNumber ?? e.target.range?.startLineNumber;
+        setHoveredGutterLine(line ?? null);
+      } else {
+        setHoveredGutterLine(null);
+      }
+    });
+
+    editor.onMouseLeave(() => {
+      setHoveredGutterLine(null);
     });
   };
 
@@ -249,6 +390,7 @@ export const MonacoEditorPane: React.FC = () => {
           fontLigatures: true,
           tabSize: 2,
           lineNumbers: 'on',
+          glyphMargin: true,
           renderLineHighlight: 'line',
           minimap: { enabled: true, maxColumn: 80 },
           scrollBeyondLastLine: false,

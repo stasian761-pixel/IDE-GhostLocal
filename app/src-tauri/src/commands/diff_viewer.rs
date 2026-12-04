@@ -1,6 +1,6 @@
-use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, TextDiff};
+use std::sync::Arc;
 
 use crate::commands::fs_workspace::{write_file_atomic_impl, FileWritePayload};
 use crate::storage::DatabaseManager;
@@ -64,7 +64,10 @@ pub struct ApplyPatchPayload {
 fn compute_intra_line_differences(lines: &mut [DiffLine]) {
     let mut i = 0;
     while i < lines.len() {
-        if lines[i].tag == DiffChangeTag::Delete && i + 1 < lines.len() && lines[i + 1].tag == DiffChangeTag::Insert {
+        if lines[i].tag == DiffChangeTag::Delete
+            && i + 1 < lines.len()
+            && lines[i + 1].tag == DiffChangeTag::Insert
+        {
             let old_str = lines[i].content.clone();
             let new_str = lines[i + 1].content.clone();
 
@@ -247,7 +250,9 @@ pub fn apply_selected_hunks_impl(
     };
 
     let mut output = result_lines.join(separator);
-    if (original_content.ends_with('\n') || modified_content.ends_with('\n')) && !output.ends_with('\n') {
+    if (original_content.ends_with('\n') || modified_content.ends_with('\n'))
+        && !output.ends_with('\n')
+    {
         output.push_str(separator);
     }
 
@@ -284,8 +289,9 @@ pub async fn cmd_diff_apply_selected_hunks(
     modified_content: String,
     accepted_hunk_ids: Vec<String>,
 ) -> Result<String, String> {
-    let merged = apply_selected_hunks_impl(&original_content, &modified_content, &accepted_hunk_ids)?;
-    
+    let merged =
+        apply_selected_hunks_impl(&original_content, &modified_content, &accepted_hunk_ids)?;
+
     // Atomically write merged content to disk
     write_file_atomic_impl(FileWritePayload {
         file_path,

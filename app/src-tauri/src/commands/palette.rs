@@ -56,7 +56,9 @@ pub fn get_builtin_ide_commands() -> Vec<PaletteCommandItem> {
             title: "Память: Открыть базу знаний и адаптивную память".to_string(),
             category: "Memory".to_string(),
             shortcut: Some("Ctrl+Shift+M".to_string()),
-            description: Some("SCR-06: Управление правилами, векторизатор RAG и хроника".to_string()),
+            description: Some(
+                "SCR-06: Управление правилами, векторизатор RAG и хроника".to_string(),
+            ),
         },
         PaletteCommandItem {
             id: "terminal.toggle".to_string(),
@@ -123,12 +125,19 @@ pub fn extract_symbols_from_content(content: &str, file_path: &str) -> Vec<Palet
         let line_number = (idx + 1) as i32;
 
         let is_func = match lang {
-            "rust" => trimmed.starts_with("pub fn ") || trimmed.starts_with("fn ") || trimmed.starts_with("async fn ") || trimmed.starts_with("pub async fn "),
+            "rust" => {
+                trimmed.starts_with("pub fn ")
+                    || trimmed.starts_with("fn ")
+                    || trimmed.starts_with("async fn ")
+                    || trimmed.starts_with("pub async fn ")
+            }
             "typescript" | "javascript" => {
                 trimmed.starts_with("export function ")
                     || trimmed.starts_with("function ")
-                    || (trimmed.starts_with("export const ") && (line.contains("=>") || line.contains("function")))
-                    || (trimmed.starts_with("const ") && (line.contains("=>") || line.contains("function")))
+                    || (trimmed.starts_with("export const ")
+                        && (line.contains("=>") || line.contains("function")))
+                    || (trimmed.starts_with("const ")
+                        && (line.contains("=>") || line.contains("function")))
                     || trimmed.starts_with("async function ")
             }
             "python" => trimmed.starts_with("def ") || trimmed.starts_with("async def "),
@@ -136,7 +145,15 @@ pub fn extract_symbols_from_content(content: &str, file_path: &str) -> Vec<Palet
         };
 
         let is_class = match lang {
-            "rust" => trimmed.starts_with("pub struct ") || trimmed.starts_with("struct ") || trimmed.starts_with("pub enum ") || trimmed.starts_with("enum ") || trimmed.starts_with("impl ") || trimmed.starts_with("pub trait ") || trimmed.starts_with("trait "),
+            "rust" => {
+                trimmed.starts_with("pub struct ")
+                    || trimmed.starts_with("struct ")
+                    || trimmed.starts_with("pub enum ")
+                    || trimmed.starts_with("enum ")
+                    || trimmed.starts_with("impl ")
+                    || trimmed.starts_with("pub trait ")
+                    || trimmed.starts_with("trait ")
+            }
             "typescript" | "javascript" => {
                 trimmed.starts_with("export class ")
                     || trimmed.starts_with("class ")
@@ -189,7 +206,9 @@ fn parse_symbol_name(line: &str) -> String {
         .replace("def", "");
 
     let parts: Vec<&str> = clean
-        .split(|c: char| c == '(' || c == '<' || c == '{' || c == ':' || c == '=' || c.is_whitespace())
+        .split(|c: char| {
+            c == '(' || c == '<' || c == '{' || c == ':' || c == '=' || c.is_whitespace()
+        })
         .filter(|s| !s.trim().is_empty())
         .collect();
 

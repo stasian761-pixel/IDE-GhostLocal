@@ -37,7 +37,9 @@ describe('QuickOpenOverlay', () => {
   it('renders quick open overlay when isOpen is true', () => {
     render(<QuickOpenOverlay projectId="test_proj" />);
 
-    expect(screen.getByRole('dialog', { name: 'Быстрый поиск файлов и командная палитра' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('dialog', { name: 'Быстрый поиск файлов и командная палитра' }),
+    ).toBeInTheDocument();
     expect(screen.getByText('main.tsx')).toBeInTheDocument();
   });
 
@@ -69,7 +71,10 @@ describe('QuickOpenOverlay', () => {
 
     const fileButton = screen.getByText('main.tsx').closest('button');
     expect(fileButton).toBeInTheDocument();
-    fireEvent.doubleClick(fileButton!);
+    if (!fileButton) {
+      throw new Error('Expected file button to be rendered');
+    }
+    fireEvent.doubleClick(fileButton);
 
     expect(onOpenFile).toHaveBeenCalledWith('src/main.tsx');
     expect(useQuickOpenStore.getState().isOpen).toBe(false);

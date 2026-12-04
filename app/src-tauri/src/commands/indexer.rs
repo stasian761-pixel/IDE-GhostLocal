@@ -183,12 +183,19 @@ pub fn chunk_source_code(file_id: &str, relative_path: &str, content: &str) -> V
 
         // Detect symbol headers
         let is_func = match lang {
-            "rust" => trimmed.starts_with("pub fn ") || trimmed.starts_with("fn ") || trimmed.starts_with("async fn ") || trimmed.starts_with("pub async fn "),
+            "rust" => {
+                trimmed.starts_with("pub fn ")
+                    || trimmed.starts_with("fn ")
+                    || trimmed.starts_with("async fn ")
+                    || trimmed.starts_with("pub async fn ")
+            }
             "typescript" | "javascript" => {
                 trimmed.starts_with("export function ")
                     || trimmed.starts_with("function ")
-                    || trimmed.starts_with("export const ") && (line.contains("=>") || line.contains("function"))
-                    || trimmed.starts_with("const ") && (line.contains("=>") || line.contains("function"))
+                    || trimmed.starts_with("export const ")
+                        && (line.contains("=>") || line.contains("function"))
+                    || trimmed.starts_with("const ")
+                        && (line.contains("=>") || line.contains("function"))
                     || trimmed.starts_with("async function ")
                     || trimmed.starts_with("export async function ")
             }
@@ -197,7 +204,15 @@ pub fn chunk_source_code(file_id: &str, relative_path: &str, content: &str) -> V
         };
 
         let is_class_or_type = match lang {
-            "rust" => trimmed.starts_with("pub struct ") || trimmed.starts_with("struct ") || trimmed.starts_with("pub enum ") || trimmed.starts_with("enum ") || trimmed.starts_with("impl ") || trimmed.starts_with("pub trait ") || trimmed.starts_with("trait "),
+            "rust" => {
+                trimmed.starts_with("pub struct ")
+                    || trimmed.starts_with("struct ")
+                    || trimmed.starts_with("pub enum ")
+                    || trimmed.starts_with("enum ")
+                    || trimmed.starts_with("impl ")
+                    || trimmed.starts_with("pub trait ")
+                    || trimmed.starts_with("trait ")
+            }
             "typescript" | "javascript" => {
                 trimmed.starts_with("export class ")
                     || trimmed.starts_with("class ")
@@ -212,7 +227,8 @@ pub fn chunk_source_code(file_id: &str, relative_path: &str, content: &str) -> V
 
         let is_heading = lang == "markdown" && trimmed.starts_with('#');
 
-        let is_semantic_boundary = (is_func || is_class_or_type || is_heading) && (brace_depth <= 0 || lang == "python");
+        let is_semantic_boundary =
+            (is_func || is_class_or_type || is_heading) && (brace_depth <= 0 || lang == "python");
 
         if is_semantic_boundary && !current_block.is_empty() {
             let chunk_text = current_block.join("\n");
@@ -317,7 +333,9 @@ fn extract_identifier(line: &str, _lang: &str, kind: &str) -> Option<String> {
         .replace("def", "");
 
     let parts: Vec<&str> = clean
-        .split(|c: char| c == '(' || c == '<' || c == '{' || c == ':' || c == '=' || c.is_whitespace())
+        .split(|c: char| {
+            c == '(' || c == '<' || c == '{' || c == ':' || c == '=' || c.is_whitespace()
+        })
         .filter(|s| !s.trim().is_empty())
         .collect();
 

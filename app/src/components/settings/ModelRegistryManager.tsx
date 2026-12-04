@@ -99,7 +99,9 @@ export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onCl
           <div className="flex flex-col gap-1">
             <div className="flex items-center gap-2">
               <Cpu className="w-5 h-5 text-[#5BF0B8]" />
-              <h2 className="text-lg font-bold tracking-tight">Локальный модельный ряд и Hot-Swap</h2>
+              <h2 className="text-lg font-bold tracking-tight">
+                Локальный модельный ряд и Hot-Swap
+              </h2>
             </div>
             <p className="text-xs text-slate-400">
               Горячая смена активной нейросети в видеопамяти AMD Radeon RX 580 (8GB) за $\le 4.0$ с

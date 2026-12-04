@@ -114,7 +114,10 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ content, onOpenF
       // Handle Headings
       if (line.startsWith('# ')) {
         elements.push(
-          <h1 key={`h1-${i}`} className="text-xl font-bold text-[#E2E8F0] mt-5 mb-2 pb-1 border-b border-[#1E293B]">
+          <h1
+            key={`h1-${i}`}
+            className="text-xl font-bold text-[#E2E8F0] mt-5 mb-2 pb-1 border-b border-[#1E293B]"
+          >
             {line.slice(2)}
           </h1>,
         );
@@ -151,10 +154,17 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ content, onOpenF
       }
 
       // Handle Unordered Lists
-      if (line.trim().startsWith('- ') || line.trim().startsWith('• ') || line.trim().startsWith('* ')) {
+      if (
+        line.trim().startsWith('- ') ||
+        line.trim().startsWith('• ') ||
+        line.trim().startsWith('* ')
+      ) {
         const itemContent = line.trim().slice(2);
         elements.push(
-          <li key={`li-${i}`} className="ml-4 list-disc text-xs text-[#CBD5E1] my-0.5 leading-relaxed">
+          <li
+            key={`li-${i}`}
+            className="ml-4 list-disc text-xs text-[#CBD5E1] my-0.5 leading-relaxed"
+          >
             {renderInlineMarkdown(itemContent)}
           </li>,
         );
@@ -181,7 +191,11 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ content, onOpenF
   // Helper for inline `code`, **bold**, and [link](url)
   const renderInlineMarkdown = (text: string): React.ReactNode => {
     const parts = text.split(/(\[[^\]]+\]\([^)]+\)|`[^`]+`|\*\*[^*]+\*\*)/g);
-    return parts.map((part, idx) => {
+    let offset = 0;
+    return parts.map((part) => {
+      const partOffset = offset;
+      offset += part.length;
+
       // 1. Markdown link: [text](href)
       const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
       if (linkMatch) {
@@ -196,13 +210,12 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ content, onOpenF
 
         if (isFileLink) {
           const isActionButton =
-            label.toLowerCase().includes('monaco') ||
-            label.toLowerCase().includes('открыть в');
+            label.toLowerCase().includes('monaco') || label.toLowerCase().includes('открыть в');
 
           if (isActionButton) {
             return (
               <button
-                key={`btn-file-${idx}`}
+                key={`btn-file-${partOffset}-${href}`}
                 type="button"
                 onClick={(e) => handleOpenFile(href, e)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 my-1 rounded-lg bg-[#123B2E] border border-[#5BF0B8]/40 text-[#5BF0B8] hover:bg-[#154637] transition-all font-medium text-xs cursor-pointer shadow-xs"
@@ -216,7 +229,7 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ content, onOpenF
 
           return (
             <button
-              key={`link-file-${idx}`}
+              key={`link-file-${partOffset}-${href}`}
               type="button"
               onClick={(e) => handleOpenFile(href, e)}
               className="inline-flex items-center gap-1 text-[#5BF0B8] hover:text-[#5BF0B8]/80 underline decoration-[#5BF0B8]/40 hover:decoration-[#5BF0B8] font-medium transition-colors cursor-pointer text-left break-all"
@@ -231,7 +244,7 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ content, onOpenF
         // External or web link
         return (
           <a
-            key={`link-${idx}`}
+            key={`link-${partOffset}-${href}`}
             href={href}
             target="_blank"
             rel="noopener noreferrer"
@@ -246,7 +259,7 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ content, onOpenF
       if (part.startsWith('`') && part.endsWith('`')) {
         return (
           <code
-            key={`inline-code-${idx}`}
+            key={`inline-code-${partOffset}-${part}`}
             className="rounded bg-[#141B24] border border-[#1E293B] px-1 py-0.5 font-mono text-[11px] text-[#5BF0B8]"
           >
             {part.slice(1, -1)}
@@ -255,7 +268,10 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ content, onOpenF
       }
       if (part.startsWith('**') && part.endsWith('**')) {
         return (
-          <strong key={`inline-bold-${idx}`} className="font-semibold text-[#E2E8F0]">
+          <strong
+            key={`inline-bold-${partOffset}-${part}`}
+            className="font-semibold text-[#E2E8F0]"
+          >
             {part.slice(2, -2)}
           </strong>
         );

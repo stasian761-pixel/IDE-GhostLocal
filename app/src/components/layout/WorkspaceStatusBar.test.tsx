@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useGitStore } from '../../stores/gitStore';
 import { useTelemetryStore } from '../../stores/telemetryStore';
 import { useTerminalStore } from '../../stores/terminalStore';
 import { WorkspaceStatusBar } from './WorkspaceStatusBar';
@@ -38,6 +39,11 @@ describe('WorkspaceStatusBar (TASK-019 / FEAT-SCR02-010)', () => {
     });
     useTerminalStore.setState({
       isOpen: false,
+    });
+    useGitStore.setState({
+      isRepo: true,
+      currentBranch: 'feature/telemetry',
+      dirtyCount: 2,
     });
   });
 

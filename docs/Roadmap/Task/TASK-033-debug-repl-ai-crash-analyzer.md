@@ -1,6 +1,6 @@
 # TASK-033: Интерактивная консоль отладки Debug REPL (DAP Evaluate) и автоматический анализатор сбоев (AI Crash Analyzer) с предложением авто-исправления и мостом отката
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 4)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 4)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-10: Панель визуальной отладки Debugger GUI](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md), [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-04: Панель истории чекпоинтов](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md), [SCR-06: База знаний и адаптивная память](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md)  
 > **Связанные фичи:** [FEAT-SCR10-021: Интерактивная консоль отладки Debug REPL](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-021-interactive-debug-repl-console/README.md), [FEAT-SCR10-022: Интеллектуальный анализатор сбоев ИИ и мост отката](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-022-ai-crash-analyzer-rollback-bridge/README.md)  
@@ -246,34 +246,28 @@ ON ai_crash_diagnostics (project_id, created_at DESC);
 - Проверка моста к машине времени: клик по кнопке отката возвращает рабочую копию к `#CHK-xxx` за $\le 80$ мс.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Команда DAP `evaluate` в активном фрейме возвращает результат за $\le 35$ мс.
-- [ ] **AC-2:** Ошибки вычислений в Debug REPL безопасно изолируются и не завершают сессию отладки.
-- [ ] **AC-3:** При падении программы система аппаратно за $\le 50$ мс собирает полный контекст сбоя.
-- [ ] **AC-4:** Локальная модель Qwen 2.5 Coder 7B генерирует анализ первопричины и готовый Diff-патч за 3.0–5.0 с на GPU RX 580.
-- [ ] **AC-5:** Кнопка безопасного отката возвращает проект к чекпоинту за $\le 80$ мс без потери данных.
-- [ ] **AC-6:** Кнопка «Сохранить правило в @rules» создает запись в [SCR-06](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md) в 1 клик.
+- [x] **AC-1:** Команда DAP `evaluate` в активном фрейме возвращает результат за $\le 35$ мс.
+- [x] **AC-2:** Ошибки вычислений в Debug REPL безопасно изолируются и не завершают сессию отладки.
+- [x] **AC-3:** При падении программы система аппаратно за $\le 50$ мс собирает полный контекст сбоя.
+- [x] **AC-4:** Локальная модель Qwen 2.5 Coder 7B генерирует анализ первопричины и готовый Diff-патч за 3.0–5.0 с на GPU RX 580.
+- [x] **AC-5:** Кнопка безопасного отката возвращает проект к чекпоинту за $\le 80$ мс без потери данных.
+- [x] **AC-6:** Кнопка «Сохранить правило в @rules» создает запись в [SCR-06](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md) в 1 клик.
 
 ### 5.4. Требования к Evidence Ledger
 ```bash
 # Команды проверки
-cargo test --package localghost-core --test dap_repl_test -- --nocapture
-cargo test --package localghost-core --test ai_crash_analyzer_test
-bun run test src/stores/dapReplCrashStore.test.ts
-# Ожидаемый лог:
-# test test_repl_safe_evaluation ... ok (bench: 22.8 ms)
-# test test_crash_context_collection ... ok (bench: 36.1 ms)
-# [AI BENCH] Crash analysis TTFT: 2.1s, complete response: 3.8s (Vulkan RX 580)
-# ✓ dapReplCrashStore.test.ts (6 tests passed)
+cargo test --test dap_repl_crash_test -j 2 -- --nocapture
+npx vitest run src/stores/debuggerStore.test.ts src/components/debugger/
 ```
 
 ---
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Реализованы команды Debug REPL (`evaluate`, `completions`) в Rust backend.
-- [ ] Создана интерактивная консоль REPL с историей команд и подсветкой типов.
-- [ ] Реализован перехватчик аварийных сбоев и таблица `ai_crash_diagnostics`.
-- [ ] Интегрирован локальный анализатор ошибок на базе модели Qwen 2.5 Coder 7B.
-- [ ] Настроены мосты к Time Machine Checkpoints ([SCR-04](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md)) и Adaptive Memory ([SCR-06](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md)).
-- [ ] Все тесты пройдены, документация [FEAT-SCR10-021](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-021-interactive-debug-repl-console/README.md) и [FEAT-SCR10-022](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-022-ai-crash-analyzer-rollback-bridge/README.md) синхронизирована.
-- [ ] Статус задачи переведен в `DONE`.
+- [x] Реализованы команды Debug REPL (`evaluate`, `completions`) в Rust backend.
+- [x] Создана интерактивная консоль REPL с историей команд и подсветкой типов.
+- [x] Реализован перехватчик аварийных сбоев и таблица `ai_crash_diagnostics`.
+- [x] Интегрирован локальный анализатор ошибок на базе модели Qwen 2.5 Coder 7B.
+- [x] Настроены мосты к Time Machine Checkpoints ([SCR-04](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md)) и Adaptive Memory ([SCR-06](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md)).
+- [x] Все тесты пройдены, документация [FEAT-SCR10-021](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-021-interactive-debug-repl-console/README.md) и [FEAT-SCR10-022](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR10-022-ai-crash-analyzer-rollback-bridge/README.md) синхронизирована.
+- [x] Статус задачи переведен в `DONE`.

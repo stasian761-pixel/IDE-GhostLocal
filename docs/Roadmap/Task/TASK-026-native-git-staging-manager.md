@@ -1,6 +1,6 @@
 # TASK-026: Нативный менеджер контроля версий на базе libgit2 (git2 crate): просмотр статусов рабочей копии (<25 мс), построчный/покусковой стейджинг (Hunk Staging), безопасный откат изменений
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 4)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 4 Gate Passed)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-09: Панель контроля версий Git GUI](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md), [SCR-02: Главное рабочее пространство](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-04: Панель истории чекпоинтов](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md)  
 > **Связанные фичи:** [FEAT-SCR09-017: Нативный менеджер стейджинга и рабочих копий](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR09-017-native-git-staging-manager/README.md), [FEAT-SCR09-022: Менеджер жизненного цикла репозитория и lock supervisor](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR09-022-repository-lifecycle-lock-supervisor/README.md)  

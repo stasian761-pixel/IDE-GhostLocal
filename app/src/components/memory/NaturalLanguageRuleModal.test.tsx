@@ -27,7 +27,9 @@ describe('NaturalLanguageRuleModal Component', () => {
     const presetBtn = screen.getByText('Понятный язык для людей');
     fireEvent.click(presetBtn);
 
-    const textarea = screen.getByPlaceholderText(/Всегда пиши понятным русским языком/i) as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText(
+      /Всегда пиши понятным русским языком/i,
+    ) as HTMLTextAreaElement;
     expect(textarea.value).toContain('Всегда пиши и отвечай простым человеческим языком');
   });
 
@@ -48,8 +50,11 @@ describe('NaturalLanguageRuleModal Component', () => {
     const submitBtn = screen.getByText('Запомнить правило');
     fireEvent.click(submitBtn);
 
-    expect(createRuleSpy).toHaveBeenCalledWith('proj-1', expect.objectContaining({
-      instruction: 'Всегда пиши понятно',
-    }));
+    expect(createRuleSpy).toHaveBeenCalledWith(
+      'proj-1',
+      expect.objectContaining({
+        instruction: 'Всегда пиши понятно',
+      }),
+    );
   });
 });

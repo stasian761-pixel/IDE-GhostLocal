@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../stores/appStore';
+import { useChatStore } from '../../stores/chatStore';
 import { useCheckpointStore } from '../../stores/checkpointStore';
 import { useTerminalStore } from '../../stores/terminalStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
@@ -206,11 +207,11 @@ describe('MainWorkspace screen (TASK-012 / SCR-02)', () => {
     const resizer = screen.getByLabelText('Изменить размер проводника файлов');
     expect(resizer).toBeInTheDocument();
 
-    fireEvent.mouseDown(resizer, { clientX: 256 });
-    fireEvent.mouseMove(window, { clientX: 300 });
+    fireEvent.mouseDown(resizer, { clientX: 280 });
+    fireEvent.mouseMove(window, { clientX: 320 });
     fireEvent.mouseUp(window);
 
-    expect(resizer).toHaveAttribute('aria-valuenow', '300');
+    expect(resizer).toHaveAttribute('aria-valuenow', '320');
   });
 
   it('renders Adaptive Memory button on activity bar and opens modal on click', () => {
@@ -246,5 +247,44 @@ describe('MainWorkspace screen (TASK-012 / SCR-02)', () => {
     const sqPane = screen.getByTestId('side-question-pane');
     expect(sqPane).toBeInTheDocument();
     expect(within(sqPane).getAllByText(/sample quote snippet/i).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('saves active file on Ctrl+S in both Latin and Russian keyboard layouts', () => {
+    const saveSpy = vi.fn().mockResolvedValue(true);
+    useWorkspaceStore.setState({ saveActiveFile: saveSpy });
+
+    render(<MainWorkspace />);
+
+    fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true });
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+
+    // Russian layout (Ctrl+Ы)
+    fireEvent.keyDown(window, { key: 'ы', code: 'KeyS', ctrlKey: true });
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+
+    // Uppercase Russian layout without code
+    fireEvent.keyDown(window, { key: 'Ы', ctrlKey: true });
+    expect(saveSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('toggles AI right sidebar panel via header PanelRight button', () => {
+    useChatStore.setState({ isSidebarOpen: true });
+
+    render(<MainWorkspace />);
+
+    const hideBtn = screen.getByRole('button', { name: 'Скрыть боковую панель AI (Ctrl+J)' });
+    expect(hideBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(hideBtn);
+    expect(useChatStore.getState().isSidebarOpen).toBe(false);
+
+    const openBtn = screen.getByRole('button', { name: 'Открыть боковую панель AI (Ctrl+J)' });
+    expect(openBtn).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(openBtn);
+    expect(useChatStore.getState().isSidebarOpen).toBe(true);
+    expect(
+      screen.getByRole('button', { name: 'Скрыть боковую панель AI (Ctrl+J)' }),
+    ).toHaveAttribute('aria-pressed', 'true');
   });
 });

@@ -378,7 +378,12 @@ pub fn generate_fallback_code(req: &InlinePromptRequest) -> Vec<String> {
             "  return a * b;".to_string(),
             "}".to_string(),
         ]
-    } else if p.contains("сложен") || p.contains("слож") || p.contains("sum") || p.contains("add") || p.contains("плюс") {
+    } else if p.contains("сложен")
+        || p.contains("слож")
+        || p.contains("sum")
+        || p.contains("add")
+        || p.contains("плюс")
+    {
         vec![
             "export function sum(a: number, b: number): number {".to_string(),
             "  if (typeof a !== 'number' || typeof b !== 'number') {".to_string(),
@@ -396,7 +401,11 @@ pub fn generate_fallback_code(req: &InlinePromptRequest) -> Vec<String> {
             "  return a / b;".to_string(),
             "}".to_string(),
         ]
-    } else if p.contains("вычитан") || p.contains("subtract") || p.contains("разност") || p.contains("минус") {
+    } else if p.contains("вычитан")
+        || p.contains("subtract")
+        || p.contains("разност")
+        || p.contains("минус")
+    {
         vec![
             "export function subtract(a: number, b: number): number {".to_string(),
             "  return a - b;".to_string(),

@@ -76,7 +76,7 @@ export const AgentSidebarContainer: React.FC = () => {
     <aside
       aria-label="Боковая панель AI-ассистента и автономного конвейера"
       style={{ width: `${sidebarWidth}px` }}
-      className="relative flex h-full shrink-0 flex-col border-l border-[#1E293B] bg-[#0E141C] text-[#E2E8F0] select-none"
+      className="relative flex h-full shrink-0 flex-col border-l border-[#1E293B] bg-[#0E141C] text-[#E2E8F0] select-none overflow-hidden min-w-0"
     >
       {/* Drag Splitter on the left border */}
       <div

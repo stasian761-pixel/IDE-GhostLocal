@@ -31,11 +31,22 @@ impl RuleCategory {
         let lower = s.to_lowercase();
         if lower.contains("architecture") || lower.contains("архитектура") {
             RuleCategory::Architecture
-        } else if lower.contains("security") || lower.contains("безопасность") || lower.contains("offline") || lower.contains("shield") {
+        } else if lower.contains("security")
+            || lower.contains("безопасность")
+            || lower.contains("offline")
+            || lower.contains("shield")
+        {
             RuleCategory::SecurityOffline
-        } else if lower.contains("antipattern") || lower.contains("антипаттерн") || lower.contains("rollback") || lower.contains("откат") {
+        } else if lower.contains("antipattern")
+            || lower.contains("антипаттерн")
+            || lower.contains("rollback")
+            || lower.contains("откат")
+        {
             RuleCategory::AntipatternRollback
-        } else if lower.contains("testing") || lower.contains("тестирование") || lower.contains("nfr") {
+        } else if lower.contains("testing")
+            || lower.contains("тестирование")
+            || lower.contains("nfr")
+        {
             RuleCategory::TestingNfr
         } else {
             RuleCategory::CodeStyle
@@ -401,7 +412,8 @@ pub async fn cmd_rules_list(
                           COALESCE(is_stale, 0) as is_stale,
                           last_applied_at
                    FROM learned_rules
-                   WHERE deleted_at IS NULL".to_string();
+                   WHERE deleted_at IS NULL"
+        .to_string();
 
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
@@ -425,7 +437,9 @@ pub async fn cmd_rules_list(
     sql.push_str(" ORDER BY is_enabled DESC, utility_score DESC, updated_at DESC");
 
     let params_slice: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql).map_err(|e| format!("Query prepare error: {e}"))?;
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("Query prepare error: {e}"))?;
 
     let rows = stmt
         .query_map(params_slice.as_slice(), |row| {
@@ -466,7 +480,11 @@ pub async fn cmd_rules_list(
             } else {
                 title
             };
-            let final_instruction = if instruction.is_empty() { rule_text } else { instruction };
+            let final_instruction = if instruction.is_empty() {
+                rule_text
+            } else {
+                instruction
+            };
 
             Ok(LearnedRule {
                 id,
@@ -522,9 +540,14 @@ pub async fn cmd_rules_create(
     let now = chrono::Utc::now().to_rfc3339();
     rule.created_at = now.clone();
     rule.updated_at = now;
-    rule.content_hash = Some(compute_rule_hash(&rule.title, &rule.instruction, &rule.scope_glob));
+    rule.content_hash = Some(compute_rule_hash(
+        &rule.title,
+        &rule.instruction,
+        &rule.scope_glob,
+    ));
 
-    let keywords_json = serde_json::to_string(&rule.scope_keywords_json).unwrap_or_else(|_| "[]".to_string());
+    let keywords_json =
+        serde_json::to_string(&rule.scope_keywords_json).unwrap_or_else(|_| "[]".to_string());
 
     conn.execute(
         "INSERT INTO learned_rules (
@@ -600,8 +623,13 @@ pub async fn cmd_rules_update(
 
     rule.updated_at = chrono::Utc::now().to_rfc3339();
     rule.revision += 1;
-    rule.content_hash = Some(compute_rule_hash(&rule.title, &rule.instruction, &rule.scope_glob));
-    let keywords_json = serde_json::to_string(&rule.scope_keywords_json).unwrap_or_else(|_| "[]".to_string());
+    rule.content_hash = Some(compute_rule_hash(
+        &rule.title,
+        &rule.instruction,
+        &rule.scope_glob,
+    ));
+    let keywords_json =
+        serde_json::to_string(&rule.scope_keywords_json).unwrap_or_else(|_| "[]".to_string());
 
     conn.execute(
         "UPDATE learned_rules SET
@@ -744,13 +772,18 @@ pub async fn cmd_rules_parse_cursorrules(
             if let Some(active_dir) = db_manager.active_project_dir() {
                 active_dir.join(".cursorrules")
             } else {
-                return Err("Активный проект не открыт и путь к .cursorrules не передан".to_string());
+                return Err(
+                    "Активный проект не открыт и путь к .cursorrules не передан".to_string()
+                );
             }
         }
     };
 
     if !path.exists() {
-        return Err(format!("Файл .cursorrules не найден по пути: {}", path.display()));
+        return Err(format!(
+            "Файл .cursorrules не найден по пути: {}",
+            path.display()
+        ));
     }
 
     let content = std::fs::read_to_string(&path)

@@ -12,6 +12,7 @@ export const SplitDiffContainer: React.FC = () => {
   const files = useDiffViewerStore((state) => state.files);
   const activeFileIndex = useDiffViewerStore((state) => state.activeFileIndex);
   const renderSideBySide = useDiffViewerStore((state) => state.renderSideBySide);
+  const sessionVersion = useDiffViewerStore((state) => state.sessionVersion);
   const error = useDiffViewerStore((state) => state.error);
 
   const toggleHunk = useDiffViewerStore((state) => state.toggleHunk);
@@ -83,6 +84,13 @@ export const SplitDiffContainer: React.FC = () => {
   const hunks = currentFile.calculation?.hunks ?? [];
 
   const handleDiffMount: DiffOnMount = (editor, monacoInstance) => {
+    if (editorRef.current && editorRef.current !== editor) {
+      try {
+        editorRef.current.dispose();
+      } catch {
+        // Editor may already be disposed by @monaco-editor/react unmount
+      }
+    }
     editorRef.current = editor;
     ensureLocalghostTheme(monacoInstance);
     editor.layout();
@@ -127,13 +135,15 @@ export const SplitDiffContainer: React.FC = () => {
       {/* Monaco DiffEditor */}
       <div className="flex-1 overflow-hidden relative">
         <DiffEditor
-          key={`${currentFile.filePath}-${renderSideBySide}`}
+          key={`${currentFile.filePath}-${renderSideBySide}-${sessionVersion}`}
           height="100%"
           width="100%"
           theme="localghost-dark"
           language={language}
           original={currentFile.originalContent}
           modified={currentFile.modifiedContent}
+          keepCurrentOriginalModel={false}
+          keepCurrentModifiedModel={false}
           onMount={handleDiffMount}
           beforeMount={ensureLocalghostTheme}
           options={{

@@ -89,12 +89,44 @@ function generateId(): string {
 
 function slugify(text: string): string {
   const ruMap: Record<string, string> = {
-    а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh',
-    з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o',
-    п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts',
-    ч: 'ch', ш: 'sh', щ: 'shch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+    а: 'a',
+    б: 'b',
+    в: 'v',
+    г: 'g',
+    д: 'd',
+    е: 'e',
+    ё: 'e',
+    ж: 'zh',
+    з: 'z',
+    и: 'i',
+    й: 'y',
+    к: 'k',
+    л: 'l',
+    м: 'm',
+    н: 'n',
+    о: 'o',
+    п: 'p',
+    р: 'r',
+    с: 's',
+    т: 't',
+    у: 'u',
+    ф: 'f',
+    х: 'kh',
+    ц: 'ts',
+    ч: 'ch',
+    ш: 'sh',
+    щ: 'shch',
+    ъ: '',
+    ы: 'y',
+    ь: '',
+    э: 'e',
+    ю: 'yu',
+    я: 'ya',
   };
-  const clean = text.toLowerCase().replace(/^(?:для|по|про|о|об|к|в|на|с|со|от|до|из|без|при)\s+/i, '').trim();
+  const clean = text
+    .toLowerCase()
+    .replace(/^(?:для|по|про|о|об|к|в|на|с|со|от|до|из|без|при)\s+/i, '')
+    .trim();
 
   // Keyword-based professional slug mapping
   if (/стек|архитектур|технолог/i.test(clean)) return 'stack-selector';
@@ -114,13 +146,35 @@ function slugify(text: string): string {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .split('-')
-      .filter((w) => !['dlya', 'po', 'pro', 'o', 'ob', 'k', 'v', 'na', 's', 'so', 'ot', 'do', 'iz', 'bez', 'pri'].includes(w))
+      .filter(
+        (w) =>
+          ![
+            'dlya',
+            'po',
+            'pro',
+            'o',
+            'ob',
+            'k',
+            'v',
+            'na',
+            's',
+            'so',
+            'ot',
+            'do',
+            'iz',
+            'bez',
+            'pri',
+          ].includes(w),
+      )
       .slice(0, 3)
       .join('-') || 'custom-skill'
   );
 }
 
-function generateSkillInstructions(rawIntent: string, slug: string): {
+function generateSkillInstructions(
+  rawIntent: string,
+  slug: string,
+): {
   description: string;
   instructions: string;
 } {
@@ -130,7 +184,8 @@ function generateSkillInstructions(rawIntent: string, slug: string): {
   // 1. Stack Selection / Architecture
   if (/стек|архитектур|технолог/i.test(lower)) {
     return {
-      description: 'Анализ требований, выбор и валидация архитектурного стека с учетом NFR и Road Map 3.0',
+      description:
+        'Анализ требований, выбор и валидация архитектурного стека с учетом NFR и Road Map 3.0',
       instructions: `## 1. Назначение и ценность навыка
 
 Навык регламентирует подбор и аудит технологического стека под задачи проекта по стандартам Road Map 3.0. Предотвращает включение облачно-зависимых решений, разрастание бандла и гарантирует 100% Offline-First совместимость с аппаратным бюджетом (VRAM <= 7500 МБ, RAM <= 450 МБ).
@@ -189,7 +244,8 @@ function generateSkillInstructions(rawIntent: string, slug: string): {
   // 2. Testing / QA
   if (/тест|тестирован|vitest/i.test(lower)) {
     return {
-      description: 'Автоматизированное тестирование, покрытие логики и мутационный аудит (Zero Untested Code)',
+      description:
+        'Автоматизированное тестирование, покрытие логики и мутационный аудит (Zero Untested Code)',
       instructions: `## 1. Назначение и ценность навыка
 
 Гарантирует соблюдение норматива «Ни строчки кода без тестов». Предотвращает появление фиктивных тестов и регрессий в кодовой базе.
@@ -330,11 +386,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Build prompt with quote references if present
     let finalPrompt = trimmed;
     const quotesToInclude =
-      activeQuotes && activeQuotes.length > 0
-        ? activeQuotes
-        : activeQuote
-          ? [activeQuote]
-          : [];
+      activeQuotes && activeQuotes.length > 0 ? activeQuotes : activeQuote ? [activeQuote] : [];
 
     if (quotesToInclude.length > 0) {
       // If the prompt already embeds the quote snippet (inline placement from ChatInputArea),

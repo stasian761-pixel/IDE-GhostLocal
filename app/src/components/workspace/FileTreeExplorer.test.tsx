@@ -106,4 +106,83 @@ describe('FileTreeExplorer component', () => {
 
     expect(refreshSpy).toHaveBeenCalled();
   });
+
+  it('confirms file creation via checkmark button and supports empty state folder creation', async () => {
+    const createFileSpy = vi.fn().mockResolvedValue(true);
+    useWorkspaceStore.setState({
+      projectPath: 'C:/empty-proj',
+      fileTree: {
+        id: 'd:C:/empty-proj',
+        name: 'empty-proj',
+        path: 'C:/empty-proj',
+        isDir: true,
+        children: [],
+      },
+      createFile: createFileSpy,
+      loadDirectoryTree: vi.fn(),
+    });
+
+    render(<FileTreeExplorer />);
+
+    expect(screen.getByText('Директория пуста')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Создать папку' }));
+
+    const folderInput = screen.getByPlaceholderText('Имя папки...');
+    fireEvent.change(folderInput, { target: { value: 'utils' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить создание' }));
+
+    expect(createFileSpy).toHaveBeenCalledWith('C:/empty-proj', 'utils', true);
+  });
+
+  it('creates file inside a specific folder via folder row action button', () => {
+    const createFileSpy = vi.fn().mockResolvedValue(true);
+    useWorkspaceStore.setState({ createFile: createFileSpy, loadDirectoryTree: vi.fn() });
+
+    render(<FileTreeExplorer />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Создать файл в src' }));
+    const input = screen.getByPlaceholderText('Имя файла...');
+    fireEvent.change(input, { target: { value: 'helper.ts' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить создание' }));
+
+    expect(createFileSpy).toHaveBeenCalledWith('C:/repo/src', 'helper.ts', false);
+  });
+
+  it('renders explorer error banner and allows dismissing it', () => {
+    const resetErrorSpy = vi.fn();
+    useWorkspaceStore.setState({
+      error: 'Ошибка создания: Файл уже существует',
+      resetError: resetErrorSpy,
+      loadDirectoryTree: vi.fn(),
+    });
+
+    render(<FileTreeExplorer />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Ошибка создания: Файл уже существует');
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть ошибку проводника' }));
+    expect(resetErrorSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows Перезаписать and С диска buttons on stale file conflict and triggers force save', () => {
+    const saveSpy = vi.fn().mockResolvedValue(true);
+    const reloadSpy = vi.fn().mockResolvedValue(undefined);
+    useWorkspaceStore.setState({
+      error:
+        'Файл был изменён на диске. Нажмите «Перезаписать» для принудительного сохранения или «С диска» для обновления.',
+      staleConflictTabId: 'C:/repo/gitit.md',
+      saveActiveFile: saveSpy,
+      reloadOpenTabs: reloadSpy,
+      loadDirectoryTree: vi.fn(),
+    });
+
+    render(<FileTreeExplorer />);
+
+    const overwriteBtn = screen.getByRole('button', { name: 'Принудительно сохранить файл' });
+    const reloadBtn = screen.getByRole('button', { name: 'Перезагрузить файл с диска' });
+    expect(overwriteBtn).toBeInTheDocument();
+    expect(reloadBtn).toBeInTheDocument();
+
+    fireEvent.click(overwriteBtn);
+    expect(saveSpy).toHaveBeenCalledWith(true);
+  });
 });

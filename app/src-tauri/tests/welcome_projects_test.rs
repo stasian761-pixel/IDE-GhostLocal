@@ -1,7 +1,7 @@
 use localghost_core::commands::welcome::{
-    detect_git_branch, get_hardware_status_impl, get_recent_projects_impl,
-    open_folder_impl, remove_recent_impl, resolve_sidecar_path, select_project_impl,
-    toggle_pin_impl, RecentProjectDto,
+    detect_git_branch, get_hardware_status_impl, get_recent_projects_impl, open_folder_impl,
+    remove_recent_impl, resolve_sidecar_path, select_project_impl, toggle_pin_impl,
+    RecentProjectDto,
 };
 use localghost_core::storage::DatabaseManager;
 use rusqlite::params;
@@ -59,8 +59,7 @@ async fn test_recent_projects_ordering_pinned_first_and_soft_delete() {
     )
     .unwrap();
 
-    let projects: Vec<RecentProjectDto> = get_recent_projects_impl(&manager)
-        .expect("Query failed");
+    let projects: Vec<RecentProjectDto> = get_recent_projects_impl(&manager).expect("Query failed");
 
     // Only 2 active projects (soft-deleted must be excluded)
     assert_eq!(projects.len(), 2, "Deleted project must not be included");
@@ -98,8 +97,7 @@ async fn test_toggle_pin_and_remove_recent() {
     .unwrap();
 
     // 1. Toggle Pin to true
-    let pinned_res = toggle_pin_impl(&manager, &proj_id, true)
-        .expect("Toggle pin failed");
+    let pinned_res = toggle_pin_impl(&manager, &proj_id, true).expect("Toggle pin failed");
     assert!(pinned_res);
 
     let is_pinned: i64 = conn
@@ -112,8 +110,7 @@ async fn test_toggle_pin_and_remove_recent() {
     assert_eq!(is_pinned, 1);
 
     // 2. Soft-delete project via remove_recent
-    let remove_res = remove_recent_impl(&manager, &proj_id)
-        .expect("Remove recent failed");
+    let remove_res = remove_recent_impl(&manager, &proj_id).expect("Remove recent failed");
     assert!(remove_res);
 
     let deleted_at: Option<String> = conn
@@ -126,8 +123,7 @@ async fn test_toggle_pin_and_remove_recent() {
     assert!(deleted_at.is_some(), "deleted_at must be populated");
 
     // After soft-delete, projects query must return empty
-    let projects = get_recent_projects_impl(&manager)
-        .expect("Query failed");
+    let projects = get_recent_projects_impl(&manager).expect("Query failed");
     assert!(projects.is_empty());
 
     let _ = fs::remove_dir_all(&temp_dir);
@@ -149,8 +145,7 @@ async fn test_exists_on_disk_flag_and_missing_directory() {
     )
     .unwrap();
 
-    let projects = get_recent_projects_impl(&manager)
-        .expect("Query failed");
+    let projects = get_recent_projects_impl(&manager).expect("Query failed");
 
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].name, "Missing Project");
@@ -172,7 +167,11 @@ fn test_detect_git_branch_various_states() {
     // Case 2: Standard branch ref
     let git_dir = temp_dir.join(".git");
     fs::create_dir_all(&git_dir).unwrap();
-    fs::write(git_dir.join("HEAD"), "ref: refs/heads/feature/scr-01-welcome\n").unwrap();
+    fs::write(
+        git_dir.join("HEAD"),
+        "ref: refs/heads/feature/scr-01-welcome\n",
+    )
+    .unwrap();
     assert_eq!(
         detect_git_branch(&temp_dir),
         Some("feature/scr-01-welcome".to_string())
@@ -198,8 +197,7 @@ async fn test_open_folder_and_select_project_validation() {
     fs::create_dir_all(&valid_dir).unwrap();
 
     // 1. Open folder
-    let opened = open_folder_impl(&manager, &valid_dir)
-        .expect("Open folder failed");
+    let opened = open_folder_impl(&manager, &valid_dir).expect("Open folder failed");
     assert_eq!(opened.name, "valid_workspace");
     assert!(opened.exists_on_disk);
 
@@ -219,8 +217,7 @@ async fn test_open_folder_and_select_project_validation() {
 
 #[tokio::test]
 async fn test_cmd_welcome_get_hardware_status() {
-    let status = get_hardware_status_impl(None)
-        .expect("Hardware probe failed");
+    let status = get_hardware_status_impl(None).expect("Hardware probe failed");
 
     assert!(!status.gpu_name.is_empty());
     assert!(status.gpu_vram_total_mb > 0);

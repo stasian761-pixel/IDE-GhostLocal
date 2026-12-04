@@ -1,6 +1,6 @@
 # TASK-027: Интеллектуальный генератор сообщений коммитов по стандарту Conventional Commits: анализ staged diff через локальную модель Qwen 2.5 Coder 7B с учетом контекста задачи
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 4)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 4 Gate Passed)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-09: Панель контроля версий Git GUI](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md), [SCR-06: База знаний и адаптивная память](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md), [SCR-05: Hardware Auto-Tuner](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md)  
 > **Связанные фичи:** [FEAT-SCR09-018: Интеллектуальный генератор коммитов Conventional Commits](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR09-018-ai-commit-generator/README.md)  

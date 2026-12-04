@@ -1,6 +1,7 @@
 # Реестр детальных технических задач реализации (TASK-001 .. TASK-042)
 
 > **Статус:** 📋 APPROVED / ACTIVE (Road Map 3.0 / Task Baseline)  
+> **Прогресс:** 33 / 42 задач в статусе `✅ DEV_VERIFIED` (Фазы 0–4 завершены; далее Фаза 5: `TASK-034..041`)  
 > **Проект:** LocalGhost IDE — 100% Offline-First AI-IDE  
 > **Раздел:** `docs/Roadmap/Task/` — Детальные паспорта задач реализации  
 > **Смежные разделы:**  
@@ -95,14 +96,14 @@
 
 | Задача | Экран / Модуль | Целевые фичи | Применяемые навыки | Статус |
 | :--- | :---: | :--- | :--- | :---: |
-| **[TASK-026](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-026-native-git-staging-manager.md)**: Git libgit2 Staging | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-017` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-027](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-027-ai-commit-generator.md)**: AI Commit Generator | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-018` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-028](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-028-commit-graph-branch-navigator.md)**: Commit Graph Canvas | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-019` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-029](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-029-ai-merge-conflict-resolver.md)**: 3-Way Merge Resolver | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-020` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-030](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-030-remote-sync-secret-shield.md)**: Remote Sync Secret Shield | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-021`, `022` | `dev-doc-guide`, `air-gapped-shield`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-031](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-031-dap-session-debugger-engine.md)**: DAP Debugger Engine | [SCR-10](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md) | `FEAT-SCR10-017`, `018` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-032](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-032-scope-ghost-values-watch-inspector.md)**: Scope Ghost Values | [SCR-10](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md) | `FEAT-SCR10-019`, `020` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-033](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-033-debug-repl-ai-crash-analyzer.md)**: Debug REPL & Crash Analyzer | [SCR-10](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md) | `FEAT-SCR10-021`, `022` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `READY` |
+| **[TASK-026](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-026-native-git-staging-manager.md)**: Git libgit2 Staging | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-017` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-027](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-027-ai-commit-generator.md)**: AI Commit Generator | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-018` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-028](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-028-commit-graph-branch-navigator.md)**: Commit Graph Canvas | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-019` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-029](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-029-ai-merge-conflict-resolver.md)**: 3-Way Merge Resolver | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-020` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-030](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-030-remote-sync-secret-shield.md)**: Remote Sync Secret Shield | [SCR-09](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md) | `FEAT-SCR09-021`, `022` | `dev-doc-guide`, `air-gapped-shield`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-031](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-031-dap-session-debugger-engine.md)**: DAP Debugger Engine | [SCR-10](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md) | `FEAT-SCR10-017`, `018` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-032](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-032-scope-ghost-values-watch-inspector.md)**: Scope Ghost Values | [SCR-10](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md) | `FEAT-SCR10-019`, `020` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-033](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-033-debug-repl-ai-crash-analyzer.md)**: Debug REPL & Crash Analyzer | [SCR-10](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md) | `FEAT-SCR10-021`, `022` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
 
 ### Фаза 5: Settings, Model Hub, Extensions & Project Creation (SCR-07, 11, 12, 13)
 

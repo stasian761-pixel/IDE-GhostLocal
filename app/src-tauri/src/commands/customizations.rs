@@ -46,7 +46,12 @@ fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>) {
                     name = Some(val.trim().trim_matches('"').trim_matches('\'').to_string());
                 } else if let Some(val) = trimmed.strip_prefix("description:") {
                     let val_trimmed = val.trim().trim_matches('"').trim_matches('\'');
-                    if val_trimmed == ">-" || val_trimmed == ">" || val_trimmed == "|" || val_trimmed == "|-" || val_trimmed.is_empty() {
+                    if val_trimmed == ">-"
+                        || val_trimmed == ">"
+                        || val_trimmed == "|"
+                        || val_trimmed == "|-"
+                        || val_trimmed.is_empty()
+                    {
                         in_multiline_desc = true;
                         desc_lines.clear();
                     } else {
@@ -102,7 +107,12 @@ fn extract_markdown_summary(content: &str, default_title: &str) -> (String, Stri
         let trimmed = line.trim();
         if trimmed.starts_with("# ") && title == default_title {
             title = trimmed.trim_start_matches("# ").trim().to_string();
-        } else if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("---") && !trimmed.starts_with('>') && description.is_empty() {
+        } else if !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with("---")
+            && !trimmed.starts_with('>')
+            && description.is_empty()
+        {
             let mut char_iter = trimmed.chars();
             let truncated: String = char_iter.by_ref().take(130).collect();
             if char_iter.next().is_some() {
@@ -132,15 +142,17 @@ fn scan_skills_dir(base_dir: &Path, scope: &str, items: &mut Vec<CustomizationIt
             if skill_dir.is_dir() {
                 let skill_file = skill_dir.join("SKILL.md");
                 if skill_file.exists() && skill_file.is_file() {
-                    let dir_name = skill_dir.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let dir_name = skill_dir
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
                     if let Ok(content) = fs::read_to_string(&skill_file) {
                         let (fm_name, fm_desc) = parse_frontmatter(&content);
                         let (_md_title, md_desc) = extract_markdown_summary(&content, &dir_name);
 
                         let name = fm_name.unwrap_or(dir_name.clone());
-                        let desc = fm_desc
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(md_desc);
+                        let desc = fm_desc.filter(|s| !s.trim().is_empty()).unwrap_or(md_desc);
                         let command = format!("/{}", name);
 
                         items.push(CustomizationItem {
@@ -168,7 +180,11 @@ fn scan_rules_dir(rules_dir: &Path, scope: &str, items: &mut Vec<CustomizationIt
         for entry in entries.flatten() {
             let file_path = entry.path();
             if file_path.is_file() && file_path.extension().is_some_and(|ext| ext == "md") {
-                let file_name = file_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let file_name = file_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 if file_name == "README.md" {
                     continue;
                 }
@@ -198,7 +214,11 @@ fn scan_agents_dir(agents_dir: &Path, items: &mut Vec<CustomizationItem>) {
         for entry in entries.flatten() {
             let file_path = entry.path();
             if file_path.is_file() && file_path.extension().is_some_and(|ext| ext == "md") {
-                let file_name = file_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let file_name = file_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 if file_name == "README.md" {
                     continue;
                 }
@@ -231,7 +251,9 @@ fn find_ide_root() -> Option<PathBuf> {
     if let Ok(curr) = std::env::current_dir() {
         let mut p = curr.as_path();
         loop {
-            if p.join("Rules").exists() && (p.join("Subagents").exists() || p.join(".agents").exists()) {
+            if p.join("Rules").exists()
+                && (p.join("Subagents").exists() || p.join(".agents").exists())
+            {
                 return Some(p.to_path_buf());
             }
             match p.parent() {
@@ -244,7 +266,9 @@ fn find_ide_root() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         let mut p = exe.as_path();
         loop {
-            if p.join("Rules").exists() && (p.join("Subagents").exists() || p.join(".agents").exists()) {
+            if p.join("Rules").exists()
+                && (p.join("Subagents").exists() || p.join(".agents").exists())
+            {
                 return Some(p.to_path_buf());
             }
             match p.parent() {
@@ -257,7 +281,9 @@ fn find_ide_root() -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn cmd_customizations_list(project_path: Option<String>) -> Result<CustomizationsRegistry, String> {
+pub async fn cmd_customizations_list(
+    project_path: Option<String>,
+) -> Result<CustomizationsRegistry, String> {
     let mut skills_and_rules = Vec::new();
     let mut custom_agents = Vec::new();
 
@@ -265,10 +291,18 @@ pub async fn cmd_customizations_list(project_path: Option<String>) -> Result<Cus
     if let Some(ide_root) = find_ide_root() {
         // Built In Rules
         scan_rules_dir(&ide_root.join("Rules"), "Built In", &mut skills_and_rules);
-        scan_rules_dir(&ide_root.join(".agents").join("rules"), "Built In", &mut skills_and_rules);
+        scan_rules_dir(
+            &ide_root.join(".agents").join("rules"),
+            "Built In",
+            &mut skills_and_rules,
+        );
 
         // Built In Skills
-        scan_skills_dir(&ide_root.join(".agents").join("skills"), "Built In", &mut skills_and_rules);
+        scan_skills_dir(
+            &ide_root.join(".agents").join("skills"),
+            "Built In",
+            &mut skills_and_rules,
+        );
         scan_skills_dir(&ide_root.join("Skills"), "Built In", &mut skills_and_rules);
 
         // Built In Subagents
@@ -297,7 +331,11 @@ pub async fn cmd_customizations_list(project_path: Option<String>) -> Result<Cus
         }
 
         // Global built-in skills from .gemini/antigravity/builtin/skills
-        let global_skills = home_path.join(".gemini").join("antigravity").join("builtin").join("skills");
+        let global_skills = home_path
+            .join(".gemini")
+            .join("antigravity")
+            .join("builtin")
+            .join("skills");
         if global_skills.exists() {
             scan_skills_dir(&global_skills, "Built In", &mut skills_and_rules);
         }
@@ -311,12 +349,20 @@ pub async fn cmd_customizations_list(project_path: Option<String>) -> Result<Cus
 
         if is_distinct && ws_path.exists() {
             // Workspace Skills
-            scan_skills_dir(&ws_path.join(".agents").join("skills"), "Workspace", &mut skills_and_rules);
+            scan_skills_dir(
+                &ws_path.join(".agents").join("skills"),
+                "Workspace",
+                &mut skills_and_rules,
+            );
             scan_skills_dir(&ws_path.join("Skills"), "Workspace", &mut skills_and_rules);
 
             // Workspace Rules
             scan_rules_dir(&ws_path.join("Rules"), "Workspace", &mut skills_and_rules);
-            scan_rules_dir(&ws_path.join(".agents").join("rules"), "Workspace", &mut skills_and_rules);
+            scan_rules_dir(
+                &ws_path.join(".agents").join("rules"),
+                "Workspace",
+                &mut skills_and_rules,
+            );
 
             // Workspace Special Rules
             for special in &["GEMINI.md", "AGENTS.md", ".cursorrules"] {
@@ -344,11 +390,24 @@ pub async fn cmd_customizations_list(project_path: Option<String>) -> Result<Cus
 
     // Sort and deduplicate (Workspace takes precedence over Built In)
     skills_and_rules.sort_by(|a, b| {
-        let a_prio = if a.scope == "Workspace" { 0 } else if a.scope == "Built In" { 1 } else { 2 };
-        let b_prio = if b.scope == "Workspace" { 0 } else if b.scope == "Built In" { 1 } else { 2 };
+        let a_prio = if a.scope == "Workspace" {
+            0
+        } else if a.scope == "Built In" {
+            1
+        } else {
+            2
+        };
+        let b_prio = if b.scope == "Workspace" {
+            0
+        } else if b.scope == "Built In" {
+            1
+        } else {
+            2
+        };
         a_prio.cmp(&b_prio).then_with(|| a.name.cmp(&b.name))
     });
-    skills_and_rules.dedup_by(|a, b| a.name.to_lowercase() == b.name.to_lowercase() || a.command == b.command);
+    skills_and_rules
+        .dedup_by(|a, b| a.name.to_lowercase() == b.name.to_lowercase() || a.command == b.command);
 
     custom_agents.sort_by(|a, b| a.name.cmp(&b.name));
     custom_agents.dedup_by(|a, b| a.name.to_lowercase() == b.name.to_lowercase());
@@ -361,7 +420,9 @@ pub async fn cmd_customizations_list(project_path: Option<String>) -> Result<Cus
 }
 
 #[tauri::command]
-pub async fn cmd_customization_read_file(file_path: String) -> Result<CustomizationFileDetails, String> {
+pub async fn cmd_customization_read_file(
+    file_path: String,
+) -> Result<CustomizationFileDetails, String> {
     let path = Path::new(&file_path);
     if !path.exists() {
         return Err(format!("Файл не найден: {}", file_path));
@@ -370,7 +431,11 @@ pub async fn cmd_customization_read_file(file_path: String) -> Result<Customizat
     let content = fs::read_to_string(path)
         .map_err(|e| format!("Ошибка чтения файла {}: {}", file_path, e))?;
 
-    let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
     let (title, _) = extract_markdown_summary(&content, &file_name);
 
     Ok(CustomizationFileDetails {
