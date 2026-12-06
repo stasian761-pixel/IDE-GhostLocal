@@ -7,11 +7,13 @@ import {
   Cpu,
   FileCode,
   Folder,
+  MessageSquare,
   Paperclip,
   Plus,
   Sparkles,
   Square,
   Users,
+  Zap,
 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -47,13 +49,13 @@ export const ChatInputArea: React.FC = () => {
 
   // Chat store state
   const isLoading = useChatStore((state) => state.isLoading);
-  const isPairMode = useChatStore((state) => state.isPairMode);
+  const chatMode = useChatStore((state) => state.chatMode);
   const activeQuote = useChatStore((state) => state.activeQuote);
   const activeQuotes = useChatStore((state) => state.activeQuotes);
   const attachedContext = useChatStore((state) => state.attachedContext);
   const sendMessage = useChatStore((state) => state.sendMessage);
   const abortPipeline = useChatStore((state) => state.abortPipeline);
-  const setIsPairMode = useChatStore((state) => state.setIsPairMode);
+  const setChatMode = useChatStore((state) => state.setChatMode);
   const setQuote = useChatStore((state) => state.setQuote);
   const clearQuotes = useChatStore((state) => state.clearQuotes);
   const addContextAttachment = useChatStore((state) => state.addContextAttachment);
@@ -129,26 +131,55 @@ export const ChatInputArea: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const customizations = useCustomizationsStore((state) => state.registry?.skills_and_rules) || [];
+  const skillsAndRules = useCustomizationsStore((state) => state.registry?.skills_and_rules) || [];
+  const customAgents = useCustomizationsStore((state) => state.registry?.custom_agents) || [];
+
+  // `/` autocomplete lists Skills, Commands, and Subagents (Rules are invoked via `@rules:`)
+  const slashItems = useMemo<CustomizationItem[]>(() => {
+    const skillsOnly = skillsAndRules.filter((item) => item.kind !== 'rule');
+    const agentsNormalized = customAgents.map((a) => ({
+      ...a,
+      command: a.command.startsWith('/') ? a.command : `/${a.name}`,
+    }));
+    const seen = new Set<string>();
+    const merged: CustomizationItem[] = [];
+    for (const item of [...skillsOnly, ...agentsNormalized]) {
+      const key = item.name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [skillsAndRules, customAgents]);
 
   const filteredSkills = useMemo(() => {
-    if (!slashQuery.trim()) return customizations.slice(0, 8);
+    if (!slashQuery.trim()) return slashItems.slice(0, 10);
     const q = slashQuery.toLowerCase();
-    return customizations
+    return slashItems
       .filter(
         (item) =>
           item.name.toLowerCase().includes(q) ||
           item.command.toLowerCase().includes(q) ||
           item.description.toLowerCase().includes(q),
       )
-      .slice(0, 8);
-  }, [customizations, slashQuery]);
+      .slice(0, 10);
+  }, [slashItems, slashQuery]);
 
   const handleSelectSlash = (item: CustomizationItem) => {
-    const replaced = inputText.replace(/(?:^|\s)\/([a-zA-Z0-9_\-]*)$/, `/${item.name} `);
-    setInputText(replaced);
-    canvasRef.current?.insertText(`/${item.name} `);
+    const normalizedCmd = item.command.startsWith('/') ? item.command : `/${item.name}`;
+    const label = normalizedCmd.replace(/^\//, '');
+    if (item.kind === 'rule') {
+      canvasRef.current?.replaceTriggerWithText('/', `@rules:${label} `);
+    } else {
+      canvasRef.current?.replaceTriggerWithChip('/', {
+        command: normalizedCmd,
+        label,
+        kind: item.kind === 'agent' ? 'agent' : 'skill',
+      });
+    }
     setShowSlashMenu(false);
+    setSlashQuery('');
     setTimeout(() => {
       canvasRef.current?.focus();
     }, 10);
@@ -158,12 +189,19 @@ export const ChatInputArea: React.FC = () => {
     const trimmed = inputText.trim();
     if (quotesToRender.length === 0) return trimmed;
 
-    const quoteSnippets = quotesToRender
-      .map((q) => `> [Цитата: ${q.snippetText.trim()}]`)
-      .join(' ');
+    const seen = new Set<string>();
+    const uniqueSnippets = quotesToRender
+      .map((q) => q.snippetText.trim())
+      .filter((s) => {
+        if (!s || seen.has(s)) return false;
+        seen.add(s);
+        return true;
+      });
+    const quoteSnippets = uniqueSnippets.map((s) => `> [Цитата: ${s}]`).join(' ');
 
     if (!trimmed) return quoteSnippets;
-    return `${trimmed} ${quoteSnippets}`.trim();
+    if (trimmed.includes('> [Цитата:')) return trimmed;
+    return `${quoteSnippets} ${trimmed}`.trim();
   };
 
   const canSend = Boolean(
@@ -174,12 +212,10 @@ export const ChatInputArea: React.FC = () => {
   );
 
   const handleSend = (serialized?: string) => {
-    const textToSend =
-      (quotesToRender.length > 0 && inputText.trim() ? buildFullPrompt() : null) ||
-      (typeof serialized === 'string' && serialized.trim() ? serialized : null) ||
-      canvasRef.current?.getSerializedPrompt() ||
-      inputText.trim() ||
-      buildFullPrompt();
+    const canvasPrompt =
+      (typeof serialized === 'string' && serialized.trim() ? serialized.trim() : '') ||
+      (canvasRef.current?.getSerializedPrompt() || '').trim();
+    const textToSend = canvasPrompt || buildFullPrompt();
     if (
       !canSend &&
       !textToSend &&
@@ -243,8 +279,7 @@ export const ChatInputArea: React.FC = () => {
 
   const handleSelectMention = (type: 'active_file' | 'folder' | 'rules' | 'code' | string) => {
     if (type === 'rules') {
-      const replaced = `${inputText.replace(/@\w*$/, '')}@rules `;
-      setInputText(replaced);
+      canvasRef.current?.replaceTriggerWithText('@', '@rules:');
     } else if (type === 'active_file' && activeTab) {
       addContextAttachment({
         id: `file-${Date.now()}`,
@@ -386,11 +421,12 @@ export const ChatInputArea: React.FC = () => {
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => handleSelectMention('rules')}
               className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[#E2E8F0] hover:bg-[#1E293B] hover:text-[#9B77F5] cursor-pointer transition-colors"
             >
               <BookOpen className="h-3.5 w-3.5 text-[#9B77F5]" />
-              <span>Правила проекта (@rules)</span>
+              <span>Правила проекта (@rules:)</span>
             </button>
 
             {activeTab && (
@@ -438,9 +474,13 @@ export const ChatInputArea: React.FC = () => {
           data-testid="prompt-canvas"
           role="presentation"
           className="w-full flex-1 min-h-[44px] flex items-center cursor-text"
-          onClick={() => canvasRef.current?.focus()}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              canvasRef.current?.focus();
+            }
+          }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
+            if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
               canvasRef.current?.focus();
             }
           }}
@@ -451,14 +491,18 @@ export const ChatInputArea: React.FC = () => {
             placeholder={
               canvasQuotes.length > 0 || quotesToRender.length > 0
                 ? 'Задайте вопрос к цитате или опишите задачу...'
-                : 'Опишите задачу для автономного конвейера «Кодер + Ревьюер» (введите @ для контекста, / для команд)...'
+                : chatMode === 'chat'
+                  ? 'Поговорите с локальной AI-моделью (введите @ для контекста)...'
+                  : chatMode === 'pipeline'
+                    ? 'Опишите задачу для автономного конвейера «Кодер + Ревьюер» (введите @ для контекста, / для команд)...'
+                    : 'Спросите что угодно или опишите задачу для кода (введите @ для контекста, / для команд)...'
             }
             ariaLabel="Текст запроса"
             onSend={(prompt) => handleSend(prompt)}
             onChange={(text) => {
               setInputText(text);
               const lastWord = text.split(/\s+/).pop() || '';
-              if (lastWord.startsWith('/') && lastWord.length > 1) {
+              if (lastWord.startsWith('/')) {
                 setSlashQuery(lastWord.slice(1));
                 setShowSlashMenu(true);
                 setSelectedSlashIndex(0);
@@ -487,10 +531,10 @@ export const ChatInputArea: React.FC = () => {
           />
         </div>
 
-        {/* 5. Bottom Action Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-y-2 gap-x-2 pt-1 border-t border-[#1E293B]/40 text-[11px] min-w-0">
-          {/* Left Controls: Add Context + Quick File + Model Selector */}
-          <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+        {/* 5. Bottom Action Toolbar — always single compact row; model selector truncates/expands dynamically */}
+        <div className="flex flex-nowrap items-center justify-between gap-1.5 pt-1 border-t border-[#1E293B]/40 text-[11px] min-w-0">
+          {/* Left Controls: Add Context + Model Selector */}
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             {/* [+] Add Context Dropdown */}
             <div className="relative shrink-0" ref={addContextRef}>
               <button
@@ -542,15 +586,15 @@ export const ChatInputArea: React.FC = () => {
               )}
             </div>
 
-            {/* Quick Model Selector Pill */}
-            <div className="relative shrink min-w-0" ref={modelMenuRef}>
+            {/* Quick Model Selector Pill — smoothly truncates in compact width & expands with sidebar */}
+            <div className="relative flex-1 min-w-0 max-w-full" ref={modelMenuRef}>
               <button
                 type="button"
                 onClick={() => setShowModelMenu((prev) => !prev)}
                 disabled={isSwapping}
                 aria-label="Выбрать модель агента"
                 title={`Активная модель: ${activeModel?.modelName || 'Не выбрана'}`}
-                className="flex h-7 items-center gap-1.5 rounded-lg border border-[#1E293B] bg-[#141B24] px-2 text-[11px] text-[#CBD5E1] hover:border-[#5BF0B8]/40 hover:text-white transition-colors cursor-pointer max-w-[170px] sm:max-w-[200px] shrink min-w-0"
+                className="flex h-7 max-w-full items-center gap-1.5 rounded-lg border border-[#1E293B] bg-[#141B24] px-2 text-[11px] text-[#CBD5E1] hover:border-[#5BF0B8]/40 hover:text-white transition-colors cursor-pointer min-w-0"
               >
                 <Cpu className="h-3 w-3 text-[#5BF0B8] shrink-0" />
                 <span className="truncate">{activeModel?.modelName || 'Выбор модели...'}</span>
@@ -593,29 +637,45 @@ export const ChatInputArea: React.FC = () => {
 
           {/* Right Controls: Mode Toggle + Submit/Abort button */}
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-            {/* Mode Switcher Badge */}
+            {/* 3-Mode Switcher Badge: Turbo / Чат / Код + Ревью */}
             <button
               type="button"
-              onClick={() => setIsPairMode(!isPairMode)}
+              onClick={() => {
+                const nextMode =
+                  chatMode === 'auto' ? 'chat' : chatMode === 'chat' ? 'pipeline' : 'auto';
+                setChatMode(nextMode);
+              }}
               aria-label={
-                isPairMode
-                  ? 'Режим: Парный конвейер (Кодер + Ревьюер)'
-                  : 'Режим: Одиночный агент (Только Кодер)'
+                chatMode === 'auto'
+                  ? 'Режим: Turbo (Авто — сам создаёт и редактирует файлы)'
+                  : chatMode === 'chat'
+                    ? 'Режим: Чат (Только диалог с локальной моделью)'
+                    : 'Режим: Парный конвейер (Кодер + Ревьюер)'
               }
               title={
-                isPairMode
-                  ? 'Режим: Парный конвейер (Кодер + Ревьюер)'
-                  : 'Режим: Одиночный агент (Только Кодер)'
+                chatMode === 'auto'
+                  ? 'Режим Turbo: общается и сам создаёт/редактирует файлы в проекте (нажмите для смены)'
+                  : chatMode === 'chat'
+                    ? 'Режим чата: только живой диалог без изменения файлов на диске (нажмите для смены)'
+                    : 'Режим: Парный конвейер «Кодер + Ревьюер» с Diff и тестами (нажмите для смены)'
               }
               className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11px] font-medium transition-all cursor-pointer shrink-0 ${
-                isPairMode
+                chatMode === 'pipeline'
                   ? 'bg-[#123B2E] text-[#5BF0B8] border border-[#5BF0B8]/40 hover:bg-[#184E3D]'
-                  : 'bg-[#1E293B] text-[#94A3B8] border border-transparent hover:text-white'
+                  : chatMode === 'auto'
+                    ? 'bg-[#1B1834] text-[#C4B5FD] border border-[#9B77F5]/40 hover:bg-[#242048]'
+                    : 'bg-[#1E293B] text-[#94A3B8] border border-transparent hover:text-white'
               }`}
             >
-              <Users className="h-3 w-3 shrink-0" />
+              {chatMode === 'auto' ? (
+                <Zap className="h-3 w-3 shrink-0" />
+              ) : chatMode === 'chat' ? (
+                <MessageSquare className="h-3 w-3 shrink-0" />
+              ) : (
+                <Users className="h-3 w-3 shrink-0" />
+              )}
               <span className="truncate max-w-[120px]">
-                {isPairMode ? 'Парный конвейер' : 'Одиночный'}
+                {chatMode === 'auto' ? 'Turbo' : chatMode === 'chat' ? 'Чат' : 'Код + Ревью'}
               </span>
             </button>
 

@@ -1,0 +1,284 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use regex::Regex;
+
+use crate::commands::subagents::ChatHistoryMessage;
+use crate::storage::DatabaseManager;
+
+/// Converts QWERTY English keyboard layout characters into Russian ЙЦУКЕН.
+/// Example: `"Lf"` -> `"Да"`, `"jr"` -> `"ок"`, `"gj[fkb"` -> `"поехали"`.
+pub fn decode_en_to_ru_layout(input: &str) -> String {
+    const EN: &str = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>~";
+    const RU: &str = "йцукенгшщзхъфывапролджэячсмитьбюёЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮЁ";
+
+    let en_chars: Vec<char> = EN.chars().collect();
+    let ru_chars: Vec<char> = RU.chars().collect();
+
+    input
+        .chars()
+        .map(|ch| {
+            en_chars
+                .iter()
+                .position(|&c| c == ch)
+                .and_then(|idx| ru_chars.get(idx).copied())
+                .unwrap_or(ch)
+        })
+        .collect()
+}
+
+/// Detects accidental English-layout Russian short replies (e.g. `Lf` = `Да`, `jr` = `ок`, `gj[fkb` = `поехали`)
+/// so the agent never loses track of the active plan after a keyboard-layout typo.
+pub fn recover_layout_typo(
+    prompt: &str,
+    history: &[ChatHistoryMessage],
+) -> (String, Option<String>) {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.len() > 28 {
+        return (trimmed.to_string(), None);
+    }
+
+    // Only apply when there is an ongoing conversation and the input has ASCII letters without Cyrillic
+    let has_assistant = history.iter().any(|m| m.role == "assistant");
+    let has_cyrillic = trimmed
+        .chars()
+        .any(|c| ('А'..='я').contains(&c) || c == 'ё' || c == 'Ё');
+    let has_ascii_alpha = trimmed.chars().any(|c| c.is_ascii_alphabetic());
+    if !has_assistant || has_cyrillic || !has_ascii_alpha {
+        return (trimmed.to_string(), None);
+    }
+
+    // Keep real English words untouched
+    let lower_en = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower_en.as_str(),
+        "ok" | "yes" | "no" | "go" | "hi" | "hello" | "approve" | "proceed" | "done" | "stop"
+    ) {
+        return (trimmed.to_string(), None);
+    }
+
+    let decoded = decode_en_to_ru_layout(trimmed);
+    let decoded_lower = decoded.trim().to_lowercase();
+
+    const KNOWN_RU_REPLIES: &[&str] = &[
+        "да",
+        "да!",
+        "ок",
+        "ок!",
+        "нет",
+        "давай",
+        "делай",
+        "поехали",
+        "продолжай",
+        "продолжаем",
+        "согласен",
+        "утверждаю",
+        "подтверждаю",
+        "создавай",
+        "хорошо",
+        "ладно",
+        "го",
+        "приступай",
+        "выполняй",
+    ];
+
+    if KNOWN_RU_REPLIES.iter().any(|&w| decoded_lower == w) {
+        let note = format!(
+            "(Примечание: пользователь ввёл «{trimmed}» на английской раскладке, имея в виду «{decoded}»)"
+        );
+        return (decoded, Some(note));
+    }
+
+    (trimmed.to_string(), None)
+}
+
+fn truncate_clean(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+/// Builds a compact Working Memory anchor from conversation history:
+/// - Main user goal
+/// - Mentioned target files
+/// - Latest proposed plan / question from the assistant
+/// - Rolling summary of older turns (> 12 messages)
+pub fn build_working_memory_anchor(history: &[ChatHistoryMessage]) -> Option<String> {
+    if history.is_empty() {
+        return None;
+    }
+
+    let first_substantive_user = history
+        .iter()
+        .find(|m| m.role == "user" && m.content.trim().chars().count() >= 12)
+        .map(|m| truncate_clean(m.content.trim(), 220));
+
+    let last_assistant = history
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
+        .map(|m| {
+            // Strip <think>...</think> from anchor so only the visible plan/question stays
+            let cleaned = Regex::new(r"(?s)<think>.*?</think>")
+                .ok()
+                .map(|re| re.replace_all(m.content.trim(), "").to_string())
+                .unwrap_or_else(|| m.content.trim().to_string());
+            truncate_clean(cleaned.trim(), 420)
+        });
+
+    let mut mentioned_files = BTreeSet::new();
+    if let Ok(file_re) = Regex::new(
+        r"\b([a-zA-Z0-9_\-./\\]+\.(?:md|rs|ts|tsx|js|jsx|py|json|toml|css|html|sql|yaml|yml))\b",
+    ) {
+        for msg in history {
+            for cap in file_re.captures_iter(&msg.content) {
+                if let Some(m) = cap.get(1) {
+                    mentioned_files.insert(m.as_str().to_string());
+                    if mentioned_files.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut lines = vec!["[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА — НЕ ТЕРЯЙ КОНТЕКСТ!]".to_string()];
+    if let Some(goal) = first_substantive_user {
+        lines.push(format!("- Главная цель диалога: {goal}"));
+    }
+    if !mentioned_files.is_empty() {
+        let joined = mentioned_files.into_iter().collect::<Vec<_>>().join(", ");
+        lines.push(format!("- Целевые файлы в работе: {joined}"));
+    }
+    if let Some(plan) = last_assistant {
+        lines.push(format!("- Последний ответ/план агента: {plan}"));
+    }
+    if history.len() > 12 {
+        let older_count = history.len() - 12;
+        lines.push(format!(
+            "- Ранее в этой сессии было ещё {older_count} сообщений; опирайся на цель и файлы выше."
+        ));
+    }
+
+    if lines.len() <= 1 {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
+}
+
+/// Automatically collects active learned rules, `.agents/rules/project-context.md`,
+/// and recent episodic corrections from SQLite so the agent gets smarter over time.
+pub fn collect_adaptive_memory_context(
+    db: &DatabaseManager,
+    project_path: Option<&str>,
+) -> Option<String> {
+    let mut sections: Vec<String> = Vec::new();
+
+    // 1. Project context rule file (.agents/rules/project-context.md) if present
+    if let Some(root) = project_path {
+        let ctx_file = Path::new(root)
+            .join(".agents")
+            .join("rules")
+            .join("project-context.md");
+        if let Ok(raw) = fs::read_to_string(ctx_file) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                sections.push(format!(
+                    "Контекст проекта (.agents/rules/project-context.md):\n{}",
+                    truncate_clean(trimmed, 600)
+                ));
+            }
+        }
+    }
+
+    // 2. Active learned rules from SQLite (project DB if open, or global DB)
+    if let Ok(conn) = db.get_global_conn() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT title, instruction, priority FROM learned_rules \
+             WHERE deleted_at IS NULL AND is_active = 1 \
+             ORDER BY CASE priority WHEN 'STRICT' THEN 0 ELSE 1 END, updated_at DESC LIMIT 6",
+        ) {
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            });
+            if let Ok(iter) = rows {
+                let mut rule_lines = Vec::new();
+                for (title, instruction, priority) in iter.flatten() {
+                    rule_lines.push(format!(
+                        "- [{priority}] {title}: {}",
+                        truncate_clean(&instruction, 160)
+                    ));
+                }
+                if !rule_lines.is_empty() {
+                    sections.push(format!(
+                        "Активные правила Базы знаний:\n{}",
+                        rule_lines.join("\n")
+                    ));
+                }
+            }
+        }
+    }
+
+    if sections.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "[АДАПТИВНАЯ ПАМЯТЬ И ПРАВИЛА ПРОЕКТА]\n{}",
+            truncate_clean(&sections.join("\n\n"), 1600)
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_recover_layout_typo_converts_lf_to_da_after_plan() {
+        let history = vec![ChatHistoryMessage {
+            role: "assistant".to_string(),
+            content: "План действий: 1. Открыть skill-creator.md. Продолжаем?".to_string(),
+        }];
+
+        let (recovered, note) = recover_layout_typo("Lf", &history);
+        assert_eq!(recovered, "Да");
+        assert!(note.is_some());
+
+        let (recovered2, _) = recover_layout_typo("gjt[fkb", &history);
+        assert_eq!(recovered2, "поехали");
+
+        // Real English words stay untouched
+        let (english, eng_note) = recover_layout_typo("ok", &history);
+        assert_eq!(english, "ok");
+        assert!(eng_note.is_none());
+    }
+
+    #[test]
+    fn test_working_memory_anchor_preserves_goal_files_and_plan() {
+        let history = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: "Давай расширим skill-creator.md правилами по Rust и Tauri".to_string(),
+            },
+            ChatHistoryMessage {
+                role: "assistant".to_string(),
+                content: "<think>Нужен план</think>\nПлан действий: 1. Прочитать skill-creator.md. Продолжаем?".to_string(),
+            },
+        ];
+
+        let anchor = build_working_memory_anchor(&history).expect("anchor must be built");
+        assert!(anchor.contains("skill-creator.md"));
+        assert!(anchor.contains("Главная цель диалога"));
+        assert!(!anchor.contains("<think>"));
+    }
+}

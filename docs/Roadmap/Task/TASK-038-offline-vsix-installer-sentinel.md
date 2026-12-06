@@ -1,6 +1,6 @@
 # TASK-038: Двухпанельный навигатор расширений, оффлайн-установщик пакетов VSIX с аудитом сетевых сокетов (Shield Audit) и предохранительный снимок с мгновенным откатом плагинов
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 5)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 5 — `TASK-038.1..2` REVIEW PASSED)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-12: Plugin Manager](file:///k:/New%20project%20IDE/docs/Screens/SCR-12-plugin-manager.md), [SCR-02: Main Workspace](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-04: Checkpoint History](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md), [SCR-08: Quick Open Palette](file:///k:/New%20project%20IDE/docs/Screens/SCR-08-quick-open-palette.md)  
 > **Связанные фичи:**  
@@ -172,7 +172,7 @@ pub async fn rollback_extension_checkpoint(
    - Если проект не открыт (SCR-01), снимок глобального реестра и папки `%APPDATA%\LocalGhost\extensions` пишется в `%APPDATA%\LocalGhost\snapshots\`.
    - Время фиксации снимка $\le 40$ мс (zstd level 3).
 5. **Атомарная распаковка:** Файлы пишутся во временную папку `.tmp_ext` и атомарно переименовываются в целевой путь.
-6. **Мгновенный откат `Ctrl+Alt+Z`:** По сигналу отката сохраненный снимок за $\le 80$ мс восстанавливает реестр плагинов и удаляет распакованную папку.
+6. **Контекстный мгновенный откат `Ctrl+Alt+Z` (Регламент 14):** Хоткей маршрутизируется по активному контексту UI: когда открыт `SCR-12` (Менеджер расширений), `Ctrl+Alt+Z` откатывает последний снимок установки/удаления плагина (`CP-Pre_Install`, $\le 80$ мс); в редакторе `SCR-02` хоткей продолжает откатывать чекпоинт файлов проекта (`TASK-016`) без пересечения контекстов.
 
 ---
 
@@ -210,7 +210,9 @@ interface PluginStoreState {
 
 ---
 
-### 3.3. Data & Storage (SQLite: `app_state.db` & `project.db`)
+### 3.3. Data & Storage (SQLite: `app_state.db` & `project.db`, инкрементальная миграция v2)
+
+> **Важно (Регламент 03, п. 6.1):** Таблицы `installed_extensions` и `extension_audit_logs` уже созданы в `version = 1` ([migrations.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/storage/migrations.rs)). Недостающие поля (`display_name`, `author`, `category`, `status`, `package_sha256`, `pre_install_checkpoint_id`, `manifest_json`, `verdict`, `findings_json`) добавляются через **инкрементальную миграцию `version = 2`** без поломки существующих колонок v1.
 
 Таблицы в `app_state.db`:
 ```sql
@@ -320,12 +322,12 @@ fn test_sentinel_checkpoint_capture_and_rollback_timing() {
 - `test_instant_rollback_safe_undo()`: Установка плагина $\rightarrow$ вызов `Ctrl+Alt+Z` $\rightarrow$ проверка удаления папки расширения и возврата исходного состояния реестра.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Открытие навигатора расширений и фильтрация выполняются за $\le 10$ мс.
-- [ ] **AC-2:** Аудит безопасности VSIX архива до 25 МБ завершается за $\le 300$ мс без сетевых запросов.
-- [ ] **AC-3:** При обнаружении в коде плагина сетевых вызовов (`fetch`, `net.connect`) песочница Shield жестко блокирует установку.
-- [ ] **AC-4:** Перед любой установкой или удалением расширения автоматически создается защитный снимок `CP-XXX_Pre_Install` со сжатием zstd ($\le 40$ мс).
-- [ ] **AC-5:** Мгновенный откат по `Ctrl+Alt+Z` возвращает конфигурацию IDE до исходного состояния за $\le 80$ мс без повреждения открытых файлов кода.
-- [ ] **AC-6:** Включение и отключение плагинов тумблером не требует перезапуска окна IDE.
+- [x] **AC-1:** Открытие навигатора расширений и фильтрация выполняются за $\le 10$ мс.
+- [x] **AC-2:** Аудит безопасности VSIX архива до 25 МБ завершается за $\le 300$ мс без сетевых запросов.
+- [x] **AC-3:** При обнаружении в коде плагина сетевых вызовов (`fetch`, `net.connect`) песочница Shield жестко блокирует установку.
+- [x] **AC-4:** Перед любой установкой или удалением расширения автоматически создается защитный снимок `CP-XXX_Pre_Install` со сжатием zstd ($\le 40$ мс).
+- [x] **AC-5:** Мгновенный откат по `Ctrl+Alt+Z` возвращает конфигурацию IDE до исходного состояния за $\le 80$ мс без повреждения открытых файлов кода.
+- [x] **AC-6:** Включение и отключение плагинов тумблером не требует перезапуска окна IDE.
 
 ### 5.4. Требования к Evidence Ledger
 - **Команды запуска тестов:**
@@ -339,9 +341,9 @@ fn test_sentinel_checkpoint_capture_and_rollback_timing() {
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Все фичи [FEAT-SCR12-022](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-022-dual-panel-extension-navigator/README.md), [FEAT-SCR12-023](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-023-offline-vsix-installer-shield-audit/README.md), [FEAT-SCR12-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-024-extension-checkpoint-sentinel-rollback/README.md) закрыты кодом и тестами.
-- [ ] Реализован статический сканер Shield Audit на отсутствие внешних сокетов.
-- [ ] Реализован предохранительный механизм создания чекпоинтов Sentinel со сжатием zstd.
-- [ ] Реализован мгновенный откат среды по шорткату `Ctrl+Alt+Z` (<80 мс).
-- [ ] База данных `app_state.db` обновлена миграциями для `installed_extensions` и `extension_audit_logs`.
-- [ ] Все модульные и интеграционные тесты пройдены.
+- [x] Все фичи [FEAT-SCR12-022](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-022-dual-panel-extension-navigator/README.md), [FEAT-SCR12-023](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-023-offline-vsix-installer-shield-audit/README.md), [FEAT-SCR12-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-024-extension-checkpoint-sentinel-rollback/README.md) закрыты кодом и тестами.
+- [x] Реализован статический сканер Shield Audit на отсутствие внешних сокетов.
+- [x] Реализован предохранительный механизм создания чекпоинтов Sentinel со сжатием zstd.
+- [x] Реализован мгновенный откат среды по шорткату `Ctrl+Alt+Z` (<80 мс).
+- [x] База данных `app_state.db` обновлена миграциями для `installed_extensions` и `extension_audit_logs` (миграция `version = 4`).
+- [x] Все модульные и интеграционные тесты пройдены.

@@ -4,10 +4,12 @@ import type * as monaco from 'monaco-editor';
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import type { InlineTargetRange } from '../../core/ipc/types';
+import { MONACO_THEME_MAP, applyMonacoTheme } from '../../features/settings/monacoThemePresets';
 import { useAppStore } from '../../stores/appStore';
 import { useDebuggerStore } from '../../stores/debuggerStore';
 import { useDiffViewerStore } from '../../stores/diffViewerStore';
 import { useInlineAgentStore } from '../../stores/inlineAgentStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useTelemetryStore } from '../../stores/telemetryStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { InlineAgentOverlay } from '../inline/InlineAgentOverlay';
@@ -28,6 +30,13 @@ export const MonacoEditorPane: React.FC = () => {
   const ghostValues = useDebuggerStore((state) => state.ghostValues);
   const sessionStatus = useDebuggerStore((state) => state.sessionStatus);
   const toggleBreakpoint = useDebuggerStore((state) => state.toggleBreakpoint);
+  const themeId = useSettingsStore(
+    (state) => state.effectiveSettings?.appearance?.themeId ?? 'dark-default',
+  );
+  const customColors = useSettingsStore(
+    (state) => state.effectiveSettings?.appearance?.customColors ?? null,
+  );
+  const monacoThemeName = MONACO_THEME_MAP[themeId] ?? 'localghost-dark';
 
   const [hoveredGutterLine, setHoveredGutterLine] = useState<number | null>(null);
 
@@ -376,14 +385,17 @@ export const MonacoEditorPane: React.FC = () => {
         key={activeTab.id}
         height="100%"
         width="100%"
-        theme="localghost-dark"
+        theme={monacoThemeName}
         language={language}
         value={activeTab.content}
         onChange={(val) => {
           updateTabContent(activeTab.id, val ?? '');
         }}
         onMount={handleEditorMount}
-        beforeMount={ensureLocalghostTheme}
+        beforeMount={(monacoInstance) => {
+          ensureLocalghostTheme(monacoInstance);
+          applyMonacoTheme(themeId, customColors, monacoInstance);
+        }}
         options={{
           fontSize: 13,
           fontFamily: 'JetBrains Mono, Menlo, Monaco, Consolas, monospace',

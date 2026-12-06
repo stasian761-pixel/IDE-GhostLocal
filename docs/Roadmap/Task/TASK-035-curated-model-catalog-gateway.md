@@ -1,6 +1,6 @@
 # TASK-035: Витрина проверенного каталога моделей (Model Hub), классификатор под RX 580 / CPU, и защитный сетевой шлюз Air-Gapped Gateway с ручным подтверждением соединения пользователем
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 5)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 5 — `TASK-035.1..2` REVIEW PASSED)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-11: Model Hub](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md), [SCR-01: Welcome Screen](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md), [SCR-03: Setup Wizard Screen](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md), [SCR-05: Hardware Auto-Tuner](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md)  
 > **Связанные фичи:**  
@@ -148,13 +148,16 @@ pub async fn get_shield_network_status(
 ) -> Result<ShieldNetworkStatus, String>;
 ```
 
-#### Логика шлюза Air-Gapped Shield:
-1. Запрос на скачивание модели вызывает `request_network_consent`.
-2. Создается канал `tokio::sync::oneshot::channel::<bool>()`, идентификатор `request_id` сохраняется в активной сессии `ActiveConsentsMap`.
-3. Фронтенд получает эвент `shield://show-consent-modal` с деталями соединения.
-4. До клика юзера сетевой сокет физически не открывается.
-5. При получении согласия (`granted == true`) вызывается HTTP HEAD/GET к CDN, при отказе (`granted == false`) промис реджектится, сокет аннулируется.
-6. Разрешенный хост валидируется по Regex белого списка: `^(huggingface\.co|cdn-lfs\.huggingface\.co|[a-z0-9\-]+\.r2\.cloudflarestorage\.com)$`. Любые другие адреса отклоняются с ошибкой `BLOCKED_BY_AIR_GAPPED_SHIELD`.
+#### Логика шлюза Air-Gapped Shield (Раздельные профили по Регламенту 01):
+1. Существующий `AirGappedNetworkShield` ([network_shield.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/security/network_shield.rs)) **не переписывается и не заменяется** жёстким HF-фильтром (чтобы сохранить работающий Git Remote Gateway из `TASK-030`). Вместо этого вводятся **3 изолированных профиля шлюза**:
+   - **`ModelHubHf` (Шлюз №1):** валидируется строгим Regex белого списка `^(huggingface\.co|cdn-lfs\.huggingface\.co|[a-z0-9\-]+\.r2\.cloudflarestorage\.com)$`. Любые другие домены в этом профиле отклоняются с ошибкой `BLOCKED_BY_AIR_GAPPED_SHIELD`.
+   - **`GitRemote` (Шлюз №2):** существующая авторизация удалённых Git-хостов через `authorize_host()` + Secret Shield (`TASK-030`).
+   - **`WebSearchReader` (Шлюз №3, `REQ-SEC-003`):** контролируемый Read-Only (`HTTP GET`) интернет-поиск и чтение URL по явному запросу пользователя/агента с подтверждением Air-Gapped Consent (однократно или на сессию поиска) и логированием в `network_audit_log`.
+2. Запрос на скачивание модели или веб-поиск вызывает `cmd_request_network_consent` с указанием `gateway_profile`.
+3. Создается канал `tokio::sync::oneshot::channel::<bool>()`, идентификатор `request_id` сохраняется в активной сессии `ActiveConsentsMap`.
+4. Фронтенд получает эвент `shield://show-consent-modal` с деталями соединения (хост, профиль, назначение, SHA-256 для моделей).
+5. До клика юзера сетевой сокет физически не открывается.
+6. При получении согласия (`granted == true`) выполняется разрешённый запрос, при отказе (`granted == false`) промис реджектится, сокет аннулируется, режим возвращается в `StrictAirGapped`.
 
 ---
 
@@ -191,9 +194,9 @@ interface ModelCatalogState {
 ### 3.3. Data & Storage (SQLite & Windows DPAPI)
 
 1. **Манифест витрины (`curated_models.json`):** Вшит в ресурсы приложения для холодного рендера за $\le 15$ мс.
-2. **Таблицы в `%APPDATA%\LocalGhost\app_state.db`:**
-   - Таблица `model_registry` (id, filename, file_size, sha256, is_active, vram_usage_mb).
-   - Таблица `network_audit_log` (id, target_url, ip_address, bytes_transferred, consent_granted, timestamp).
+2. **Таблицы в `%APPDATA%\LocalGhost\app_state.db` (инкрементальная миграция v2 поверх [migrations.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/storage/migrations.rs)):**
+   - Существующая таблица `model_registry` (расширяется в v2 полями `file_size_bytes`, `sha256`, `vram_usage_mb` с обратной совместимостью с `TASK-010`).
+   - Новые таблицы миграции v2: `network_audit_log` (id, gateway_profile, target_url, ip_address, bytes_transferred, consent_granted, created_at, updated_at) и `app_credentials` (DPAPI blob).
 3. **Хранение токенов HF:** Секретные токены шифруются вызовом Win32 `CryptProtectData` (DPAPI) с привязкой к учетной записи пользователя Windows и сохраняются в blob-поле таблицы `app_credentials`.
 
 ---
@@ -262,12 +265,12 @@ fn test_air_gapped_shield_domain_whitelist() {
 - `test_dpapi_hf_token_encryption()`: Сохранение тестового токена `hf_test_12345`, шифрование через DPAPI, чтение обратно, проверка равенства расшифрованной строки.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Каталог моделей считывается и отображается в UI $\le 15$ мс без единого внешнего HTTP-запроса.
-- [ ] **AC-2:** До явного подтверждения пользователя в модальном окне Air-Gapped Shield ни один внешний сетевой сокет не открывается (Zero Silent Sockets).
-- [ ] **AC-3:** Сокет-файрвол Rust жестко блокирует любые сетевые адреса, кроме доменов Hugging Face и авторизованных LFS CDN хранилищ.
-- [ ] **AC-4:** Все токены Hugging Face шифруются через Windows DPAPI (`CryptProtectData`) и не сохраняются в открытом виде на SSD.
-- [ ] **AC-5:** Карточка `Qwen 2.5 Coder 7B Instruct` четко маркируется как 100% GPU VRAM с расчетом запаса памяти под AMD RX 580.
-- [ ] **AC-6:** При нажатии клавиши `Esc` в окне шлюза сетевое соединение отменяется, а статус-бар остается в состоянии `100% Local`.
+- [x] **AC-1:** Каталог моделей считывается и отображается в UI $\le 15$ мс без единого внешнего HTTP-запроса.
+- [x] **AC-2:** До явного подтверждения пользователя в модальном окне Air-Gapped Shield ни один внешний сетевой сокет не открывается (Zero Silent Sockets).
+- [x] **AC-3:** В профиле `ModelHubHf` сокет-файрвол Rust жестко блокирует любые адреса, кроме доменов Hugging Face и авторизованных LFS CDN хранилищ; в профиле `WebSearchReader` (`REQ-SEC-003`) разрешены только подтверждённые пользователем Read-Only `GET`-запросы без нарушения работы `GitRemote`.
+- [x] **AC-4:** Все токены Hugging Face шифруются через Windows DPAPI (`CryptProtectData`) и не сохраняются в открытом виде на SSD.
+- [x] **AC-5:** Карточка `Qwen 2.5 Coder 7B Instruct` четко маркируется как 100% GPU VRAM с расчетом запаса памяти под AMD RX 580.
+- [x] **AC-6:** При нажатии клавиши `Esc` в окне шлюза сетевое соединение отменяется, а статус-бар остается в состоянии `100% Local`.
 
 ### 5.4. Требования к Evidence Ledger
 - **Команды запуска тестов:**
@@ -281,9 +284,9 @@ fn test_air_gapped_shield_domain_whitelist() {
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Спецификации фич [FEAT-SCR11-023](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-023-curated-model-catalog/README.md) и [FEAT-SCR11-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-024-air-gapped-download-gateway/README.md) полностью закрыты.
-- [ ] Реализован сокет-файрвол Rust с перехватом исходящих вызовов и белым списком доменов.
-- [ ] Реализовано модальное окно Air-Gapped Shield с клавиатурной эргономикой (`Enter`/`Esc`).
-- [ ] Интегрировано Windows DPAPI шифрование токенов Hugging Face.
-- [ ] Манифест проверенных моделей валидирован под AMD Radeon RX 580 и Xeon E5-2630 v4.
-- [ ] Все модульные и интеграционные тесты завершились успешно.
+- [x] Спецификации фич [FEAT-SCR11-023](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-023-curated-model-catalog/README.md) и [FEAT-SCR11-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-024-air-gapped-download-gateway/README.md) полностью закрыты.
+- [x] Реализован сокет-файрвол Rust с перехватом исходящих вызовов и белым списком доменов.
+- [x] Реализовано модальное окно Air-Gapped Shield с клавиатурной эргономикой (`Enter`/`Esc`).
+- [x] Интегрировано Windows DPAPI шифрование токенов Hugging Face.
+- [x] Манифест проверенных моделей валидирован под AMD Radeon RX 580 и Xeon E5-2630 v4.
+- [x] Все модульные и интеграционные тесты завершились успешно.

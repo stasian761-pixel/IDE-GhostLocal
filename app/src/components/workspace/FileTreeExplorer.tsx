@@ -1,4 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { listen } from '@tauri-apps/api/event';
 import {
   Check,
   ChevronDown,
@@ -482,6 +483,55 @@ export const FileTreeExplorer: React.FC = () => {
   useEffect(() => {
     if (createState) createInputRef.current?.focus();
   }, [createState]);
+
+  // Auto-refresh directory tree and expand parent folders when Turbo agent creates files
+  useEffect(() => {
+    let active = true;
+    let unlistenFn: (() => void) | null = null;
+    if (typeof listen === 'function') {
+      void Promise.resolve(
+        listen<string[]>('workspace:files-changed', (event) => {
+          if (!active) return;
+          const createdPaths = Array.isArray(event.payload) ? event.payload : [];
+          const parentsToExpand: string[] = [];
+          for (const fullPath of createdPaths) {
+            const normalized = fullPath.replace(/\//g, '\\');
+            let idx = normalized.lastIndexOf('\\');
+            while (idx > 2) {
+              const parentDir = normalized.slice(0, idx);
+              parentsToExpand.push(parentDir);
+              if (
+                effectiveProjectPath &&
+                parentDir.toLowerCase() === effectiveProjectPath.replace(/\//g, '\\').toLowerCase()
+              ) {
+                break;
+              }
+              idx = parentDir.lastIndexOf('\\');
+            }
+          }
+          if (parentsToExpand.length > 0) {
+            setExpandedPaths((prev) => new Set([...prev, ...parentsToExpand]));
+          }
+          void loadDirectoryTree(effectiveProjectPath || undefined);
+        }),
+      )
+        .then((fn) => {
+          if (typeof fn !== 'function') return;
+          if (active) {
+            unlistenFn = fn;
+          } else {
+            fn();
+          }
+        })
+        .catch(() => {
+          // Ignore in pure jsdom unit tests without Tauri runtime
+        });
+    }
+    return () => {
+      active = false;
+      if (unlistenFn) unlistenFn();
+    };
+  }, [effectiveProjectPath, loadDirectoryTree]);
 
   useEffect(() => {
     if (renamingNode) renameInputRef.current?.focus();

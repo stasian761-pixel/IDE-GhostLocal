@@ -64,11 +64,15 @@ describe('CustomizationsModal Component (Antigravity Reference)', () => {
     expect(screen.getByPlaceholderText('Search customizations...')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Marketplace' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Installed' })).toBeInTheDocument();
-    expect(screen.getByText('Skills & Rules')).toBeInTheDocument();
-    expect(screen.getByText('/dev-doc-guide')).toBeInTheDocument();
+    expect(screen.getByTestId('customizations-rules-section')).toBeInTheDocument();
+    expect(screen.getByTestId('customizations-skills-section')).toBeInTheDocument();
+    expect(screen.getByTestId('customizations-subagents-section')).toBeInTheDocument();
+    expect(screen.getAllByText('/dev-doc-guide').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('01-air-gapped-shield-rules.md')).toBeInTheDocument();
+    expect(screen.getByText('/coder')).toBeInTheDocument();
     expect(screen.getByText('Built In')).toBeInTheDocument();
-    expect(screen.getByText('Workspace')).toBeInTheDocument();
+    expect(screen.getAllByText('Workspace').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Использует скиллы:/i)).toBeInTheDocument();
   });
 
   it('filters items when user types in search input', () => {

@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../stores/appStore';
+import { useModelHubStore } from '../../stores/modelHubStore';
+import { useQuickOpenStore } from '../../stores/quickOpenStore';
 import { TitleBar } from './TitleBar';
 
 // Mock Tauri invoke
@@ -81,5 +83,27 @@ describe('TitleBar Component', () => {
     const closeBtn = screen.getByRole('button', { name: /Закрыть приложение/i });
     fireEvent.click(closeBtn);
     expect(invoke).toHaveBeenCalledWith('cmd_quit_application');
+  });
+
+  it('opens project search overlay on clicking Поиск по проекту button', () => {
+    const openSpy = vi.fn();
+    useQuickOpenStore.setState({ open: openSpy });
+
+    render(<TitleBar />);
+    const searchBtn = screen.getByRole('button', { name: 'Поиск по проекту (Ctrl+P)' });
+    fireEvent.click(searchBtn);
+
+    expect(openSpy).toHaveBeenCalledWith('');
+  });
+
+  it('opens Model Hub webGateway tab on clicking Web-поиск агента button', () => {
+    const openModelHubSpy = vi.fn().mockResolvedValue(undefined);
+    useModelHubStore.setState({ openModelHub: openModelHubSpy });
+
+    render(<TitleBar />);
+    const webSearchBtn = screen.getByRole('button', { name: 'Web-поиск агента (Shield)' });
+    fireEvent.click(webSearchBtn);
+
+    expect(openModelHubSpy).toHaveBeenCalledWith('webGateway');
   });
 });

@@ -5,10 +5,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
+use tauri::Emitter;
+
+use crate::commands::agent_cognition::{
+    build_working_memory_anchor, collect_adaptive_memory_context, recover_layout_typo,
+};
+use crate::commands::agent_tools::{
+    execute_agent_tool_calls, execute_read_only_tool_calls, format_actions_summary_md,
+    parse_agent_tool_calls, parse_read_only_tool_calls, summarize_workspace_files,
+};
+use crate::commands::customizations::{
+    find_ide_root, resolve_invoked_customizations, ResolvedCustomization,
+};
+use crate::storage::DatabaseManager;
+
+use crate::inference::hot_swap::ModelHotSwapDispatcher;
+use crate::inference::sidecar::{
+    default_expected_binary_hint, resolve_llama_server_binary, LlamaSidecarSupervisor,
+};
 
 static ACTIVE_PIPELINES: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -16,8 +35,25 @@ static ACTIVE_PIPELINES: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentRole {
+    Assistant,
     Coder,
     Reviewer,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChatMode {
+    #[default]
+    Auto,
+    Chat,
+    Pipeline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatHistoryMessage {
+    pub role: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -315,68 +351,947 @@ pub fn generate_subagent_fallback_code(prompt: &str) -> String {
     }
 }
 
-/// Queries local llama-server on 127.0.0.1:8080 for completion.
-async fn query_local_llama(
-    client: &reqwest::Client,
-    prompt: &str,
+/// Determines whether a user prompt should run the Coder+Reviewer code pipeline
+/// or stay in lightweight conversational chat mode.
+pub fn classify_should_run_code_pipeline(prompt: &str, mode: AgentChatMode) -> bool {
+    match mode {
+        AgentChatMode::Chat => return false,
+        AgentChatMode::Pipeline => return true,
+        AgentChatMode::Auto => {}
+    }
+
+    let lower = prompt.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    const PIPELINE_COMMANDS: &[&str] = &["/coder", "/implement", "/orchestrator", "/code"];
+    if PIPELINE_COMMANDS.iter().any(|cmd| lower.starts_with(cmd)) {
+        return true;
+    }
+
+    const CODE_ACTION_MARKERS: &[&str] = &[
+        "напиши код",
+        "напиши функци",
+        "напиши класс",
+        "напиши компонент",
+        "напиши тест",
+        "создай файл",
+        "создай компонент",
+        "создай функци",
+        "создай класс",
+        "создай модуль",
+        "исправь баг",
+        "исправь ошибку",
+        "исправь код",
+        "почини",
+        "рефактор",
+        "отрефактор",
+        "добавь фичу",
+        "добавь тест",
+        "добавь кнопку",
+        "добавь функци",
+        "реализуй",
+        "сгенерируй код",
+        "перепиши код",
+        "измени файл",
+        "обнови файл",
+        "внедри",
+        "write code",
+        "create file",
+        "create component",
+        "fix bug",
+        "refactor",
+        "implement",
+        "add test",
+        "generate code",
+    ];
+
+    CODE_ACTION_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Builds OpenAI-compatible chat messages payload with bounded recent history (max 12 turns).
+pub fn build_chat_messages_payload(
     system_prompt: &str,
-) -> Result<String, String> {
-    let url = "http://127.0.0.1:8080/v1/chat/completions";
-    let payload = serde_json::json!({
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": prompt}
-        ],
-        "max_tokens": 1024,
-        "temperature": 0.2,
-        "stream": false
-    });
+    history: &[ChatHistoryMessage],
+    user_prompt: &str,
+) -> Vec<serde_json::Value> {
+    let mut messages = vec![serde_json::json!({
+        "role": "system",
+        "content": system_prompt,
+    })];
 
-    let res = client
-        .post(url)
-        .timeout(Duration::from_secs(15))
-        .json(&payload)
-        .send()
-        .await;
-
-    match res {
-        Ok(resp) => {
-            if !resp.status().is_success() {
-                return Err(format!(
-                    "llama-server вернул HTTP {}: {}",
-                    resp.status(),
-                    resp.status().canonical_reason().unwrap_or("")
-                ));
-            }
-            let data: serde_json::Value = resp
-                .json()
-                .await
-                .map_err(|e| format!("Ошибка парсинга ответа llama-server: {e}"))?;
-            let content = data["choices"][0]["message"]["content"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if content.is_empty() {
-                Err("llama-server вернул пустой ответ".to_string())
-            } else {
-                Ok(content)
-            }
+    let start = history.len().saturating_sub(12);
+    let think_strip_re = Regex::new(r"(?s)<think>.*?</think>").ok();
+    for msg in &history[start..] {
+        let role = if msg.role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
+        let raw_trimmed = msg.content.trim();
+        // Official Qwen3 / R1 best practice: strip old <think> blocks from assistant history
+        // to save ~50% context window and prevent multi-turn reasoning drift.
+        let without_think = if role == "assistant" {
+            think_strip_re
+                .as_ref()
+                .map(|re| re.replace_all(raw_trimmed, "").to_string())
+                .unwrap_or_else(|| raw_trimmed.to_string())
+        } else {
+            raw_trimmed.to_string()
+        };
+        let content = censor_secrets(without_think.trim());
+        if !content.is_empty() {
+            messages.push(serde_json::json!({
+                "role": role,
+                "content": content,
+            }));
         }
-        Err(err) => Err(format!(
-            "[Локальный AI] Движок llama-server не отвечает на 127.0.0.1:8080. Запустите инференс в автотюнере или проверьте статус сайдкара. ({err})"
-        )),
+    }
+
+    messages.push(serde_json::json!({
+        "role": "user",
+        "content": user_prompt,
+    }));
+    messages
+}
+
+/// Extracts a streaming token delta from an OpenAI SSE `data: ...` payload line.
+pub fn extract_sse_delta_content(data: &str) -> Option<String> {
+    let (_reasoning, content) = extract_sse_delta_parts(data)?;
+    content
+}
+
+/// Extracts `(reasoning_content, content)` deltas from an OpenAI / llama.cpp SSE payload line.
+pub fn extract_sse_delta_parts(data: &str) -> Option<(Option<String>, Option<String>)> {
+    let json: serde_json::Value = serde_json::from_str(data).ok()?;
+    let choice0 = json.get("choices").and_then(|c| c.get(0))?;
+    let delta_obj = choice0.get("delta").or_else(|| choice0.get("message"))?;
+
+    let reasoning = delta_obj
+        .get("reasoning_content")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let content = delta_obj
+        .get("content")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if reasoning.is_none() && content.is_none() {
+        None
+    } else {
+        Some((reasoning, content))
     }
 }
 
+/// Resolves a live local `llama-server` endpoint or auto-starts it if binary + any real `.gguf` exist.
+async fn resolve_or_autostart_llama_endpoint(
+    supervisor: &LlamaSidecarSupervisor,
+    hot_swap: &ModelHotSwapDispatcher,
+) -> Result<(String, u16), String> {
+    if let Some(ep) = supervisor.probe_live_endpoint().await {
+        return Ok(ep);
+    }
+
+    // Attempt full Zero-Click Auto-Bootstrap (automatically picks any real .gguf on disk even if
+    // the seeded placeholder model was marked active, and clamps ctx_size safely for RX 580 8GB).
+    match hot_swap.auto_bootstrap_active_model().await {
+        Ok(Some(_)) => {
+            if let Some(ep) = supervisor.probe_live_endpoint().await {
+                return Ok(ep);
+            }
+            let cfg = supervisor.get_config().await;
+            return Ok((cfg.host, cfg.port));
+        }
+        Ok(None) => {}
+        Err(bootstrap_err) => {
+            return Err(format!(
+                "Не удалось автоматически запустить локальную модель: {bootstrap_err}"
+            ));
+        }
+    }
+
+    let active_model = hot_swap
+        .list_models()
+        .ok()
+        .and_then(|list| list.into_iter().find(|m| m.is_active));
+    let cfg = supervisor.get_config().await;
+    let bin = resolve_llama_server_binary(&cfg.binary_path);
+
+    let mut details = String::from(
+        "Локальный движок инференса **llama-server** сейчас не запущен (порты `127.0.0.1:11434` и `127.0.0.1:8080` не отвечают).\n\n",
+    );
+    match active_model {
+        Some(m) => {
+            let exists_label = if Path::new(&m.gguf_path).is_file() {
+                "файл найден на диске ✅"
+            } else {
+                "файл НЕ найден на диске ❌"
+            };
+            details.push_str(&format!(
+                "- **Активная модель:** `{}` (`{}`, {exists_label})\n",
+                m.model_name, m.gguf_path
+            ));
+        }
+        None => {
+            details.push_str(
+                "- **Активная модель:** не выбрана в реестре (импортируйте `.gguf` в Model Hub).\n",
+            );
+        }
+    }
+    match bin {
+        Some(path) => {
+            details.push_str(&format!(
+                "- **Движок `llama-server`:** найден (`{}`)\n",
+                path.display()
+            ));
+        }
+        None => {
+            details.push_str(&format!(
+                "- **Движок `llama-server.exe`:** не найден. Поместите `llama-server.exe` в `{}`.\n",
+                default_expected_binary_hint()
+            ));
+        }
+    }
+    details.push_str("\n*Импортируйте локальный `.gguf` файл в Model Hub → «Локальные модели» и нажмите «Сделать активной», либо запустите `llama-server` на `127.0.0.1:11434` / `8080`.*");
+    Err(details)
+}
+
+#[derive(Debug, Clone)]
+struct QwenSamplingParams {
+    temperature: f32,
+    top_p: f32,
+    min_p: f32,
+    repeat_penalty: f32,
+    presence_penalty: f32,
+    max_tokens: u32,
+    cache_prompt: bool,
+}
+
+impl Default for QwenSamplingParams {
+    fn default() -> Self {
+        Self {
+            temperature: 0.3,
+            top_p: 0.9,
+            min_p: 0.05,
+            repeat_penalty: 1.12,
+            presence_penalty: 0.0,
+            max_tokens: 2048,
+            cache_prompt: true,
+        }
+    }
+}
+
+/// Detects Qwen3 / DeepSeek-R1 / QwQ reasoning models and auto-calibrates sampling
+/// (`temperature = 0.6, top_p = 0.95, min_p = 0.0, max_tokens = 3072`) to prevent `<think>` loops.
+pub fn is_qwen3_or_reasoning_model(model_name: Option<&str>) -> bool {
+    let Some(name) = model_name else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.contains("qwen3")
+        || lower.contains("qwen-3")
+        || lower.contains("deepseek-r1")
+        || lower.contains("qwq")
+}
+
+/// Returns true for brief casual greetings where Qwen3 `/no_think` gives instant (< 0.5s) replies.
+pub fn should_use_qwen3_fast_reply(model_name: Option<&str>, prompt: &str) -> bool {
+    let Some(name) = model_name else {
+        return false;
+    };
+    let lower_model = name.to_ascii_lowercase();
+    if !lower_model.contains("qwen3") && !lower_model.contains("qwen-3") {
+        return false;
+    }
+    let trimmed = prompt.trim();
+    if trimmed.chars().count() > 40 || trimmed.contains('/') || trimmed.contains('@') {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    const CASUAL_PHRASES: &[&str] = &[
+        "привет",
+        "салам",
+        "здорова",
+        "здравствуй",
+        "хай",
+        "йо",
+        "спасибо",
+        "спс",
+        "благодарю",
+        "как дела",
+        "как сам",
+        "hi",
+        "hello",
+        "thanks",
+    ];
+    CASUAL_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+fn calibrate_sampling_for_model(
+    base: QwenSamplingParams,
+    model_name: Option<&str>,
+) -> QwenSamplingParams {
+    if is_qwen3_or_reasoning_model(model_name) {
+        QwenSamplingParams {
+            temperature: 0.6,
+            top_p: 0.95,
+            min_p: 0.0,
+            repeat_penalty: 1.05,
+            presence_penalty: 0.15,
+            max_tokens: 3072,
+            cache_prompt: base.cache_prompt,
+        }
+    } else {
+        base
+    }
+}
+
+#[derive(Debug, Clone)]
+struct QwenRuntimeBundle {
+    static_prefix: String,
+    coding_sampling: QwenSamplingParams,
+    chat_sampling: QwenSamplingParams,
+}
+
+/// Loads `.agents/qwen-runtime/` (KV-cache-safe kernel prompt, 1-line skills router, and runtime_config.json)
+/// from either the active project or the IDE root.
+fn load_qwen_runtime_bundle(project_path: Option<&str>) -> Option<QwenRuntimeBundle> {
+    let mut candidates = Vec::new();
+    if let Some(proj) = project_path {
+        candidates.push(Path::new(proj).join(".agents").join("qwen-runtime"));
+    }
+    if let Some(ide_root) = find_ide_root() {
+        candidates.push(ide_root.join(".agents").join("qwen-runtime"));
+    }
+
+    let runtime_dir = candidates
+        .into_iter()
+        .find(|d| d.join("kernel_prompt.txt").is_file())?;
+    let kernel = std::fs::read_to_string(runtime_dir.join("kernel_prompt.txt")).ok()?;
+    let router = std::fs::read_to_string(runtime_dir.join("skills_router.txt")).unwrap_or_default();
+
+    let static_prefix = if router.trim().is_empty() {
+        kernel.trim().to_string()
+    } else {
+        format!("{}\n\n{}", kernel.trim(), router.trim())
+    };
+
+    let mut coding_sampling = QwenSamplingParams {
+        temperature: 0.15,
+        repeat_penalty: 1.05,
+        ..QwenSamplingParams::default()
+    };
+    let mut chat_sampling = QwenSamplingParams::default();
+
+    if let Ok(cfg_str) = std::fs::read_to_string(runtime_dir.join("runtime_config.json")) {
+        if let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&cfg_str) {
+            let cache_prompt = cfg
+                .pointer("/kv_cache/cache_prompt")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let parse_profile = |ptr: &str, fallback: &QwenSamplingParams| -> QwenSamplingParams {
+                let obj = cfg.pointer(ptr);
+                QwenSamplingParams {
+                    temperature: obj
+                        .and_then(|o| o.get("temperature"))
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v as f32)
+                        .unwrap_or(fallback.temperature),
+                    top_p: obj
+                        .and_then(|o| o.get("top_p"))
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v as f32)
+                        .unwrap_or(fallback.top_p),
+                    min_p: obj
+                        .and_then(|o| o.get("min_p"))
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v as f32)
+                        .unwrap_or(fallback.min_p),
+                    repeat_penalty: obj
+                        .and_then(|o| o.get("repeat_penalty"))
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v as f32)
+                        .unwrap_or(fallback.repeat_penalty),
+                    presence_penalty: fallback.presence_penalty,
+                    max_tokens: fallback.max_tokens,
+                    cache_prompt,
+                }
+            };
+            coding_sampling = parse_profile("/sampling/coding", &coding_sampling);
+            chat_sampling = parse_profile("/sampling/chat", &chat_sampling);
+        }
+    }
+
+    Some(QwenRuntimeBundle {
+        static_prefix,
+        coding_sampling,
+        chat_sampling,
+    })
+}
+
+/// Streams a chat completion from a live local OpenAI-compatible `llama-server` endpoint.
+async fn stream_local_llama_chat<F>(
+    host: &str,
+    port: u16,
+    messages: Vec<serde_json::Value>,
+    sampling: &QwenSamplingParams,
+    cancel_flag: &AtomicBool,
+    mut on_delta: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str),
+{
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("Ошибка инициализации HTTP-клиента: {e}"))?;
+
+    let url = format!("http://{host}:{port}/v1/chat/completions");
+    let payload = serde_json::json!({
+        "messages": messages,
+        "max_tokens": sampling.max_tokens,
+        "temperature": sampling.temperature,
+        "top_p": sampling.top_p,
+        "min_p": sampling.min_p,
+        "repeat_penalty": sampling.repeat_penalty,
+        "presence_penalty": sampling.presence_penalty,
+        "cache_prompt": sampling.cache_prompt,
+        "stream": true
+    });
+
+    let resp = client
+        .post(&url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Не удалось подключиться к llama-server ({url}): {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "llama-server вернул HTTP {}: {}",
+            resp.status(),
+            resp.status().canonical_reason().unwrap_or("")
+        ));
+    }
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if content_type.contains("application/json") {
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("Ошибка чтения ответа llama-server: {e}"))?;
+        let text = extract_sse_delta_content(&body)
+            .ok_or_else(|| "llama-server вернул пустой JSON-ответ".to_string())?;
+        on_delta(&text);
+        return Ok(text);
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut line_buf = String::new();
+    let mut accumulated = String::new();
+    let mut in_reasoning = false;
+
+    while let Some(chunk_res) = stream.next().await {
+        if cancel_flag.load(Ordering::SeqCst) {
+            break;
+        }
+        let bytes = chunk_res.map_err(|e| format!("Ошибка чтения потока SSE: {e}"))?;
+        line_buf.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(nl) = line_buf.find('\n') {
+            let line = line_buf[..nl].trim().to_string();
+            line_buf.drain(..=nl);
+            let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+                continue;
+            };
+            if data == "[DONE]" {
+                if in_reasoning {
+                    accumulated.push_str("\n</think>");
+                    on_delta("\n</think>");
+                }
+                return Ok(accumulated);
+            }
+            if let Some((reasoning, content)) = extract_sse_delta_parts(data) {
+                if let Some(r) = reasoning {
+                    if !in_reasoning {
+                        in_reasoning = true;
+                        accumulated.push_str("<think>\n");
+                        on_delta("<think>\n");
+                    }
+                    accumulated.push_str(&r);
+                    on_delta(&r);
+                }
+                if let Some(c) = content {
+                    if in_reasoning {
+                        in_reasoning = false;
+                        accumulated.push_str("\n</think>\n");
+                        on_delta("\n</think>\n");
+                    }
+                    accumulated.push_str(&c);
+                    on_delta(&c);
+                }
+            }
+        }
+    }
+
+    if in_reasoning {
+        accumulated.push_str("\n</think>");
+        on_delta("\n</think>");
+    }
+
+    if accumulated.is_empty() && !cancel_flag.load(Ordering::SeqCst) {
+        return Err("llama-server завершил поток без текста ответа".to_string());
+    }
+    Ok(accumulated)
+}
+
+/// Builds a concise local folder snapshot so 7B models always see the exact
+/// open directory path, subfolders, and files on the local disk.
+pub fn build_workspace_context_snapshot(project_path: Option<&str>) -> Option<String> {
+    let root_str = project_path?.trim();
+    if root_str.is_empty() {
+        return None;
+    }
+    let root = Path::new(root_str);
+    if !root.is_dir() {
+        return None;
+    }
+    let folder_name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| root_str.to_string());
+
+    let root_files = summarize_workspace_files(root, 30);
+    let contents = if root_files.is_empty() {
+        "(папка пуста)".to_string()
+    } else {
+        root_files
+    };
+
+    Some(format!(
+        "[ОТКРЫТАЯ ПАПКА НА ЛОКАЛЬНОМ ДИСКЕ]\nПуть: {root_str}\nИмя папки: {folder_name}\nСодержимое: {contents}"
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_conversational_chat(
+    app_handle: &tauri::AppHandle,
+    db_manager: &DatabaseManager,
+    session_id: &str,
+    sanitized_prompt: &str,
+    history: &[ChatHistoryMessage],
+    project_path: Option<&str>,
+    turbo_enabled: bool,
+    supervisor: &LlamaSidecarSupervisor,
+    hot_swap: &ModelHotSwapDispatcher,
+    cancel_flag: &AtomicBool,
+    channel: &Channel<PipelineStepUpdate>,
+) {
+    let endpoint = match resolve_or_autostart_llama_endpoint(supervisor, hot_swap).await {
+        Ok(ep) => ep,
+        Err(diag) => {
+            let _ = channel.send(PipelineStepUpdate {
+                session_id: session_id.to_string(),
+                current_iteration: 0,
+                status: PipelineStatus::Idle,
+                active_role: SubagentRole::Assistant,
+                stream_delta: Some(diag),
+                test_report: None,
+                patch_diff: None,
+                explanation: Some("Требуется запущенный llama-server".to_string()),
+            });
+            return;
+        }
+    };
+
+    let active_model_name = hot_swap
+        .list_models()
+        .ok()
+        .and_then(|list| list.into_iter().find(|m| m.is_active))
+        .map(|m| m.model_name);
+
+    // 1. Recover accidental English-layout Russian replies (e.g. "Lf" -> "Да", "gj[fkb" -> "поехали")
+    let (effective_prompt, layout_note) = recover_layout_typo(sanitized_prompt, history);
+
+    let invoked_customizations =
+        resolve_invoked_customizations(&effective_prompt, project_path).await;
+    let allow_file_mutations =
+        turbo_enabled && should_allow_file_mutations(&effective_prompt, history);
+    let qwen_runtime = load_qwen_runtime_bundle(project_path);
+    let workspace_snapshot = build_workspace_context_snapshot(project_path);
+    let working_memory = build_working_memory_anchor(history);
+    let adaptive_memory = collect_adaptive_memory_context(db_manager, project_path);
+
+    let system_prompt = build_assistant_system_prompt(
+        project_path,
+        turbo_enabled,
+        allow_file_mutations,
+        active_model_name.as_deref(),
+        &invoked_customizations,
+        qwen_runtime.as_ref().map(|b| b.static_prefix.as_str()),
+        adaptive_memory.as_deref(),
+    );
+
+    // Attach live local folder + Working Memory anchor directly to the LLM user turn
+    // so 7B/8B models NEVER lose track of the open folder or active plan!
+    let mut context_blocks: Vec<String> = Vec::new();
+    if let Some(snap) = &workspace_snapshot {
+        context_blocks.push(snap.clone());
+    }
+    if let Some(anchor) = &working_memory {
+        context_blocks.push(anchor.clone());
+    }
+    if let Some(note) = &layout_note {
+        context_blocks.push(note.clone());
+    }
+    let fast_suffix =
+        if should_use_qwen3_fast_reply(active_model_name.as_deref(), &effective_prompt) {
+            " /no_think"
+        } else {
+            ""
+        };
+    let llm_user_prompt = if context_blocks.is_empty() {
+        format!("{effective_prompt}{fast_suffix}")
+    } else {
+        format!(
+            "{}\n\nЗапрос пользователя:\n{effective_prompt}{fast_suffix}",
+            context_blocks.join("\n\n")
+        )
+    };
+    let mut messages = build_chat_messages_payload(&system_prompt, history, &llm_user_prompt);
+
+    let base_sampling = match (&qwen_runtime, allow_file_mutations) {
+        (Some(bundle), true) => bundle.coding_sampling.clone(),
+        (Some(bundle), false) => bundle.chat_sampling.clone(),
+        (None, true) => QwenSamplingParams {
+            temperature: 0.3,
+            repeat_penalty: 1.12,
+            ..QwenSamplingParams::default()
+        },
+        (None, false) => QwenSamplingParams {
+            temperature: 0.55,
+            repeat_penalty: 1.12,
+            ..QwenSamplingParams::default()
+        },
+    };
+    let sampling = calibrate_sampling_for_model(base_sampling, active_model_name.as_deref());
+
+    let mut result = stream_local_llama_chat(
+        &endpoint.0,
+        endpoint.1,
+        messages.clone(),
+        &sampling,
+        cancel_flag,
+        |delta| {
+            let _ = channel.send(PipelineStepUpdate {
+                session_id: session_id.to_string(),
+                current_iteration: 0,
+                status: PipelineStatus::CoderGenerating,
+                active_role: SubagentRole::Assistant,
+                stream_delta: Some(delta.to_string()),
+                test_report: None,
+                patch_diff: None,
+                explanation: None,
+            });
+        },
+    )
+    .await;
+
+    // 2. Bounded ReAct Inspection Pass: if the model asked to read/list local files
+    // (`<read_file path="..." />` / `<list_dir path="..." />`), execute locally and run follow-up turn!
+    if let Ok(first_reply) = &result {
+        if !cancel_flag.load(Ordering::SeqCst) {
+            if let Some(root_str) = project_path {
+                let root = Path::new(root_str);
+                let read_calls = parse_read_only_tool_calls(first_reply);
+                if root.is_dir() && !read_calls.is_empty() {
+                    let observation = execute_read_only_tool_calls(root, &read_calls);
+                    messages.push(serde_json::json!({
+                        "role": "assistant",
+                        "content": first_reply,
+                    }));
+                    messages.push(serde_json::json!({
+                        "role": "user",
+                        "content": format!(
+                            "{observation}\n\nИспользуй прочитанное содержимое выше и дай глубокий, содержательный финальный ответ (или выполни утверждённый план)."
+                        ),
+                    }));
+                    let _ = channel.send(PipelineStepUpdate {
+                        session_id: session_id.to_string(),
+                        current_iteration: 0,
+                        status: PipelineStatus::CoderGenerating,
+                        active_role: SubagentRole::Assistant,
+                        stream_delta: Some("\n\n---\n\n".to_string()),
+                        test_report: None,
+                        patch_diff: None,
+                        explanation: None,
+                    });
+                    result = stream_local_llama_chat(
+                        &endpoint.0,
+                        endpoint.1,
+                        messages,
+                        &sampling,
+                        cancel_flag,
+                        |delta| {
+                            let _ = channel.send(PipelineStepUpdate {
+                                session_id: session_id.to_string(),
+                                current_iteration: 0,
+                                status: PipelineStatus::CoderGenerating,
+                                active_role: SubagentRole::Assistant,
+                                stream_delta: Some(delta.to_string()),
+                                test_report: None,
+                                patch_diff: None,
+                                explanation: None,
+                            });
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    let final_status = if cancel_flag.load(Ordering::SeqCst) {
+        PipelineStatus::Aborted
+    } else {
+        PipelineStatus::Idle
+    };
+
+    match result {
+        Ok(full_reply) => {
+            if allow_file_mutations && !cancel_flag.load(Ordering::SeqCst) {
+                if let Some(root_str) = project_path {
+                    let root = Path::new(root_str);
+                    if root.is_dir() {
+                        let calls = parse_agent_tool_calls(&full_reply);
+                        if !calls.is_empty() {
+                            let results = execute_agent_tool_calls(root, &calls);
+                            let summary = format_actions_summary_md(&results);
+                            if !summary.is_empty() {
+                                let _ = channel.send(PipelineStepUpdate {
+                                    session_id: session_id.to_string(),
+                                    current_iteration: 0,
+                                    status: PipelineStatus::CoderGenerating,
+                                    active_role: SubagentRole::Assistant,
+                                    stream_delta: Some(summary),
+                                    test_report: None,
+                                    patch_diff: None,
+                                    explanation: None,
+                                });
+                            }
+                            let written_files: Vec<String> = results
+                                .iter()
+                                .filter(|r| r.success && r.action == "write_file")
+                                .map(|r| r.absolute_path.clone())
+                                .collect();
+                            if !written_files.is_empty() {
+                                let _ = app_handle.emit("workspace:files-changed", &written_files);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let _ = channel.send(PipelineStepUpdate {
+                session_id: session_id.to_string(),
+                current_iteration: 0,
+                status: final_status,
+                active_role: SubagentRole::Assistant,
+                stream_delta: None,
+                test_report: None,
+                patch_diff: None,
+                explanation: None,
+            });
+        }
+        Err(err) => {
+            let _ = channel.send(PipelineStepUpdate {
+                session_id: session_id.to_string(),
+                current_iteration: 0,
+                status: PipelineStatus::Idle,
+                active_role: SubagentRole::Assistant,
+                stream_delta: Some(format!("⚠️ **Ошибка локальной модели:** {err}")),
+                test_report: None,
+                patch_diff: None,
+                explanation: Some(err),
+            });
+        }
+    }
+}
+
+/// Plan-First Gate: allows Turbo file creation/editing ONLY when:
+/// 1) The user explicitly approves a plan already discussed in `history`, OR
+/// 2) The user explicitly asks to create/edit a specific named file right now (e.g. `создай файл hello.py`).
+///
+/// Prevents the model from silently creating unsolicited files during brainstorming or planning!
+pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMessage]) -> bool {
+    let lower = user_prompt.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    // 1. Explicit direct single-file request with a filename (e.g. "создай файл hello.py")
+    let direct_file_verbs = [
+        "создай файл",
+        "напиши файл",
+        "измени файл",
+        "обнови файл",
+        "отредактируй файл",
+        "запиши в файл",
+        "create file",
+        "write file",
+        "edit file",
+    ];
+    if direct_file_verbs.iter().any(|v| lower.contains(v)) {
+        return true;
+    }
+
+    // 2. Plan approval after assistant has already responded in the conversation
+    let has_assistant_turn = history.iter().any(|m| m.role == "assistant");
+    if !has_assistant_turn {
+        return false;
+    }
+
+    let approval_markers = [
+        "утверждаю",
+        "подтверждаю",
+        "согласен",
+        "поехали",
+        "приступай",
+        "делай",
+        "создавай",
+        "реализуй",
+        "выполняй",
+        "начинай",
+        "запускай",
+        "продолжай",
+        "approve",
+        "go ahead",
+        "proceed",
+    ];
+    if approval_markers.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+
+    matches!(
+        lower.as_str(),
+        "да" | "да!" | "ок" | "ок!" | "ok" | "ok!" | "yes" | "yes!" | "go" | "давай"
+    )
+}
+
+fn build_assistant_system_prompt(
+    project_path: Option<&str>,
+    turbo_enabled: bool,
+    allow_file_mutations: bool,
+    active_model_name: Option<&str>,
+    invoked_customizations: &[ResolvedCustomization],
+    static_qwen_prefix: Option<&str>,
+    adaptive_memory: Option<&str>,
+) -> String {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let model_label = active_model_name.unwrap_or("Локальная GGUF-модель");
+
+    // Static KV-cache-safe prefix MUST stay at the very start of the system prompt!
+    let prefix_block = static_qwen_prefix
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("{s}\n\n---\n\n"))
+        .unwrap_or_default();
+
+    let memory_block = adaptive_memory
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("\n\n{s}"))
+        .unwrap_or_default();
+
+    let mut skills_section = String::new();
+    if !invoked_customizations.is_empty() {
+        skills_section.push_str(
+            "\n\nАКТИВИРОВАННЫЕ СКИЛЛЫ / ПРАВИЛА / СУБАГЕНТЫ (ЭТО СИСТЕМНЫЕ ИНСТРУКЦИИ ДЛЯ ТЕБЯ, А НЕ JS-ФАЙЛЫ ДЛЯ ГЕНЕРАЦИИ! СТРОГО СЛЕДУЙ ИМ):\n",
+        );
+        for item in invoked_customizations {
+            skills_section.push_str(&format!(
+                "\n--- [{} | {}: {}] ---\n{}\n",
+                item.kind.to_uppercase(),
+                item.command,
+                item.name,
+                item.content
+            ));
+        }
+    }
+
+    let workspace_info = build_workspace_context_snapshot(project_path)
+        .unwrap_or_else(|| "Проект пока не открыт.".to_string());
+
+    let core_mindset = format!(
+        "{prefix_block}\
+Ты — зрелый Senior-инженер (35+ по уровню глубины и ответственности), живой и чуткий AI-партнёр в LocalGhost IDE.\n\
+Контекст среды: сегодняшняя дата {today}; ты работаешь локально на модели `{model_label}` внутри настольного приложения LocalGhost IDE.\n\
+{workspace_info}{memory_block}\n\
+ОБЯЗАТЕЛЬНЫЕ ПРИНЦИПЫ ОБЩЕНИЯ И РАБОТЫ (ВСЕГДА):\n\
+0. **Доступ к открытой папке и чтение файлов:** IDE УЖЕ передала тебе актуальный путь и список файлов в `[ОТКРЫТАЯ ПАПКА НА ЛОКАЛЬНОМ ДИСКЕ]`. НИКОГДА не говори «мне не доступен физический диск»! Чтобы прочитать существующий файл перед правкой или анализом, используй тег `<read_file path=\"путь/к/файлу\" />` или `<list_dir path=\"папка\" />`.\n\
+1. **Человечное общение и сохранение контекста:** подстраивайся под стиль пользователя; опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]` и никогда не «сбрасывайся» в приветствие посреди диалога.\n\
+2. **Глубина Senior вместо поверхностных заготовок:** когда создаёшь скилл, архитектуру или код ПОСЛЕ утверждения плана — пиши глубоко и практически: конкретные инженерные правила, реальные команды/API, анти-паттерны («как НЕ делать»), edge-cases и чеклист проверки. Никаких поверхностных шаблонов на 20 строк!\n\
+3. **На этапе обсуждения — кратко и структурно:** сначала задай 2–3 ключевых вопроса ИЛИ предложи пошаговый план (**Сначала реализуем → Затем → В конце**) и спроси подтверждение.\n\
+4. **Краткие размышления в `<think>`:** перед ответом запиши 1–3 предложения хода мыслей внутри `<think>...</think>`, закрой `</think>` и напиши ясный ответ.{skills_section}"
+    );
+
+    if !turbo_enabled {
+        return format!(
+            "{core_mindset}\n\nРежим: Чат (ты видишь открытую папку и её файлы, но не изменяешь файлы на диске)."
+        );
+    }
+
+    if !allow_file_mutations {
+        return format!(
+            "{core_mindset}\n\n\
+             РЕЖИМ TURBO (этап обсуждения и согласования плана). {workspace_info}\n\
+             СТРОГИЙ ЗАПРЕТ НА ЭТОМ ШАГЕ: пользователь ЕЩЁ НЕ утвердил план и не просил создавать файлы прямо сейчас!\n\
+             НЕ создавай файлы, НЕ выводи теги `<write_file>` / `<create_dir>` и НЕ пиши заготовки кода. \
+             Просто пообщайся по-человечески, уточни детали и/или предложи компактный пошаговый план (Сначала → Затем → В конце) и дождись подтверждения пользователя."
+        );
+    }
+
+    format!(
+        "{core_mindset}\n\n\
+         РЕЖИМ TURBO (план подтверждён — можно создавать и изменять файлы проекта). {workspace_info}\n\
+         У ТЕБЯ ЕСТЬ ПРЯМОЙ ДОСТУП К СОЗДАНИЮ И ИЗМЕНЕНИЮ ОБЫЧНЫХ ФАЙЛОВ В ОТКРЫТОМ ПРОЕКТЕ.\n\
+         НИКОГДА не говори «я не могу создавать файлы». Создавай/изменяй нужные файлы тегом:\n\
+         <write_file path=\"относительный/путь/файл.ext\">\n\
+         полное содержимое файла\n\
+         </write_file>\n\
+         Чтобы создать папку: <create_dir path=\"папка/подпапка\" />\n\
+         Если пользователь пишет «в этой папке» / «в корне», указывай путь в корне проекта (например `hello.py`), а не внутри случайной подпапки.\n\n\
+         КРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ TURBO-РЕЖИМА (CRITICAL INFRASTRUCTURE GATE):\n\
+         Любые действия, которые могут повредить или удалить критическую инфраструктуру проекта \
+         (удаление файлов, перезапись конфигов package.json/Cargo.toml/tauri.conf.json/tsconfig.json, БД, миграций, .env, правил Rules/.agents, CI/CD) \
+         или повлечь необратимые изменения, ЗАПРЕЩЕНО выполнять молча без согласия пользователя!\n\
+         Для таких задач ОБЯЗАТЕЛЬНО: (1) представь План работ, (2) явно выдели **⚠️ Риски для критической инфраструктуры / необратимые изменения**, (3) **ВСЕГДА** предложи безопасные альтернативы (чекпоинт, черновик `*.draft`, переименование вместо удаления, Split Diff)."
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn cmd_pipeline_start(
-    _app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle,
+    db_manager: tauri::State<'_, Arc<DatabaseManager>>,
+    supervisor: tauri::State<'_, Arc<LlamaSidecarSupervisor>>,
+    hot_swap: tauri::State<'_, Arc<ModelHotSwapDispatcher>>,
     session_id: String,
     user_prompt: String,
     _context_files: Vec<String>,
     is_pair_mode: bool,
     project_path: Option<String>,
+    chat_mode: Option<AgentChatMode>,
+    history: Option<Vec<ChatHistoryMessage>>,
     channel: Channel<PipelineStepUpdate>,
 ) -> Result<String, String> {
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -387,6 +1302,31 @@ pub async fn cmd_pipeline_start(
     }
 
     let sanitized_prompt = censor_secrets(&user_prompt);
+    let effective_mode = chat_mode.unwrap_or(AgentChatMode::Auto);
+    let recent_history = history.unwrap_or_default();
+
+    // Auto (= Turbo) and Chat modes run via the live streaming assistant.
+    // In Auto/Turbo mode, the agent can autonomously create/edit/delete files directly in project_path!
+    if effective_mode != AgentChatMode::Pipeline {
+        let turbo_enabled = effective_mode == AgentChatMode::Auto;
+        run_conversational_chat(
+            &app_handle,
+            &db_manager,
+            &session_id,
+            &sanitized_prompt,
+            &recent_history,
+            project_path.as_deref(),
+            turbo_enabled,
+            &supervisor,
+            &hot_swap,
+            &cancel_flag,
+            &channel,
+        )
+        .await;
+        ACTIVE_PIPELINES.lock().remove(&session_id);
+        return Ok(session_id);
+    }
+
     let mut current_iteration = 1u32;
     let max_iterations = if is_pair_mode { 2u32 } else { 1u32 };
 
@@ -421,8 +1361,30 @@ pub async fn cmd_pipeline_start(
             explanation: None,
         });
 
-        // Simulate or stream generation chunks (100% offline-first)
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        let coder_system_prompt = "Ты — Senior Desktop & Systems Coder в LocalGhost IDE. Напиши качественный, строго типизированный код без лишней воды.";
+        let llm_res = match resolve_or_autostart_llama_endpoint(&supervisor, &hot_swap).await {
+            Ok((host, port)) => {
+                let messages = build_chat_messages_payload(
+                    coder_system_prompt,
+                    &recent_history,
+                    &sanitized_prompt,
+                );
+                let coder_sampling = QwenSamplingParams {
+                    temperature: 0.2,
+                    ..QwenSamplingParams::default()
+                };
+                stream_local_llama_chat(
+                    &host,
+                    port,
+                    messages,
+                    &coder_sampling,
+                    &cancel_flag,
+                    |_| {},
+                )
+                .await
+            }
+            Err(diag) => Err(diag),
+        };
 
         if check_cancelled() {
             let _ = channel.send(PipelineStepUpdate {
@@ -438,26 +1400,21 @@ pub async fn cmd_pipeline_start(
             break;
         }
 
-        let client = reqwest::Client::new();
-        let coder_system_prompt = "Ты — Senior Desktop & Systems Coder в LocalGhost IDE. Напиши качественный, строго типизированный код.";
-        let llm_res = query_local_llama(&client, &sanitized_prompt, coder_system_prompt).await;
-
         let generated_code = match llm_res {
             Ok(code) => code,
-            Err(_) => {
+            Err(err_diag) => {
                 let fallback = generate_subagent_fallback_code(&sanitized_prompt);
                 let _ = channel.send(PipelineStepUpdate {
                     session_id: session_id.clone(),
                     current_iteration,
                     status: PipelineStatus::CoderGenerating,
                     active_role: SubagentRole::Coder,
-                    stream_delta: Some(
-                        "\n💡 [Оффлайн-эмуляция: для запуска на живой локальной модели запустите llama-server в автотюнере]\n".to_string(),
-                    ),
+                    stream_delta: Some(format!("\n⚠️ {err_diag}\n")),
                     test_report: None,
                     patch_diff: None,
                     explanation: Some(
-                        "Активирована оффлайн-эмуляция LocalGhost (llama-server в режиме ожидания)".to_string(),
+                        "Локальный llama-server не запущен — использован оффлайн-шаблон"
+                            .to_string(),
                     ),
                 });
                 fallback
@@ -612,4 +1569,168 @@ pub async fn cmd_pipeline_start(
 
     ACTIVE_PIPELINES.lock().remove(&session_id);
     Ok(session_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_classify_intent_chat_vs_code_pipeline() {
+        assert!(!classify_should_run_code_pipeline(
+            "ПРивет! Поболтаем?",
+            AgentChatMode::Auto
+        ));
+        assert!(!classify_should_run_code_pipeline(
+            "Как работает async/await в Rust?",
+            AgentChatMode::Auto
+        ));
+        assert!(classify_should_run_code_pipeline(
+            "Напиши функцию валидации email на TypeScript",
+            AgentChatMode::Auto
+        ));
+        assert!(classify_should_run_code_pipeline(
+            "Исправь баг в авторизации",
+            AgentChatMode::Auto
+        ));
+        assert!(classify_should_run_code_pipeline(
+            "/coder добавь сортировку",
+            AgentChatMode::Auto
+        ));
+        // Explicit Chat mode NEVER triggers code pipeline
+        assert!(!classify_should_run_code_pipeline(
+            "Напиши код сортировки",
+            AgentChatMode::Chat
+        ));
+        // Explicit Pipeline mode ALWAYS triggers code pipeline
+        assert!(classify_should_run_code_pipeline(
+            "Привет",
+            AgentChatMode::Pipeline
+        ));
+    }
+
+    #[test]
+    fn test_build_chat_messages_payload_truncates_history_to_12() {
+        let history: Vec<ChatHistoryMessage> = (0..15)
+            .map(|i| ChatHistoryMessage {
+                role: if i % 2 == 0 {
+                    "user".to_string()
+                } else {
+                    "assistant".to_string()
+                },
+                content: format!("msg-{i}"),
+            })
+            .collect();
+        let payload = build_chat_messages_payload("sys", &history, "latest");
+        // 1 system + 12 recent history + 1 latest user = 14
+        assert_eq!(payload.len(), 14);
+        assert_eq!(payload[0]["role"], "system");
+        assert_eq!(payload[1]["content"], "msg-3");
+        assert_eq!(payload[13]["content"], "latest");
+    }
+
+    #[test]
+    fn test_extract_sse_delta_content() {
+        let delta_line = r#"{"choices":[{"delta":{"content":"Привет"}}]}"#;
+        assert_eq!(
+            extract_sse_delta_content(delta_line),
+            Some("Привет".to_string())
+        );
+
+        let full_msg = r#"{"choices":[{"message":{"content":"Готово"}}]}"#;
+        assert_eq!(
+            extract_sse_delta_content(full_msg),
+            Some("Готово".to_string())
+        );
+
+        let empty_delta = r#"{"choices":[{"delta":{}}]}"#;
+        assert_eq!(extract_sse_delta_content(empty_delta), None);
+    }
+
+    #[test]
+    fn test_plan_first_gate_blocks_unsolicited_file_writes_until_approved() {
+        let empty_history: Vec<ChatHistoryMessage> = vec![];
+        // Brainstorming / skill creation request MUST NOT mutate files without plan approval
+        assert!(!should_allow_file_mutations(
+            "Давай создадим скилл /skill-creator на тему создания ВПН протокола",
+            &empty_history
+        ));
+
+        // Direct explicit single-file command is allowed
+        assert!(should_allow_file_mutations(
+            "Создай файл hello.py с print('hello')",
+            &empty_history
+        ));
+
+        // Approval after assistant proposed a plan unlocks file mutations
+        let with_plan = vec![ChatHistoryMessage {
+            role: "assistant".to_string(),
+            content: "Вот план: сначала 1, затем 2. Утверждаем?".to_string(),
+        }];
+        assert!(should_allow_file_mutations(
+            "Утверждаю, поехали!",
+            &with_plan
+        ));
+        assert!(should_allow_file_mutations("да", &with_plan));
+    }
+
+    #[test]
+    fn test_static_qwen_prefix_stays_at_start_of_system_prompt() {
+        let prefix = "You are LocalGhost Agent (Static Prefix)";
+        let prompt = build_assistant_system_prompt(
+            None,
+            true,
+            false,
+            Some("Qwen2.5"),
+            &[],
+            Some(prefix),
+            None,
+        );
+        assert!(prompt.starts_with(prefix));
+    }
+
+    #[test]
+    fn test_workspace_context_snapshot_lists_real_local_folder_and_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("hello.py"), "print(1)").expect("write");
+        std::fs::create_dir(dir.path().join("src")).expect("mkdir");
+
+        let snap = build_workspace_context_snapshot(dir.path().to_str())
+            .expect("snapshot must be generated for existing directory");
+        assert!(snap.contains("ОТКРЫТАЯ ПАПКА НА ЛОКАЛЬНОМ ДИСКЕ"));
+        assert!(snap.contains("hello.py"));
+        assert!(snap.contains("src/"));
+    }
+
+    #[test]
+    fn test_qwen3_auto_calibration_fast_reply_and_history_think_stripping() {
+        let base = QwenSamplingParams::default();
+        let qwen3_cfg = calibrate_sampling_for_model(base.clone(), Some("Qwen3-8B-Q8_0"));
+        assert!((qwen3_cfg.temperature - 0.6).abs() < 0.01);
+        assert!((qwen3_cfg.top_p - 0.95).abs() < 0.01);
+        assert_eq!(qwen3_cfg.max_tokens, 3072);
+
+        let qwen25_cfg = calibrate_sampling_for_model(base, Some("Qwen2.5-Coder-7B-Instruct"));
+        assert!((qwen25_cfg.temperature - 0.3).abs() < 0.01);
+        assert_eq!(qwen25_cfg.max_tokens, 2048);
+
+        // Casual greeting on Qwen3 triggers fast /no_think; technical request keeps full thinking
+        assert!(should_use_qwen3_fast_reply(
+            Some("Qwen3-8B-Q8_0"),
+            "Привет, бро!"
+        ));
+        assert!(!should_use_qwen3_fast_reply(
+            Some("Qwen3-8B-Q8_0"),
+            "Напиши архитектуру Rust + Tauri IPC"
+        ));
+
+        // Assistant history strips old <think> blocks to save context window
+        let hist = vec![ChatHistoryMessage {
+            role: "assistant".to_string(),
+            content: "<think>Длинные внутренние размышления...</think>\nЧистый ответ.".to_string(),
+        }];
+        let payload = build_chat_messages_payload("sys", &hist, "вопрос");
+        let hist_content = payload[1]["content"].as_str().unwrap_or("");
+        assert_eq!(hist_content, "Чистый ответ.");
+    }
 }

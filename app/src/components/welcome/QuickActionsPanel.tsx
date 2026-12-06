@@ -3,11 +3,13 @@ import type React from 'react';
 
 interface QuickActionsPanelProps {
   onOpenFolder: () => void;
+  onCreateProject: () => void;
   onOpenWizard: () => void;
 }
 
 export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
   onOpenFolder,
+  onCreateProject,
   onOpenWizard,
 }) => {
   return (
@@ -39,8 +41,8 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
 
         <button
           type="button"
-          onClick={onOpenWizard}
-          aria-label="Мастер настройки оборудования и создание проекта"
+          onClick={onCreateProject}
+          aria-label="Новый проект (Ctrl+Shift+N)"
           className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 text-left transition-all hover:border-[var(--accent)]/50 hover:bg-[var(--card)]/80 focus-visible:ring-1 focus-visible:ring-[var(--primary)] cursor-pointer"
         >
           <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--muted)] text-[var(--accent)]">
@@ -48,9 +50,11 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
           </div>
           <div className="flex-1">
             <div className="text-xs font-medium text-[var(--foreground)]">
-              Создать проект по шаблону
+              Новый проект по шаблону
             </div>
-            <div className="text-[10px] text-[var(--muted-foreground)]">Мастер генерации</div>
+            <div className="text-[10px] text-[var(--muted-foreground)]">
+              Горячая клавиша: Ctrl+Shift+N
+            </div>
           </div>
         </button>
 

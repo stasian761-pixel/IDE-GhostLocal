@@ -87,6 +87,7 @@ export const SlashCommandAutocomplete: React.FC<SlashCommandAutocompleteProps> =
             role="option"
             aria-selected={isSelected}
             tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => onSelect(item)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {

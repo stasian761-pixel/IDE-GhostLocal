@@ -1,8 +1,10 @@
+import { listen } from '@tauri-apps/api/event';
 import { BookOpen, Bot, ChevronRight, Trash2 } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useChatStore } from '../../stores/chatStore';
 import { useTelemetryStore } from '../../stores/telemetryStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { AgentMessagesFeed } from './AgentMessagesFeed';
 import { ChatInputArea } from './ChatInputArea';
 import { SubagentStatusBadge } from './SubagentStatusBadge';
@@ -36,6 +38,40 @@ export const AgentSidebarContainer: React.FC = () => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [toggleSidebar]);
+
+  // Auto-refresh File Explorer and open newly created files when Turbo agent writes to disk
+  useEffect(() => {
+    let active = true;
+    let unlistenFn: (() => void) | null = null;
+    if (typeof listen === 'function') {
+      void Promise.resolve(
+        listen<string[]>('workspace:files-changed', (event) => {
+          if (!active) return;
+          const paths = Array.isArray(event.payload) ? event.payload : [];
+          const ws = useWorkspaceStore.getState();
+          void ws.loadDirectoryTree();
+          if (paths.length > 0 && paths[0]) {
+            void ws.openFile(paths[0]);
+          }
+        }),
+      )
+        .then((fn) => {
+          if (typeof fn !== 'function') return;
+          if (active) {
+            unlistenFn = fn;
+          } else {
+            fn();
+          }
+        })
+        .catch(() => {
+          // Ignore in pure jsdom unit tests without Tauri runtime
+        });
+    }
+    return () => {
+      active = false;
+      if (unlistenFn) unlistenFn();
+    };
+  }, []);
 
   // Drag Resizer implementation
   const startResizing = useCallback(
@@ -97,7 +133,7 @@ export const AgentSidebarContainer: React.FC = () => {
       <div className="flex h-10 w-full items-center justify-between border-b border-[#1E293B] bg-[#141B24] px-3 text-xs">
         <div className="flex items-center gap-2 font-semibold">
           <Bot className="h-4 w-4 text-[#9B77F5]" />
-          <span>AI-конвейер</span>
+          <span>AI-ассистент</span>
         </div>
 
         <div className="flex items-center gap-1">

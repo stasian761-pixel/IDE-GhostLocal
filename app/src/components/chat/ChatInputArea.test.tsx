@@ -88,12 +88,27 @@ describe('ChatInputArea Component (Cursor Agentic Window / Inline Quotes / TASK-
     render(<ChatInputArea />);
 
     expect(
-      screen.getByPlaceholderText(/Опишите задачу для автономного конвейера/i),
+      screen.getByPlaceholderText(/Спросите что угодно или опишите задачу для кода/i),
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Парный конвейер/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Режим: Turbo/i })).toBeInTheDocument();
     expect(screen.getByTitle(/Прикрепить файл, папку или правила/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Выбрать модель агента/i })).toBeInTheDocument();
     expect(screen.getByText('Qwen 2.5 Coder 7B')).toBeInTheDocument();
+  });
+
+  it('cycles through Auto, Chat, and Pipeline modes with updated placeholders', () => {
+    render(<ChatInputArea />);
+
+    const modeBtn = screen.getByRole('button', { name: /Режим: Turbo/i });
+    fireEvent.click(modeBtn);
+    expect(screen.getByRole('button', { name: /Режим: Чат/i })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Поговорите с локальной AI-моделью/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Режим: Чат/i }));
+    expect(screen.getByRole('button', { name: /Парный конвейер/i })).toBeInTheDocument();
+    expect(
+      screen.getByPlaceholderText(/Опишите задачу для автономного конвейера/i),
+    ).toBeInTheDocument();
   });
 
   it('renders Project Name and Git Branch, and does NOT render "Локальный ПК"', () => {

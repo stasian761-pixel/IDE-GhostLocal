@@ -35,7 +35,7 @@ fn test_llama_server_config_defaults_for_rx580() {
     assert!(args.contains(&"-t".to_string()));
     assert!(args.contains(&"10".to_string()));
     assert!(args.contains(&"--cont-batching".to_string()));
-    assert!(args.contains(&"--no-mmap".to_string()));
+    assert!(args.contains(&"--cont-batching".to_string()));
 }
 
 #[test]

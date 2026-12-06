@@ -1,0 +1,29 @@
+## Available Skills (load via read_skill when triggered)
+- air-gapped-shield | >- | profiles/air-gapped-shield.qwen.md
+- code-quality | >- | profiles/code-quality.qwen.md
+- coder | >- | profiles/coder.qwen.md
+- context7 | >- | profiles/context7.qwen.md
+- dap-debugger | >- | profiles/dap-debugger.qwen.md
+- database-transaction | >- | profiles/database-transaction.qwen.md
+- dead-code-detector | > | profiles/dead-code-detector.qwen.md
+- deploy-qwen-sync | Единая slash-команда (/deploy-qwen-sync) для мгновенного внедрения под ключ скилла qwen-agent-sync и сборки runtime-б... | profiles/deploy-qwen-sync.qwen.md
+- design-system | >- | profiles/design-system.qwen.md
+- dev-doc-guide | >- | profiles/dev-doc-guide.qwen.md
+- doc-updater | >- | profiles/doc-updater.qwen.md
+- generate-feature | >- | profiles/generate-feature.qwen.md
+- git2-engine | >- | profiles/git2-engine.qwen.md
+- hardware-budget-sidecar | >- | profiles/hardware-budget-sidecar.qwen.md
+- hypothesis | >- | profiles/hypothesis.qwen.md
+- monaco-xterm-expert | >- | profiles/monaco-xterm-expert.qwen.md
+- mutation-testing | > | profiles/mutation-testing.qwen.md
+- orchestrator | > | profiles/orchestrator.qwen.md
+- perf-profiler | > | profiles/perf-profiler.qwen.md
+- qwen-agent-sync | Проектирование, компиляция и синхронизация агентского поведения Antigravity и навыков (/skill-creator) для локальной... | profiles/qwen-agent-sync.qwen.md
+- reviewer | >- | profiles/reviewer.qwen.md
+- skill-creator | Create new skills, modify and improve existing skills, and measure skill performance. Use when users invoke commands... | profiles/skill-creator.qwen.md
+- tauri-audit | Статический аудит конфигурации, безопасности, прав capabilities, CSP и параметров сборки десктопного приложения Tauri... | profiles/tauri-audit.qwen.md
+- tauri-packager | >- | profiles/tauri-packager.qwen.md
+- test-writer | >- | profiles/test-writer.qwen.md
+- tree-sitter-rag | >- | profiles/tree-sitter-rag.qwen.md
+- vpn-cf-audit | >- | profiles/vpn-cf-audit.qwen.md
+- win32-sidecar-supervisor | >- | profiles/win32-sidecar-supervisor.qwen.md

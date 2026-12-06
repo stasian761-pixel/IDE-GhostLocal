@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RegisteredModel } from '../../core/ipc/types';
+import { useModelHubStore } from '../../stores/modelHubStore';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
 import { ModelRegistryManager } from './ModelRegistryManager';
 
@@ -112,5 +113,29 @@ describe('ModelRegistryManager', () => {
 
     fireEvent.click(backBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Unicode <= 4.0 without raw LaTeX syntax', () => {
+    const { container } = render(<ModelRegistryManager />);
+
+    expect(container.textContent).toContain('≤ 4.0');
+    expect(container.textContent).not.toContain('$\\le');
+  });
+
+  it('opens Model Hub on local tab and closes ModelRegistryManager on clicking Model Hub button', () => {
+    const onClose = vi.fn();
+    const openModelHubSpy = vi.fn().mockResolvedValue(undefined);
+    useModelHubStore.setState({ openModelHub: openModelHubSpy });
+
+    render(<ModelRegistryManager onClose={onClose} />);
+
+    const hubBtn = screen.getByRole('button', {
+      name: /Model Hub \/ Загрузить \.gguf с диска/i,
+    });
+    expect(hubBtn).toBeDefined();
+
+    fireEvent.click(hubBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(openModelHubSpy).toHaveBeenCalledWith('local');
   });
 });

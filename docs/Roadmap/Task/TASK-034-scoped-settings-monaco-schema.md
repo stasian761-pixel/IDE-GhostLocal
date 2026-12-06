@@ -1,6 +1,6 @@
 # TASK-034: Двухуровневый менеджер настроек (Global User vs Project Workspace), каскадное переопределение, горячая перезагрузка темы оформления (Hot-Reload), поиск по настройкам, резолвер конфликтов хоткеев и синхронизированный редактор Monaco JSON со схемой JSON Schema
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 5)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 5 — `TASK-034.1..3` REVIEW PASSED)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-07: Settings Modal](file:///k:/New%20project%20IDE/docs/Screens/SCR-07-settings-modal.md), [SCR-01: Welcome Screen](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md), [SCR-02: Main Workspace](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md)  
 > **Связанные фичи:**  
@@ -34,9 +34,9 @@
   - **Given:** Пользователь открыл проект `k:\MyProject`. В глобальных настройках установлен размер шрифта `14px`, а в проекте требуется `16px` и табуляция 2 пробела.
   - **When:** Пользователь открывает модальное окно настроек (`Ctrl+,`), переключается на вкладку `[📁 Рабочая область]`, меняет `fontSize` на `16` и `tabSize` на `2`.
   - **Then:** Параметры немедленно записываются в `k:\MyProject\.localghost\settings.json`. В интерфейсе рядом с параметрами появляется бейдж `[📁 Переопределено в проекте]` и кнопка `[↺ Сбросить]`. Глобальный `%APPDATA%\LocalGhost\settings.json` остается нетронутым.
-* **Сценарий 2 (Горячая смена темы и лигатур):**
+* **Сценарий 2 (Горячая смена темы, кастомных цветов и лигатур):**
   - **Given:** В Monaco Editor открыт файл `app.tsx`.
-  - **When:** Пользователь переключает тему на `OLED Pure Black` и включает шрифт `JetBrains Mono` с лигатурами.
+  - **When:** Пользователь переключает тему в каскаде (`dark-default` / `deep-graphite` / `light-paper` / `beige-gold-warm` / `custom` с выбором цвета текста, фона, кнопок и обоев) и включает шрифт `JetBrains Mono` с лигатурами.
   - **Then:** В течение 12 мс CSS-переменные корня и все опции Monaco инстансов обновляются без перезагрузки веб-вью (`window.location.reload()` не вызывается). Код отображает аккуратные лигатуры `===`, `=>`, `!=`.
 * **Сценарий 3 (Monaco JSON Editor & Schema):**
   - **Given:** Пользователь переключился в режим прямого редактирования JSON (`[{} Открыть JSON]`).
@@ -104,10 +104,19 @@ pub struct WallpaperSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct CustomThemeColors {
+    pub background_hex: String,    // Цвет фона
+    pub text_hex: String,          // Цвет текста
+    pub primary_button_hex: String,// Цвет основных кнопок
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppearanceSettings {
-    pub theme_id: String, // "dark-ledger" | "oled-pure-black" | "light-paper" | "beige-gold-warm" | "custom"
+    pub theme_id: String, // "dark-default" | "deep-graphite" | "light-paper" | "beige-gold-warm" | "custom"
     pub ui_scale: f32,    // 0.85 .. 1.5
     pub accent_color: String,
+    pub custom_colors: Option<CustomThemeColors>, // Пользовательский/рандомизированный подбор цветов
     pub font_color_scale: Option<String>, // Кастомная цветовая шкала шрифтов
     pub compact_mode: bool,
     pub wallpaper: WallpaperSettings,
@@ -226,7 +235,7 @@ interface SettingsState {
   setScope: (scope: 'user' | 'workspace') => void;
   setSearchQuery: (query: string) => void;
   setActiveCategory: (category: string) => void;
-  updateSettingValue: (path: string, value: any) => Promise<void>;
+  updateSettingValue: (path: string, value: unknown) => Promise<void>;
   resetSettingValue: (path: string) => Promise<void>;
   loadSettings: (workspacePath?: string) => Promise<void>;
   applyAppearanceHotReload: (settings: AppearanceSettings) => void;
@@ -257,11 +266,11 @@ interface SettingsState {
 
 ### 3.3. Data & Storage (SQLite WAL & File Systems)
 
-1. **Глобальный уровень (`%APPDATA%\LocalGhost\app_state.db`):**
-   - Таблица `app_settings` (ID, key, value_json, updated_at).
-   - Таблица `keybindings` (command_id, key, when_clause, is_custom).
+1. **Глобальный уровень (`%APPDATA%\LocalGhost\app_state.db`, инкрементальная миграция v2 поверх существующей схемы [migrations.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/storage/migrations.rs)):**
+   - Таблица `app_settings` (уже существует в v1: `id, user_id, setting_key, setting_value, created_at, updated_at`).
+   - Таблица `custom_keybindings` (уже существует в v1; расширяется в миграции v2 колонкой `when_clause TEXT` без переименования таблицы).
 2. **Проектный уровень (`<workspace>\.localghost\project.db`):**
-   - Таблица `workspace_settings` (key, value_json, updated_at).
+   - Таблица `workspace_settings` (уже существует в v1: `id, setting_key, setting_value, created_at, updated_at`).
 3. **Файловая синхронизация:**
    - Чтение и запись зеркалируются в текстовые файлы JSON:
      - Global: `%APPDATA%\LocalGhost\settings.json`
@@ -315,10 +324,10 @@ fn test_cascade_merging_workspace_overrides_global() {
 fn test_atomic_file_write_creates_valid_file_and_replaces() {
     let temp_dir = tempfile::tempdir().unwrap();
     let target_file = temp_dir.path().join("settings.json");
-    atomic_write_json(&target_file, r#"{"appearance":{"themeId":"oled-pure-black"}}"#).unwrap();
+    atomic_write_json(&target_file, r#"{"appearance":{"themeId":"deep-graphite"}}"#).unwrap();
     assert!(target_file.exists());
     let content = std::fs::read_to_string(&target_file).unwrap();
-    assert!(content.contains("oled-pure-black"));
+    assert!(content.contains("deep-graphite"));
 }
 
 #[test]
@@ -342,12 +351,12 @@ fn test_keybinding_conflict_detection() {
 - `test_corrupted_json_recovery()`: Запись поврежденной строки `{broken json` в файл проекта, вызов `get_effective_settings()`, проверка генерации файла `*.corrupted.json` и возврата дефолтов с флагом предупреждения.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Время вычисления эффективного каскада параметров $\le 3$ мс.
-- [ ] **AC-2:** Переключение темы и шрифта в SCR-07 не вызывает вызов `window.location.reload()`, все изменения применяются на лету $\le 15$ мс.
-- [ ] **AC-3:** Изменение проектных настроек не модифицирует глобальный файл в `%APPDATA%\LocalGhost\settings.json`.
-- [ ] **AC-4:** Monaco JSON редактор в реальном времени валидирует JSON Schema, подсвечивая недопустимые типы и значения вне диапазона.
-- [ ] **AC-5:** Обнаружение дублирующихся хоткеев выводит предупреждение и открывает модалку резолвера конфликтов с возможностью переназначения за 1 клик.
-- [ ] **AC-6:** При аварийном отключении питания в момент записи конфигурация не повреждается благодаря Win32 атомарной замене через временный файл.
+- [x] **AC-1:** Время вычисления эффективного каскада параметров $\le 3$ мс.
+- [x] **AC-2:** Переключение темы и шрифта в SCR-07 не вызывает вызов `window.location.reload()`, все изменения применяются на лету $\le 15$ мс.
+- [x] **AC-3:** Изменение проектных настроек не модифицирует глобальный файл в `%APPDATA%\LocalGhost\settings.json`.
+- [x] **AC-4:** Monaco JSON редактор в реальном времени валидирует JSON Schema, подсвечивая недопустимые типы и значения вне диапазона.
+- [x] **AC-5:** Обнаружение дублирующихся хоткеев выводит предупреждение и открывает модалку резолвера конфликтов с возможностью переназначения за 1 клик.
+- [x] **AC-6:** При аварийном отключении питания в момент записи конфигурация не повреждается благодаря Win32 атомарной замене через временный файл.
 
 ### 5.4. Требования к Evidence Ledger
 - **Команды запуска тестов:**
@@ -361,9 +370,9 @@ fn test_keybinding_conflict_detection() {
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Все 6 спецификаций фич ([FEAT-SCR07-011](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR07-011-scoped-settings-cascade-manager/README.md) .. [FEAT-SCR07-016](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR07-016-ai-inference-hardware-configurator/README.md)) полностью покрыты реализацией.
-- [ ] Реализованы Tauri команды, IPC-обработчики и Win32 атомарная запись файлов.
-- [ ] Реализован реактивный Theme Provider без перезагрузки интерфейса.
-- [ ] Monaco Editor Core синхронизирован со схемой JSON Schema (`schemars`).
-- [ ] Все модульные и интеграционные тесты завершаются со статусом PASSED.
-- [ ] Оформлены перекрестные ссылки на экраны `SCR-07`, `SCR-01`, `SCR-02`.
+- [x] Все 6 спецификаций фич ([FEAT-SCR07-011](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR07-011-scoped-settings-cascade-manager/README.md) .. [FEAT-SCR07-016](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR07-016-ai-inference-hardware-configurator/README.md)) полностью покрыты реализацией.
+- [x] Реализованы Tauri команды, IPC-обработчики и Win32 атомарная запись файлов.
+- [x] Реализован реактивный Theme Provider без перезагрузки интерфейса.
+- [x] Monaco Editor Core синхронизирован со схемой JSON Schema (`schemars`).
+- [x] Все модульные и интеграционные тесты завершаются со статусом PASSED.
+- [x] Оформлены перекрестные ссылки на экраны `SCR-07`, `SCR-01`, `SCR-02`.

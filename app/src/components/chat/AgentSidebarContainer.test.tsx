@@ -29,9 +29,9 @@ describe('AgentSidebarContainer Component (TASK-015 / FEAT-SCR02-008)', () => {
     expect(
       screen.getByLabelText('Боковая панель AI-ассистента и автономного конвейера'),
     ).toBeInTheDocument();
-    expect(screen.getByText('AI-конвейер')).toBeInTheDocument();
+    expect(screen.getByText('AI-ассистент')).toBeInTheDocument();
     expect(
-      screen.getByPlaceholderText(/Опишите задачу для автономного конвейера/i),
+      screen.getByPlaceholderText(/Спросите что угодно или опишите задачу для кода/i),
     ).toBeInTheDocument();
   });
 
@@ -65,7 +65,7 @@ describe('AgentSidebarContainer Component (TASK-015 / FEAT-SCR02-008)', () => {
 
     render(<AgentSidebarContainer />);
 
-    const input = screen.getByPlaceholderText(/Опишите задачу для автономного конвейера/i);
+    const input = screen.getByPlaceholderText(/Спросите что угодно или опишите задачу для кода/i);
     fireEvent.change(input, { target: { value: 'Напиши юнит-тесты' } });
 
     const sendBtn = screen.getByRole('button', { name: /Отправить задачу/i });
@@ -74,16 +74,21 @@ describe('AgentSidebarContainer Component (TASK-015 / FEAT-SCR02-008)', () => {
     expect(sendSpy).toHaveBeenCalledWith('Напиши юнит-тесты', []);
   });
 
-  it('toggles pair mode between Pair Pipeline and Single Mode', () => {
+  it('toggles chat mode between Auto, Chat, and Pair Pipeline', () => {
     render(<AgentSidebarContainer />);
 
-    const pairBtn = screen.getByRole('button', { name: /Парный конвейер/i });
-    expect(pairBtn).toBeInTheDocument();
+    const autoBtn = screen.getByRole('button', { name: /Режим: Turbo/i });
+    expect(autoBtn).toBeInTheDocument();
 
-    fireEvent.click(pairBtn);
+    fireEvent.click(autoBtn);
+    expect(useChatStore.getState().chatMode).toBe('chat');
     expect(useChatStore.getState().isPairMode).toBe(false);
+    expect(screen.getByRole('button', { name: /Режим: Чат/i })).toBeInTheDocument();
 
-    expect(screen.getByRole('button', { name: /Одиночный/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Режим: Чат/i }));
+    expect(useChatStore.getState().chatMode).toBe('pipeline');
+    expect(useChatStore.getState().isPairMode).toBe(true);
+    expect(screen.getByRole('button', { name: /Парный конвейер/i })).toBeInTheDocument();
   });
 
   it('renders messages and diff comparison button on review_passed', () => {

@@ -14,7 +14,7 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
   it('renders empty feed placeholder when messages array is empty', () => {
     render(<AgentMessagesFeed messages={[]} />);
 
-    expect(screen.getByText(/Автономный конвейер субагентов/i)).toBeInTheDocument();
+    expect(screen.getByText(/Локальный AI-ассистент/i)).toBeInTheDocument();
     expect(screen.getByText(/@file — контекст файла/i)).toBeInTheDocument();
   });
 

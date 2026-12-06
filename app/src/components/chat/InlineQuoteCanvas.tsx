@@ -9,11 +9,19 @@ export interface InlineQuoteItem {
   lineRange?: { start: number; end: number };
 }
 
+export interface InlineCommandChip {
+  command: string; // e.g. "/skill-creator" or "/orchestrator"
+  label: string; // e.g. "skill-creator" or "orchestrator"
+  kind: 'skill' | 'agent' | 'rule';
+}
+
 export interface InlineQuoteCanvasHandle {
   focus: () => void;
   clear: () => void;
   insertQuote: (quote: InlineQuoteItem) => void;
   insertText: (text: string) => void;
+  replaceTriggerWithChip: (triggerChar: '/' | '@', chip: InlineCommandChip) => void;
+  replaceTriggerWithText: (triggerChar: '/' | '@', replacement: string) => void;
   getSerializedPrompt: () => string;
   isEmpty: () => boolean;
 }
@@ -74,19 +82,61 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
       }
     }, []);
 
-    // Helper to get serialized prompt from DOM nodes
-    const serializePrompt = useCallback((): string => {
+    // Helper to extract user text + inline command chips (ignoring quote chip DOM text & tooltips)
+    const extractUserPlainText = useCallback((): string => {
       if (!editorRef.current) return '';
-      let result = '';
+      let plain = '';
 
-      const traverse = (node: Node) => {
+      const walk = (node: Node) => {
         if (node.nodeType === Node.TEXT_NODE) {
-          result += node.textContent || '';
+          plain += node.textContent || '';
         } else if (node.nodeType === Node.ELEMENT_NODE) {
           const el = node as HTMLElement;
           if (el.dataset.quoteChip === 'true') {
-            const snippet = el.dataset.quoteSnippet || '';
-            result += ` > [Цитата: ${snippet.trim()}] `;
+            return;
+          }
+          if (el.dataset.commandChip === 'true') {
+            plain += ` ${el.dataset.command || ''} `;
+            return;
+          }
+          if (el.tagName === 'BR') {
+            plain += '\n';
+          } else {
+            for (let i = 0; i < el.childNodes.length; i++) {
+              walk(el.childNodes[i]);
+            }
+          }
+        }
+      };
+
+      for (let i = 0; i < editorRef.current.childNodes.length; i++) {
+        walk(editorRef.current.childNodes[i]);
+      }
+      return plain.replace(/\u00A0/g, ' ');
+    }, []);
+
+    // Helper to get serialized prompt from DOM nodes (deduplicated, zero raw chip UI leakage)
+    const serializePrompt = useCallback((): string => {
+      if (!editorRef.current) return '';
+      let result = '';
+      const seenSnippets = new Set<string>();
+
+      const traverse = (node: Node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          result += (node.textContent || '').replace(/\u00A0/g, ' ');
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          const el = node as HTMLElement;
+          if (el.dataset.quoteChip === 'true') {
+            const snippet = (el.dataset.quoteSnippet || '').trim();
+            if (snippet && !seenSnippets.has(snippet)) {
+              seenSnippets.add(snippet);
+              result += ` > [Цитата: ${snippet}] `;
+            }
+          } else if (el.dataset.commandChip === 'true') {
+            const cmd = (el.dataset.command || '').trim();
+            if (cmd) {
+              result += ` ${cmd} `;
+            }
           } else if (el.tagName === 'BR') {
             result += '\n';
           } else if (el.tagName === 'DIV' || el.tagName === 'P') {
@@ -108,27 +158,172 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
         traverse(editorRef.current.childNodes[i]);
       }
 
-      if (!result.trim() && editorRef.current.textContent) {
-        return editorRef.current.textContent.trim();
-      }
-
       let serialized = result.replace(/\s+/g, ' ').trim();
-      if (quotesRef.current.size > 0 && !serialized.includes('> [Цитата:')) {
+      if (
+        quotesRef.current.size > 0 &&
+        seenSnippets.size === 0 &&
+        !serialized.includes('> [Цитата:')
+      ) {
         const quoteSnippets = Array.from(quotesRef.current.values())
-          .map((q) => `> [Цитата: ${q.snippetText.trim()}]`)
+          .map((q) => q.snippetText.trim())
+          .filter((s) => {
+            if (!s || seenSnippets.has(s)) return false;
+            seenSnippets.add(s);
+            return true;
+          })
+          .map((s) => `> [Цитата: ${s}]`)
           .join(' ');
         serialized = serialized ? `${serialized} ${quoteSnippets}` : quoteSnippets;
       }
       return serialized;
     }, []);
 
-    // Check if editor is truly empty (no text and no quote chips)
+    // Check if editor is truly empty (no user text, no quote chips, and no command chips)
     const checkIsEmpty = useCallback((): boolean => {
       if (!editorRef.current) return true;
-      const text = editorRef.current.textContent || editorRef.current.innerText || '';
-      const chips = editorRef.current.querySelectorAll('[data-quote-chip="true"]');
+      const text = extractUserPlainText();
+      const chips = editorRef.current.querySelectorAll(
+        '[data-quote-chip="true"], [data-command-chip="true"]',
+      );
       return text.trim().length === 0 && chips.length === 0;
+    }, [extractUserPlainText]);
+
+    // Create an inline highlighted skill / subagent chip (Antigravity reference: [<>] orchestrator)
+    const createCommandChipNode = useCallback((chip: InlineCommandChip): HTMLElement => {
+      const span = document.createElement('span');
+      span.dataset.commandChip = 'true';
+      span.dataset.command = chip.command;
+      span.dataset.commandKind = chip.kind;
+      span.contentEditable = 'false';
+      span.className =
+        'command-chip inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-md bg-[#38BDF8]/15 text-[#38BDF8] text-xs font-sans font-medium align-baseline select-none border border-[#38BDF8]/25';
+      span.title = `${chip.kind === 'agent' ? 'Субагент' : 'Скилл'}: ${chip.command}`;
+
+      const badge = document.createElement('span');
+      badge.className =
+        'inline-flex items-center justify-center rounded border border-current/40 px-0.5 text-[9px] font-mono font-bold leading-tight opacity-85';
+      badge.textContent = '<>';
+      span.appendChild(badge);
+
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = chip.label;
+      span.appendChild(labelSpan);
+
+      return span;
     }, []);
+
+    // Replaces the active `/query` or `@query` trigger in-place with a DOM node or plain text
+    const replaceTriggerInCanvas = useCallback(
+      (triggerChar: '/' | '@', replacement: Node | string) => {
+        const root = editorRef.current;
+        if (!root) return;
+
+        const sel = window.getSelection();
+        let targetTextNode: Text | null = null;
+        let caretOffset = 0;
+
+        // 1. Prefer saved or active caret if it is inside a Text node in our editor
+        const activeRange =
+          sel && sel.rangeCount > 0 && root.contains(sel.anchorNode)
+            ? sel.getRangeAt(0)
+            : lastSavedRangeRef.current && root.contains(lastSavedRangeRef.current.startContainer)
+              ? lastSavedRangeRef.current
+              : null;
+
+        if (activeRange && activeRange.startContainer.nodeType === Node.TEXT_NODE) {
+          targetTextNode = activeRange.startContainer as Text;
+          caretOffset = activeRange.startOffset;
+        } else {
+          // Fallback: find the last text node containing the trigger
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          let current = walker.nextNode();
+          while (current) {
+            const parentEl = current.parentElement;
+            if (
+              !parentEl?.closest('[data-quote-chip="true"]') &&
+              !parentEl?.closest('[data-command-chip="true"]') &&
+              (current.textContent || '').includes(triggerChar)
+            ) {
+              targetTextNode = current as Text;
+              caretOffset = (current.textContent || '').length;
+            }
+            current = walker.nextNode();
+          }
+        }
+
+        const placeCaretAfter = (node: Node) => {
+          const newRange = document.createRange();
+          if (node.nodeType === Node.TEXT_NODE) {
+            newRange.setStart(node, (node.textContent || '').length);
+          } else {
+            newRange.setStartAfter(node);
+          }
+          newRange.collapse(true);
+          sel?.removeAllRanges();
+          sel?.addRange(newRange);
+          lastSavedRangeRef.current = newRange.cloneRange();
+        };
+
+        if (targetTextNode) {
+          const fullText = (targetTextNode.textContent || '').replace(/\u00A0/g, ' ');
+          const beforeCaret = fullText.slice(0, caretOffset);
+          const afterCaret = fullText.slice(caretOffset);
+          const triggerRegex = triggerChar === '/' ? /(?:^|\s)(\/[^\s]*)$/ : /(?:^|\s)(@[^\s]*)$/;
+          const match = triggerRegex.exec(beforeCaret);
+
+          if (match) {
+            const tokenLen = match[1].length;
+            const prefixText = beforeCaret.slice(0, beforeCaret.length - tokenLen);
+            targetTextNode.textContent = prefixText;
+
+            if (typeof replacement === 'string') {
+              const suffix = afterCaret.startsWith(' ') ? afterCaret : afterCaret;
+              targetTextNode.textContent = `${prefixText}${replacement}${suffix}`;
+              const newPos = prefixText.length + replacement.length;
+              const newRange = document.createRange();
+              newRange.setStart(targetTextNode, newPos);
+              newRange.collapse(true);
+              sel?.removeAllRanges();
+              sel?.addRange(newRange);
+              lastSavedRangeRef.current = newRange.cloneRange();
+            } else {
+              const spaceNode = document.createTextNode(
+                afterCaret ? ` ${afterCaret.trimStart()}` : ' ',
+              );
+              targetTextNode.after(replacement, spaceNode);
+              const newRange = document.createRange();
+              newRange.setStart(spaceNode, 1);
+              newRange.collapse(true);
+              sel?.removeAllRanges();
+              sel?.addRange(newRange);
+              lastSavedRangeRef.current = newRange.cloneRange();
+            }
+
+            setIsEmpty(checkIsEmpty());
+            onChange?.(extractUserPlainText());
+            root.focus();
+            return;
+          }
+        }
+
+        // Fallback if no matching trigger text was found: append cleanly at end
+        if (typeof replacement === 'string') {
+          const textNode = document.createTextNode(replacement);
+          root.appendChild(textNode);
+          placeCaretAfter(textNode);
+        } else {
+          const spaceNode = document.createTextNode(' ');
+          root.appendChild(replacement);
+          root.appendChild(spaceNode);
+          placeCaretAfter(spaceNode);
+        }
+
+        setIsEmpty(checkIsEmpty());
+        onChange?.(extractUserPlainText());
+        root.focus();
+      },
+      [checkIsEmpty, extractUserPlainText, onChange],
+    );
 
     // Create an inline quote chip DOM node (Screenshot 4 Reference)
     const createQuoteChipNode = useCallback(
@@ -190,7 +385,7 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
           setActiveTooltip(null);
         };
 
-        // Floating hover tooltip (Screenshot 4 Reference)
+        // Accessible hover tooltip inside chip (ignored by extractUserPlainText & serializePrompt)
         const tooltip = document.createElement('span');
         tooltip.setAttribute('role', 'tooltip');
         tooltip.className =
@@ -209,7 +404,6 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
         tooltipBody.textContent = quote.snippetText;
         tooltip.appendChild(tooltipBody);
 
-        // Downward pointer arrow
         const arrow = document.createElement('span');
         arrow.className =
           'absolute top-full left-1/2 -translate-x-1/2 -mt-px border-4 border-transparent border-t-[#334155]';
@@ -325,10 +519,24 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
           editorRef.current.appendChild(textNode);
           setIsEmpty(checkIsEmpty());
         },
+        replaceTriggerWithChip: (triggerChar: '/' | '@', chip: InlineCommandChip) => {
+          const chipNode = createCommandChipNode(chip);
+          replaceTriggerInCanvas(triggerChar, chipNode);
+        },
+        replaceTriggerWithText: (triggerChar: '/' | '@', replacement: string) => {
+          replaceTriggerInCanvas(triggerChar, replacement);
+        },
         getSerializedPrompt: serializePrompt,
         isEmpty: checkIsEmpty,
       }),
-      [checkIsEmpty, insertQuote, serializePrompt, onQuotesChange],
+      [
+        checkIsEmpty,
+        createCommandChipNode,
+        insertQuote,
+        replaceTriggerInCanvas,
+        serializePrompt,
+        onQuotesChange,
+      ],
     );
 
     // Handle initial quotes once on mount
@@ -344,12 +552,15 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
     // Handle typing and trigger menus
     const handleInputOrChange = useCallback(
       (e?: React.FormEvent<HTMLDivElement>) => {
-        if (e) {
+        // Only sync synthetic `change` events from test harnesses (e.g. fireEvent.change).
+        // NEVER overwrite `textContent` on real browser `input` events — doing so destroys
+        // quote chips and resets the caret to position 0 (especially on Space / Backspace / NBSP).
+        if (e && e.type === 'change') {
           const customVal = (e as unknown as { target?: { value?: string } }).target?.value;
           if (
-            customVal !== undefined &&
+            typeof customVal === 'string' &&
             editorRef.current &&
-            editorRef.current.textContent !== customVal
+            extractUserPlainText() !== customVal
           ) {
             editorRef.current.textContent = customVal;
           }
@@ -358,7 +569,7 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
         const empty = checkIsEmpty();
         setIsEmpty(empty);
 
-        const plain = editorRef.current?.textContent || editorRef.current?.innerText || '';
+        const plain = extractUserPlainText();
         onChange?.(plain);
 
         // Detect trigger words (@ or /) around cursor or at end of text
@@ -374,7 +585,7 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
           lastWord = words.pop() || '';
         }
 
-        if (lastWord.startsWith('/') && lastWord.length > 1) {
+        if (lastWord.startsWith('/')) {
           onSlashTrigger?.(lastWord.slice(1));
         } else if (lastWord.startsWith('@')) {
           onMentionTrigger?.(lastWord.slice(1));
@@ -382,7 +593,7 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
           onCloseMenu?.();
         }
       },
-      [checkIsEmpty, onChange, onCloseMenu, onMentionTrigger, onSlashTrigger],
+      [checkIsEmpty, extractUserPlainText, onChange, onCloseMenu, onMentionTrigger, onSlashTrigger],
     );
 
     // Backward-compatible value property for testing and standard input listeners
@@ -391,7 +602,7 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
       if (!el) return;
       Object.defineProperty(el, 'value', {
         get() {
-          return el.textContent || el.innerText || '';
+          return extractUserPlainText();
         },
         set(val: string) {
           el.textContent = val;
@@ -400,7 +611,7 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
         },
         configurable: true,
       });
-    }, [handleInputOrChange]);
+    }, [extractUserPlainText, handleInputOrChange]);
 
     // Set placeholder attribute dynamically for Testing Library without TS2322
     useEffect(() => {
@@ -426,30 +637,55 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
         return;
       }
 
-      // Handle Backspace directly after a quote chip
+      // Handle Backspace ONLY when caret is directly adjacent to a quote/command chip
       if (e.key === 'Backspace') {
         const sel = window.getSelection();
         if (sel && sel.rangeCount > 0 && sel.isCollapsed) {
           const range = sel.getRangeAt(0);
-          const prevNode =
-            range.startContainer.previousSibling ||
-            (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset === 0
-              ? range.startContainer.parentElement?.previousSibling
-              : null);
+          let prevChip: HTMLElement | null = null;
 
-          if (
-            prevNode &&
-            prevNode.nodeType === Node.ELEMENT_NODE &&
-            (prevNode as HTMLElement).dataset.quoteChip === 'true'
-          ) {
+          const isRemovableChip = (node: Node | null | undefined): node is HTMLElement =>
+            Boolean(
+              node &&
+                node.nodeType === Node.ELEMENT_NODE &&
+                ((node as HTMLElement).dataset.quoteChip === 'true' ||
+                  (node as HTMLElement).dataset.commandChip === 'true'),
+            );
+
+          if (range.startContainer.nodeType === Node.TEXT_NODE) {
+            const textContent = range.startContainer.textContent || '';
+            const isAtZero = range.startOffset === 0;
+            const isOnlyTrailingSpacer =
+              range.startOffset === 1 && (textContent === '\u00A0' || textContent === ' ');
+
+            if (isAtZero || isOnlyTrailingSpacer) {
+              const candidate =
+                range.startContainer.previousSibling ||
+                (isAtZero ? range.startContainer.parentElement?.previousSibling : null);
+              if (isRemovableChip(candidate)) {
+                prevChip = candidate;
+                if (isOnlyTrailingSpacer) {
+                  range.startContainer.textContent = '';
+                }
+              }
+            }
+          } else if (range.startContainer === editorRef.current && range.startOffset > 0) {
+            const candidate = editorRef.current.childNodes[range.startOffset - 1];
+            if (isRemovableChip(candidate)) {
+              prevChip = candidate;
+            }
+          }
+
+          if (prevChip) {
             e.preventDefault();
-            const quoteId = (prevNode as HTMLElement).dataset.quoteId;
-            prevNode.remove();
+            const quoteId = prevChip.dataset.quoteId;
+            prevChip.remove();
             if (quoteId) {
               quotesRef.current.delete(quoteId);
               onQuotesChange?.(Array.from(quotesRef.current.values()));
             }
             setIsEmpty(checkIsEmpty());
+            onChange?.(extractUserPlainText());
             return;
           }
         }

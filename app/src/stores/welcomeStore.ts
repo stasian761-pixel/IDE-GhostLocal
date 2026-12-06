@@ -11,6 +11,7 @@ export interface WelcomeState {
   error: string | null;
 
   loadInitialData: () => Promise<void>;
+  refreshHardwareStatus: () => Promise<void>;
   setSearchQuery: (query: string) => void;
   togglePin: (id: string, isPinned: boolean) => Promise<void>;
   removeRecent: (id: string) => Promise<void>;
@@ -70,6 +71,17 @@ export const useWelcomeStore = create<WelcomeState>((set, get) => ({
         isLoading: false,
         error: `Ошибка загрузки данных экрана приветствия: ${message}`,
       });
+    }
+  },
+
+  refreshHardwareStatus: async () => {
+    try {
+      const hardware = await invoke<HardwareStatusDto>('cmd_welcome_get_hardware_status');
+      if (hardware) {
+        set({ hardwareStatus: hardware });
+      }
+    } catch {
+      // Silent background telemetry poll — do not overwrite user-facing errors
     }
   },
 

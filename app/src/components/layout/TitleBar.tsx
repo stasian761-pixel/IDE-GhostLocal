@@ -1,13 +1,32 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Copy, Cpu, Minimize2, Minus, Square, X } from 'lucide-react';
+import {
+  CloudDownload,
+  Copy,
+  Cpu,
+  FolderPlus,
+  Globe,
+  Minimize2,
+  Minus,
+  Puzzle,
+  Search,
+  Settings,
+  Square,
+  X,
+} from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
+import { useModelHubStore } from '../../stores/modelHubStore';
+import { usePluginStore } from '../../stores/pluginStore';
+import { useProjectWizardStore } from '../../stores/projectWizardStore';
+import { useQuickOpenStore } from '../../stores/quickOpenStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { AirGappedShieldWidget } from '../shield/AirGappedShieldWidget';
 
 export const TitleBar: React.FC = () => {
   const appMemoryMb = useAppStore((state) => state.appMemoryMb);
+  const activeProjectPath = useAppStore((state) => state.activeProjectPath);
   const [isMaximized, setIsMaximized] = useState(false);
 
   useEffect(() => {
@@ -98,6 +117,72 @@ export const TitleBar: React.FC = () => {
           <Cpu className="h-3 w-3 text-[var(--accent)]" />
           <span>RAM: {appMemoryMb > 0 ? `${appMemoryMb.toFixed(1)} MB` : '< 80 MB'}</span>
         </div>
+
+        {/* Project Search (Ctrl+P) Button */}
+        <button
+          type="button"
+          onClick={() => useQuickOpenStore.getState().open('')}
+          aria-label="Поиск по проекту (Ctrl+P)"
+          title="Поиск по проекту (Ctrl+P)"
+          className="flex h-6 w-7 items-center justify-center rounded text-[var(--primary)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+        >
+          <Search className="h-3.5 w-3.5" />
+        </button>
+
+        {/* Agent Web Search (Shield) Button */}
+        <button
+          type="button"
+          onClick={() => void useModelHubStore.getState().openModelHub('webGateway')}
+          aria-label="Web-поиск агента (Shield)"
+          title="Web-поиск агента (Shield)"
+          className="flex h-6 w-7 items-center justify-center rounded text-[var(--primary)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+        >
+          <Globe className="h-3.5 w-3.5" />
+        </button>
+
+        {/* New Project Wizard Button */}
+        <button
+          type="button"
+          onClick={() => void useProjectWizardStore.getState().openWizard()}
+          aria-label="Новый проект (Ctrl+Shift+N)"
+          title="Новый проект (Ctrl+Shift+N)"
+          className="flex h-6 w-7 items-center justify-center rounded text-[var(--primary)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+        >
+          <FolderPlus className="h-3.5 w-3.5" />
+        </button>
+
+        {/* Model Hub & Web Gateway Button */}
+        <button
+          type="button"
+          onClick={() => void useModelHubStore.getState().openModelHub()}
+          aria-label="Model Hub и Web-шлюз"
+          title="Model Hub и Web-шлюз"
+          className="flex h-6 w-7 items-center justify-center rounded text-[var(--primary)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+        >
+          <CloudDownload className="h-3.5 w-3.5" />
+        </button>
+
+        {/* Plugin Manager Button */}
+        <button
+          type="button"
+          onClick={() => void usePluginStore.getState().openPluginManager()}
+          aria-label="Расширения (Ctrl+Shift+X)"
+          title="Расширения (Ctrl+Shift+X)"
+          className="flex h-6 w-7 items-center justify-center rounded text-[var(--primary)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+        >
+          <Puzzle className="h-3.5 w-3.5" />
+        </button>
+
+        {/* Settings Button */}
+        <button
+          type="button"
+          onClick={() => void useSettingsStore.getState().openSettings(activeProjectPath)}
+          aria-label="Настройки (Ctrl+,)"
+          title="Настройки (Ctrl+,)"
+          className="flex h-6 w-7 items-center justify-center rounded text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+        >
+          <Settings className="h-3.5 w-3.5" />
+        </button>
 
         {/* Window controls */}
         <div className="flex items-center gap-0.5">

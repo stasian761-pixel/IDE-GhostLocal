@@ -33,6 +33,14 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
   // Track open/collapsed state for "Worked for Xs" sections
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
+  // Track open/collapsed state for assistant <think> reasoning spoilers (collapsed by default)
+  const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
+  // Antigravity-style auto-follow: stays pinned to bottom during streaming;
+  // pauses ONLY when the user actively scrolls upward (wheel / scrollbar drag / touch).
+  const autoFollowRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const isProgrammaticScrollRef = useRef(false);
+  const prevMsgCountRef = useRef(messages.length);
   // Floating text selection popover (Screenshot 2: Quote Ctrl+L | Side Question Ctrl+E)
   const [selectionPopup, setSelectionPopup] = useState<{
     text: string;
@@ -143,11 +151,75 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
     }));
   };
 
-  useEffect(() => {
-    if (messages.length > 0 && typeof bottomRef.current?.scrollIntoView === 'function') {
-      bottomRef.current.scrollIntoView({ behavior: 'smooth' });
+  const toggleThinkingExpanded = (msgId: string) => {
+    setExpandedThinking((prev) => ({
+      ...prev,
+      [msgId]: !prev[msgId],
+    }));
+  };
+
+  const handleContainerWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0) {
+      autoFollowRef.current = false;
     }
-  }, [messages.length]);
+  }, []);
+
+  const handleContainerScroll = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    if (isProgrammaticScrollRef.current) {
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+
+    const currentTop = el.scrollTop;
+    const distanceFromBottom = el.scrollHeight - currentTop - el.clientHeight;
+
+    // User manually scrolled UP -> pause auto-follow
+    if (currentTop < lastScrollTopRef.current - 4) {
+      autoFollowRef.current = false;
+    } else if (distanceFromBottom <= 24) {
+      // User scrolled back down to the bottom -> resume auto-follow
+      autoFollowRef.current = true;
+    }
+
+    lastScrollTopRef.current = currentTop;
+  }, []);
+
+  const lastMessageLen = messages.length > 0 ? messages[messages.length - 1].content.length : 0;
+
+  const scrollToBottomNow = useCallback((smooth: boolean) => {
+    const el = containerRef.current;
+    if (el && el.scrollHeight > el.clientHeight) {
+      isProgrammaticScrollRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          isProgrammaticScrollRef.current = false;
+        });
+      } else {
+        isProgrammaticScrollRef.current = false;
+      }
+    } else if (typeof bottomRef.current?.scrollIntoView === 'function') {
+      bottomRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (messages.length === 0 || lastMessageLen < 0) return;
+
+    const isNewMessage = messages.length !== prevMsgCountRef.current;
+    prevMsgCountRef.current = messages.length;
+
+    if (isNewMessage) {
+      autoFollowRef.current = true;
+    }
+
+    if (!autoFollowRef.current) return;
+    scrollToBottomNow(isNewMessage);
+  }, [messages.length, lastMessageLen, scrollToBottomNow]);
 
   if (messages.length === 0) {
     return (
@@ -155,9 +227,10 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
         <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#141B24] border border-[#1E293B] text-[#9B77F5] shadow-md mb-3">
           <Bot className="h-6 w-6" />
         </div>
-        <h3 className="font-semibold text-sm text-[#E2E8F0]">Автономный конвейер субагентов</h3>
+        <h3 className="font-semibold text-sm text-[#E2E8F0]">Локальный AI-ассистент</h3>
         <p className="mt-1 max-w-xs text-[#64748B]">
-          Задайте задачу, и Кодер реализует логику с тестами, а Ревьюер проверит ее через Vitest.
+          Общайтесь в обычном чате или опишите задачу — конвейер «Кодер + Ревьюер» подключится
+          автоматически, когда понадобится писать код.
         </p>
         <div className="mt-4 flex flex-wrap justify-center gap-1.5 text-[11px]">
           <span className="rounded bg-[#141B24] border border-[#1E293B] px-2 py-0.5 text-[#94A3B8]">
@@ -229,6 +302,8 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
       ref={containerRef}
       role="feed"
       aria-label="Лента сообщений субагентов"
+      onWheel={handleContainerWheel}
+      onScroll={handleContainerScroll}
       onMouseUp={handleSelectionCheck}
       onKeyUp={handleSelectionCheck}
       className="relative flex-1 overflow-y-auto px-4 py-4 space-y-4 select-text text-xs"
@@ -244,14 +319,23 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
         // Default: expanded if active/latest or has test report/patch
         const isStepExpanded = collapsedTurns[turnKey] ?? true;
 
-        // Extract thinking if content has <think> tags
+        // Extract thinking if content has <think>...</think> or in-progress streaming <think>...
         let mainContent = msg.content;
         let thinkingContent: string | null = null;
+        let isThinkingStreaming = false;
         const thinkMatch = /<think>([\s\S]*?)<\/think>/.exec(msg.content);
         if (thinkMatch) {
           thinkingContent = thinkMatch[1].trim();
           mainContent = msg.content.replace(/<think>[\s\S]*?<\/think>/, '').trim();
+        } else {
+          const openThinkIdx = msg.content.indexOf('<think>');
+          if (openThinkIdx !== -1) {
+            isThinkingStreaming = true;
+            thinkingContent = msg.content.slice(openThinkIdx + '<think>'.length).trim();
+            mainContent = msg.content.slice(0, openThinkIdx).trim();
+          }
         }
+        const isThinkingOpen = expandedThinking[msg.id] ?? isThinkingStreaming;
 
         // Format duration for "Worked for Xs" (Antigravity reference Screenshots 2 & 3)
         const durationSec = msg.testReport?.executionTimeMs
@@ -306,8 +390,36 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
         // Assistant / Subagent Turn: Antigravity Solid-Text Style (Screenshots 2 & 3)
         return (
           <div key={msg.id} className="flex flex-col items-start w-full group">
-            {/* Header: Worked for Xs > (Collapsible like in Screenshot 2 & 3) */}
-            {(isCoder || isReviewer || thinkingContent) && (
+            {/* Dedicated Collapsible Thinking Spoiler for Assistant messages */}
+            {isAssistantOrSystem && thinkingContent && (
+              <div className="mb-2 w-full" data-testid="agent-thinking-spoiler">
+                <button
+                  type="button"
+                  onClick={() => toggleThinkingExpanded(msg.id)}
+                  aria-expanded={isThinkingOpen}
+                  className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[#9B77F5] bg-[#141B24]/70 border border-[#1E293B] hover:border-[#9B77F5]/50 transition-colors cursor-pointer select-none"
+                >
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span>{isThinkingStreaming ? 'Агент размышляет...' : 'Размышления агента'}</span>
+                  {isThinkingOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-[#94A3B8]" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" />
+                  )}
+                </button>
+                {isThinkingOpen && (
+                  <div
+                    data-testid="agent-thinking-content"
+                    className="mt-1.5 rounded-lg bg-[#0E141C] border border-[#1E293B] border-l-2 border-l-[#9B77F5]/60 px-3 py-2 text-[11px] text-[#94A3B8] italic whitespace-pre-wrap leading-relaxed"
+                  >
+                    {thinkingContent}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Header: Worked for Xs > (Collapsible for Coder/Reviewer pipeline steps) */}
+            {(isCoder || isReviewer) && (
               <div className="mb-2">
                 <button
                   type="button"

@@ -1,7 +1,9 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import type {
+  AgentChatMode,
   AgentMessage,
+  ChatHistoryMessage,
   PipelineStatus,
   PipelineStepUpdate,
   TestExecutionReport,
@@ -32,6 +34,7 @@ export interface ChatState {
   sidebarWidth: number;
   isSidebarOpen: boolean;
   isPairMode: boolean;
+  chatMode: AgentChatMode;
   activeTestReport: TestExecutionReport | null;
   lastPassedPatch: string | null;
   activeQuote: QuoteReference | null;
@@ -45,6 +48,7 @@ export interface ChatState {
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
   setIsPairMode: (enabled: boolean) => void;
+  setChatMode: (mode: AgentChatMode) => void;
   setQuote: (quote: QuoteReference | null) => void;
   addQuote: (quote: QuoteReference) => void;
   removeQuote: (index: number) => void;
@@ -71,6 +75,7 @@ const initialState = {
   sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
   isSidebarOpen: true,
   isPairMode: true,
+  chatMode: 'auto' as AgentChatMode,
   activeTestReport: null,
   lastPassedPatch: null,
   activeQuote: null,
@@ -403,6 +408,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     const pairMode = overridePairMode ?? get().isPairMode;
+    const effectiveChatMode: AgentChatMode =
+      overridePairMode !== undefined ? (overridePairMode ? 'pipeline' : 'chat') : get().chatMode;
+    const recentHistory: ChatHistoryMessage[] = get()
+      .messages.filter(
+        (m): m is AgentMessage & { role: 'user' | 'assistant' } =>
+          m.role === 'user' || m.role === 'assistant',
+      )
+      .slice(-12)
+      .map((m) => ({ role: m.role, content: m.content }));
     const sessionId = get().currentSessionId || generateId();
     const userMsgId = generateId();
 
@@ -637,7 +651,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
       };
 
-      const projectPath = useWorkspaceStore.getState().projectPath || undefined;
+      const { useAppStore } = await import('./appStore');
+      const projectPath =
+        useWorkspaceStore.getState().projectPath ||
+        useAppStore.getState().activeProjectPath ||
+        undefined;
 
       await invoke<string>('cmd_pipeline_start', {
         sessionId,
@@ -645,6 +663,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         contextFiles: files,
         isPairMode: pairMode,
         projectPath,
+        chatMode: effectiveChatMode,
+        history: recentHistory,
         channel,
       });
     } catch (err) {
@@ -693,7 +713,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   setIsPairMode: (enabled: boolean) => {
-    set({ isPairMode: enabled });
+    set({ isPairMode: enabled, chatMode: enabled ? 'pipeline' : 'chat' });
+  },
+
+  setChatMode: (mode: AgentChatMode) => {
+    set({
+      chatMode: mode,
+      isPairMode: mode !== 'chat',
+    });
   },
 
   setQuote: (quote: QuoteReference | null) => {

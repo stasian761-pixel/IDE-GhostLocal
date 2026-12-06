@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../stores/appStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useCheckpointStore } from '../../stores/checkpointStore';
+import { useModelHubStore } from '../../stores/modelHubStore';
+import { useQuickOpenStore } from '../../stores/quickOpenStore';
 import { useTerminalStore } from '../../stores/terminalStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { MainWorkspace } from './MainWorkspace';
@@ -217,7 +219,7 @@ describe('MainWorkspace screen (TASK-012 / SCR-02)', () => {
   it('renders Adaptive Memory button on activity bar and opens modal on click', () => {
     render(<MainWorkspace />);
 
-    const memoryBtn = screen.getByLabelText('Адаптивная память и база знаний (SCR-06)');
+    const memoryBtn = screen.getByLabelText('Адаптивная память и база знаний');
     expect(memoryBtn).toBeInTheDocument();
     fireEvent.click(memoryBtn);
 
@@ -286,5 +288,24 @@ describe('MainWorkspace screen (TASK-012 / SCR-02)', () => {
     expect(
       screen.getByRole('button', { name: 'Скрыть боковую панель AI (Ctrl+J)' }),
     ).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('opens QuickOpen and Web-поиск агента (Shield) from Activity Bar buttons', () => {
+    const openQuickOpenSpy = vi.fn();
+    const openModelHubSpy = vi.fn().mockResolvedValue(undefined);
+    useQuickOpenStore.setState({ open: openQuickOpenSpy });
+    useModelHubStore.setState({ openModelHub: openModelHubSpy });
+
+    render(<MainWorkspace />);
+
+    const searchBtn = screen.getByRole('button', { name: 'Поиск по проекту (Ctrl+P)' });
+    expect(searchBtn).toBeInTheDocument();
+    fireEvent.click(searchBtn);
+    expect(openQuickOpenSpy).toHaveBeenCalledWith('');
+
+    const webSearchBtn = screen.getByRole('button', { name: 'Web-поиск агента (Shield)' });
+    expect(webSearchBtn).toBeInTheDocument();
+    fireEvent.click(webSearchBtn);
+    expect(openModelHubSpy).toHaveBeenCalledWith('webGateway');
   });
 });

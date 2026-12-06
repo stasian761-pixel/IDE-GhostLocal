@@ -3,14 +3,23 @@ import {
   BookOpen,
   Brain,
   Bug,
+  CloudDownload,
+  Command,
   Cpu,
+  FolderPlus,
   FolderTree,
   GitGraph,
+  Globe,
+  HardDrive,
   History,
   MessageSquareCode,
   PanelRight,
   Play,
+  Puzzle,
   RotateCcw,
+  Search,
+  Settings,
+  ShieldCheck,
   Terminal,
 } from 'lucide-react';
 import type React from 'react';
@@ -22,7 +31,11 @@ import { useCheckpointStore } from '../../stores/checkpointStore';
 import { useDebuggerStore } from '../../stores/debuggerStore';
 import { useDiffViewerStore } from '../../stores/diffViewerStore';
 import { useGitStore } from '../../stores/gitStore';
+import { useModelHubStore } from '../../stores/modelHubStore';
+import { usePluginStore } from '../../stores/pluginStore';
+import { useProjectWizardStore } from '../../stores/projectWizardStore';
 import { useQuickOpenStore } from '../../stores/quickOpenStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useTelemetryStore } from '../../stores/telemetryStore';
 import { useTerminalStore } from '../../stores/terminalStore';
 import { useTimelineStore } from '../../stores/timelineStore';
@@ -211,6 +224,9 @@ export const MainWorkspace: React.FC = () => {
         e.altKey &&
         (e.code === 'KeyZ' || e.key === 'z' || e.key === 'Z' || e.key === 'я' || e.key === 'Я')
       ) {
+        if (e.defaultPrevented || usePluginStore.getState().isOpen) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         useCheckpointStore.getState().triggerInstantRollback();
@@ -430,8 +446,8 @@ export const MainWorkspace: React.FC = () => {
       {/* Main Split Layout */}
       <div className="flex flex-1 overflow-hidden">
         {/* Left Activity Bar */}
-        <div className="flex w-10 flex-col items-center justify-between border-r border-[#1E293B] bg-[#141B24] py-2 text-[#94A3B8]">
-          <div className="flex flex-col gap-3">
+        <div className="flex w-11 flex-col items-center justify-between border-r border-[var(--border)] bg-[var(--card)] py-2 text-[var(--muted-foreground)]">
+          <div className="flex w-full flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1 pt-0.5 no-scrollbar">
             <button
               type="button"
               onClick={() => {
@@ -445,6 +461,7 @@ export const MainWorkspace: React.FC = () => {
                 }
               }}
               aria-label="Файловый проводник (Ctrl+B)"
+              title="Файловый проводник (Ctrl+B)"
               className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
                 !sidebarCollapsed && activeSidebarTab === 'files'
                   ? 'text-[#5BF0B8] bg-[#0E141C]'
@@ -455,8 +472,36 @@ export const MainWorkspace: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => useQuickOpenStore.getState().open('')}
+              aria-label="Поиск по проекту (Ctrl+P)"
+              title="Поиск по проекту (Ctrl+P)"
+              className="flex h-7 w-7 items-center justify-center rounded text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => useQuickOpenStore.getState().open('>')}
+              aria-label="Палитра команд (Ctrl+Shift+P)"
+              title="Палитра команд (Ctrl+Shift+P)"
+              className="flex h-7 w-7 items-center justify-center rounded text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+            >
+              <Command className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void useProjectWizardStore.getState().openWizard()}
+              aria-label="Новый проект (Ctrl+Shift+N)"
+              title="Новый проект (Ctrl+Shift+N)"
+              className="flex h-7 w-7 items-center justify-center rounded text-[var(--primary)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+            >
+              <FolderPlus className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={toggleChatSidebar}
               aria-label="AI Агент чат и конвейер субагентов (Ctrl+J)"
+              title="AI Агент чат и конвейер субагентов (Ctrl+J)"
               className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
                 isChatSidebarOpen ? 'text-[#9B77F5] bg-[#0E141C]' : ''
               }`}
@@ -466,8 +511,8 @@ export const MainWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsAdaptiveMemoryOpen(true)}
-              aria-label="Адаптивная память и база знаний (SCR-06)"
-              title="Адаптивная память и база знаний (SCR-06)"
+              aria-label="Адаптивная память и база знаний"
+              title="Адаптивная память и база знаний"
               className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#5BF0B8] transition-colors cursor-pointer ${
                 isAdaptiveMemoryOpen ? 'text-[#5BF0B8] bg-[#0E141C]' : 'text-[#94A3B8]'
               }`}
@@ -478,6 +523,7 @@ export const MainWorkspace: React.FC = () => {
               type="button"
               onClick={() => setTimelineModalOpen(true)}
               aria-label="История чекпоинтов и таймлайн (Ctrl+Alt+H)"
+              title="История чекпоинтов и таймлайн (Ctrl+Alt+H)"
               className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
                 isTimelineModalOpen ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
               }`}
@@ -504,7 +550,7 @@ export const MainWorkspace: React.FC = () => {
             >
               <GitGraph className="h-4 w-4" />
               {gitDirtyCount > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#5BF0B8] px-1 text-[9px] font-bold text-black">
+                <span className="absolute -top-0.5 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#5BF0B8] px-1 text-[9px] font-bold text-[#0E141C] shadow-xs">
                   {gitDirtyCount > 99 ? '99+' : gitDirtyCount}
                 </span>
               )}
@@ -535,9 +581,55 @@ export const MainWorkspace: React.FC = () => {
               type="button"
               onClick={() => setIsAutoTunerOpen(true)}
               aria-label="Авто-тюнер и менеджер моделей"
+              title="Авто-тюнер и менеджер моделей (Hot-Swap)"
               className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0]"
             >
               <Cpu className="h-4 w-4 text-[#5BF0B8]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void useModelHubStore.getState().openModelHub('local')}
+              aria-label="Локальные .gguf модели и импорт с диска"
+              title="Локальные .gguf модели и импорт с диска"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+            >
+              <HardDrive className="h-4 w-4 text-[var(--primary)]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void useModelHubStore.getState().openModelHub()}
+              aria-label="Model Hub и загрузки моделей"
+              title="Model Hub и загрузки моделей (Hugging Face)"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+            >
+              <CloudDownload className="h-4 w-4 text-[var(--primary)]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void useModelHubStore.getState().openModelHub('webGateway')}
+              aria-label="Web-поиск агента (Shield)"
+              title="Web-поиск агента (Shield)"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+            >
+              <Globe className="h-4 w-4 text-[var(--primary)]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void useModelHubStore.getState().openModelHub('audit')}
+              aria-label="Журнал Air-Gapped Shield и HF Token"
+              title="Журнал Air-Gapped Shield и HF Token"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+            >
+              <ShieldCheck className="h-4 w-4 text-[var(--primary)]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void usePluginStore.getState().openPluginManager()}
+              aria-label="Расширения (Ctrl+Shift+X)"
+              title="Расширения (Ctrl+Shift+X)"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+            >
+              <Puzzle className="h-4 w-4 text-[var(--primary)]" />
             </button>
             <button
               type="button"
@@ -559,16 +651,26 @@ export const MainWorkspace: React.FC = () => {
             </button>
           </div>
 
-          <div>
+          <div className="flex flex-col gap-2">
             <button
               type="button"
               onClick={toggleTerminal}
               aria-label="Встроенный терминал (Ctrl+`)"
+              title="Встроенный терминал (Ctrl+`)"
               className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
                 isTerminalOpen ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
               }`}
             >
               <Terminal className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void useSettingsStore.getState().openSettings(activeProjectPath)}
+              aria-label="Настройки (Ctrl+,)"
+              title="Настройки (Ctrl+,)"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+            >
+              <Settings className="h-4 w-4" />
             </button>
           </div>
         </div>

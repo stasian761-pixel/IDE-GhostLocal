@@ -54,10 +54,17 @@ VRAM-БЮДЖЕТ AMD RX 580 (8 192 МБ)
 
 ## 4. Правила Win32 JobObject и Sidecar Lifecycle
 
-1. **Обязательная регистрация в JobObject:** Каждый дочерний процесс (llama-server, LSP, DAP, PTY) регистрируется в Win32 `JobObject` с флагом `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
-2. **Запрет процессов-зомби:** При штатном или аварийном закрытии LocalGhost IDE все дочерние процессы завершаются каскадом. Присутствие `llama-server.exe` в Task Manager после закрытия IDE — **BLOCKER**.
-3. **Health-check перед Ready:** Ядро IDE опрашивает `GET http://127.0.0.1:<PORT>/health` с таймаутом 30 с перед переключением UI в состояние Ready.
+1. **Трехпуловая изоляция Win32 JobObject:** Каждый дочерний процесс регистрируется в профильном Win32 `JobObject` с обязательным флагом `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`:
+   - **`Job_Core_Inference` (`Win32JobSupervisor`):** `llama-server.exe` и встроенный ConPTY-терминал. **Запрещено** вешать жёсткий `JOB_OBJECT_LIMIT_PROCESS_MEMORY` на этот пул, чтобы не принудительно убивать локальную LLM при загрузке весов/контекста.
+   - **`Job_Workers_LSP`:** языковые серверы (`rust-analyzer`, `tsserver`, `pyright`). Обязательный лимит памяти `JOB_OBJECT_LIMIT_PROCESS_MEMORY = 2048 МБ`.
+   - **`Job_Workers_Aux`:** локальные Stdio MCP-серверы и адаптеры отладки DAP. Обязательный лимит памяти `JOB_OBJECT_LIMIT_PROCESS_MEMORY = 1024 МБ`.
+2. **Запрет процессов-зомби:** При штатном или аварийном закрытии LocalGhost IDE все дочерние процессы всех трех пулов завершаются каскадом. Присутствие `llama-server.exe`, LSP или MCP в Task Manager после закрытия IDE — **BLOCKER**.
+3. **Health-check перед Ready:** Ядро IDE опрашивает `GET http://127.0.0.1:<PORT>/health` с таймаутом 45 с перед переключением UI в состояние Ready.
 4. **Graceful Shutdown при Hot-Swap:** Сначала `SIGTERM` текущему процессу → подтверждение завершения → запуск нового `llama-server`.
+5. **Автоматический запуск модели при старте IDE (Zero-Click Auto-Bootstrap — ОБЯЗАТЕЛЬНОЕ ПРАВИЛО):**
+   - Актуальный бинарник `llama-server.exe` (официальная сборка `llama.cpp` Windows Vulkan x64, без AVX-512) и все его `.dll` ОБЯЗАНЫ находиться в `app/src-tauri/bin/` и включаться в `bundle.resources` (`tauri.conf.json`).
+   - При каждом запуске IDE ядро (`lib.rs` → `ModelHotSwapDispatcher::auto_bootstrap_active_model`) ОБЯЗАНО автоматически в фоне поднимать `llama-server.exe` под Win32 `JobObject` для активной локальной `.gguf` модели (или первой существующей на диске `.gguf` модели из реестра), без каких-либо ручных действий пользователя.
+   - При запуске `llama-server.exe` рабочая директория процесса (`current_dir`) устанавливается на папку бинарника, чтобы гарантированно подхватывались Vulkan `.dll`.
 
 ---
 

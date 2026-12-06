@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,6 +7,87 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::supervisor::job_object::Win32JobSupervisor;
+
+/// Returns the expected default folder path where the user can place `llama-server.exe`.
+pub fn default_expected_binary_hint() -> String {
+    let bin_name = if cfg!(target_os = "windows") {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            return PathBuf::from(appdata)
+                .join("LocalGhost")
+                .join("bin")
+                .join(bin_name)
+                .to_string_lossy()
+                .to_string();
+        }
+    }
+    format!("bin/{bin_name}")
+}
+
+/// Resolves the `llama-server` executable across configured, app-local, dev, and PATH locations.
+pub fn resolve_llama_server_binary(configured_path: &str) -> Option<PathBuf> {
+    let trimmed = configured_path.trim();
+    if !trimmed.is_empty() {
+        let direct = PathBuf::from(trimmed);
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+
+    let bin_name = if cfg!(target_os = "windows") {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for _ in 0..5 {
+            let Some(dir) = cur else {
+                break;
+            };
+            candidates.push(dir.join("bin").join(bin_name));
+            candidates.push(dir.join(bin_name));
+            cur = dir.parent();
+        }
+    }
+
+    for env_key in ["APPDATA", "LOCALAPPDATA"] {
+        if let Ok(base) = std::env::var(env_key) {
+            if !base.trim().is_empty() {
+                candidates.push(
+                    PathBuf::from(base)
+                        .join("LocalGhost")
+                        .join("bin")
+                        .join(bin_name),
+                );
+            }
+        }
+    }
+
+    candidates.push(PathBuf::from("bin").join(bin_name));
+    candidates.push(PathBuf::from("src-tauri").join("bin").join(bin_name));
+
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
 
 /// Configuration for the llama-server.exe Vulkan 1.3 sidecar on AMD Radeon RX 580 (8GB).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,7 +145,6 @@ impl LlamaServerConfig {
             "--cache-type-v".to_string(),
             self.cache_type_v.clone(),
             "--cont-batching".to_string(),
-            "--no-mmap".to_string(),
         ]
     }
 }
@@ -134,8 +215,19 @@ impl LlamaSidecarSupervisor {
         // Terminate any existing instance first
         self.terminate_sidecar().await?;
 
+        let resolved_bin = resolve_llama_server_binary(&config.binary_path).ok_or_else(|| {
+            format!(
+                "Бинарник llama-server не найден ('{}'). Поместите его в {}",
+                config.binary_path,
+                default_expected_binary_hint()
+            )
+        })?;
+
         let args = config.build_args();
-        let mut cmd = Command::new(&config.binary_path);
+        let mut cmd = Command::new(&resolved_bin);
+        if let Some(bin_dir) = resolved_bin.parent() {
+            cmd.current_dir(bin_dir);
+        }
         cmd.args(&args)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -149,7 +241,7 @@ impl LlamaSidecarSupervisor {
         let child = cmd.spawn().map_err(|e| {
             format!(
                 "Failed to execute sidecar binary '{}': {e}",
-                config.binary_path
+                resolved_bin.display()
             )
         })?;
 
@@ -167,8 +259,8 @@ impl LlamaSidecarSupervisor {
         }
         self.is_running.store(true, Ordering::SeqCst);
 
-        // Await server readiness
-        if let Err(e) = self.wait_for_health(Duration::from_secs(15)).await {
+        // Await server readiness (cold 7B/14B GGUF load on RX 580 Vulkan can take up to ~45s)
+        if let Err(e) = self.wait_for_health(Duration::from_secs(45)).await {
             self.terminate_sidecar().await?;
             return Err(e);
         }
@@ -238,6 +330,32 @@ impl LlamaSidecarSupervisor {
         self.spawn_sidecar().await
     }
 
+    /// Probes whether an OpenAI-compatible local inference server is responding on the configured
+    /// port (default 11434) or standard `llama-server` fallback port (8080).
+    pub async fn probe_live_endpoint(&self) -> Option<(String, u16)> {
+        let cfg = self.config.lock().await.clone();
+        let mut endpoints = vec![(cfg.host.clone(), cfg.port)];
+        if cfg.port != 8080 {
+            endpoints.push(("127.0.0.1".to_string(), 8080));
+        }
+        let probe_client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(800))
+            .build()
+            .ok()?;
+
+        for (host, port) in endpoints {
+            for path in ["/health", "/v1/models"] {
+                let url = format!("http://{host}:{port}{path}");
+                if let Ok(resp) = probe_client.get(&url).send().await {
+                    if resp.status().is_success() {
+                        return Some((host, port));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Safely terminates the running sidecar process.
     pub async fn terminate_sidecar(&self) -> Result<(), String> {
         let mut lock = self.child_process.lock().await;
@@ -246,5 +364,26 @@ impl LlamaSidecarSupervisor {
         }
         self.is_running.store(false, Ordering::SeqCst);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_llama_server_binary_finds_existing_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake_bin = dir.path().join("llama-server.exe");
+        std::fs::write(&fake_bin, b"stub").expect("write stub bin");
+
+        let resolved = resolve_llama_server_binary(&fake_bin.to_string_lossy());
+        assert_eq!(resolved, Some(fake_bin));
+    }
+
+    #[test]
+    fn test_default_expected_binary_hint_is_non_empty() {
+        let hint = default_expected_binary_hint();
+        assert!(hint.contains("llama-server"));
     }
 }
