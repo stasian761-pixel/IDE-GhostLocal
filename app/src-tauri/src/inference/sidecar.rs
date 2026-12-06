@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -136,8 +138,14 @@ impl LlamaServerConfig {
             self.n_gpu_layers.to_string(),
             "-c".to_string(),
             self.ctx_size.to_string(),
+            "-np".to_string(),
+            "1".to_string(),
             "-b".to_string(),
             self.batch_size.to_string(),
+            "-ub".to_string(),
+            "256".to_string(),
+            "-fa".to_string(),
+            "on".to_string(),
             "-t".to_string(),
             self.threads.to_string(),
             "--cache-type-k".to_string(),
@@ -165,6 +173,7 @@ pub struct LlamaSidecarStatus {
 pub struct LlamaSidecarSupervisor {
     config: Mutex<LlamaServerConfig>,
     child_process: Arc<Mutex<Option<Child>>>,
+    last_stderr: Arc<Mutex<VecDeque<String>>>,
     is_running: Arc<AtomicBool>,
     job_supervisor: Option<Arc<Win32JobSupervisor>>,
     client: reqwest::Client,
@@ -177,13 +186,14 @@ impl LlamaSidecarSupervisor {
         job_supervisor: Option<Arc<Win32JobSupervisor>>,
     ) -> Result<Self, String> {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(2))
             .build()
             .map_err(|e| format!("Failed to create reqwest client: {e}"))?;
 
         Ok(Self {
             config: Mutex::new(config),
             child_process: Arc::new(Mutex::new(None)),
+            last_stderr: Arc::new(Mutex::new(VecDeque::with_capacity(25))),
             is_running: Arc::new(AtomicBool::new(false)),
             job_supervisor,
             client,
@@ -229,7 +239,7 @@ impl LlamaSidecarSupervisor {
             cmd.current_dir(bin_dir);
         }
         cmd.args(&args)
-            .stdout(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
 
         #[cfg(target_os = "windows")]
@@ -238,12 +248,36 @@ impl LlamaSidecarSupervisor {
             cmd.creation_flags(0x08000000);
         }
 
-        let child = cmd.spawn().map_err(|e| {
+        let mut child = cmd.spawn().map_err(|e| {
             format!(
                 "Failed to execute sidecar binary '{}': {e}",
                 resolved_bin.display()
             )
         })?;
+
+        // Drain stderr in background to prevent Windows 4KB pipe buffer deadlock
+        // and retain the tail for instant crash diagnostics.
+        {
+            let mut log_buf = self.last_stderr.lock().await;
+            log_buf.clear();
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let log_buf = Arc::clone(&self.last_stderr);
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim().to_string();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let mut guard = log_buf.lock().await;
+                    if guard.len() >= 25 {
+                        guard.pop_front();
+                    }
+                    guard.push_back(trimmed);
+                }
+            });
+        }
 
         // Assign child process handle to Win32 JobObject
         if let Some(ref supervisor) = self.job_supervisor {
@@ -259,8 +293,9 @@ impl LlamaSidecarSupervisor {
         }
         self.is_running.store(true, Ordering::SeqCst);
 
-        // Await server readiness (cold 7B/14B GGUF load on RX 580 Vulkan can take up to ~45s)
-        if let Err(e) = self.wait_for_health(Duration::from_secs(45)).await {
+        // Await server readiness (cold 8GB+ GGUF read from HDD/SSD can take up to 90s;
+        // premature process exits fail immediately via try_wait() inside wait_for_health).
+        if let Err(e) = self.wait_for_health(Duration::from_secs(90)).await {
             self.terminate_sidecar().await?;
             return Err(e);
         }
@@ -268,13 +303,48 @@ impl LlamaSidecarSupervisor {
         Ok(())
     }
 
-    /// Polls `/health` endpoint until success or timeout.
+    /// Formats the recent stderr tail for concise error reporting.
+    async fn format_stderr_tail(&self, max_lines: usize) -> String {
+        let guard = self.last_stderr.lock().await;
+        let skip = guard.len().saturating_sub(max_lines);
+        guard
+            .iter()
+            .skip(skip)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    /// Polls `/health` endpoint until success, premature process exit, or timeout.
     pub async fn wait_for_health(&self, timeout: Duration) -> Result<(), String> {
         let config = self.config.lock().await.clone();
         let url = format!("http://{}:{}/health", config.host, config.port);
         let start = std::time::Instant::now();
 
         while start.elapsed() < timeout {
+            // Fail fast if llama-server exited prematurely (e.g. Vulkan OOM or invalid flag)
+            let exited_status = {
+                let mut lock = self.child_process.lock().await;
+                if let Some(child) = lock.as_mut() {
+                    child.try_wait().ok().flatten()
+                } else {
+                    None
+                }
+            };
+            if let Some(status) = exited_status {
+                // Give stderr drainer a moment to flush final error lines
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let tail = self.format_stderr_tail(5).await;
+                let detail = if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {tail}")
+                };
+                return Err(format!(
+                    "Процесс llama-server завершился аварийно (код: {status}){detail}"
+                ));
+            }
+
             if let Ok(res) = self.client.get(&url).send().await {
                 if res.status().is_success() {
                     if let Ok(body) = res.text().await {
@@ -287,8 +357,14 @@ impl LlamaSidecarSupervisor {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
 
+        let tail = self.format_stderr_tail(3).await;
+        let detail = if tail.is_empty() {
+            String::new()
+        } else {
+            format!(" (последний лог: {tail})")
+        };
         Err(format!(
-            "Health check timeout ({:.1}s) for {url}",
+            "Health check timeout ({:.1}s) for {url}{detail}",
             timeout.as_secs_f64()
         ))
     }
@@ -385,5 +461,14 @@ mod tests {
     fn test_default_expected_binary_hint_is_non_empty() {
         let hint = default_expected_binary_hint();
         assert!(hint.contains("llama-server"));
+    }
+
+    #[test]
+    fn test_build_args_includes_single_slot_and_flash_attention() {
+        let cfg = LlamaServerConfig::default();
+        let args = cfg.build_args();
+        assert!(args.windows(2).any(|w| w == ["-np", "1"]));
+        assert!(args.windows(2).any(|w| w == ["-ub", "256"]));
+        assert!(args.windows(2).any(|w| w == ["-fa", "on"]));
     }
 }

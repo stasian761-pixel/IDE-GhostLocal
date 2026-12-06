@@ -115,8 +115,13 @@ pub async fn resolve_invoked_customizations(
         return Vec::new();
     };
 
+    const MAX_TOTAL_CUSTOMIZATION_CHARS: usize = 3600;
+    const MAX_PER_SKILL_CHARS: usize = 2200;
+    const MAX_PER_RULE_CHARS: usize = 800;
+
     let mut resolved = Vec::new();
     let mut seen_paths = std::collections::HashSet::new();
+    let mut total_chars = 0usize;
 
     let all_items = registry
         .skills_and_rules
@@ -124,6 +129,9 @@ pub async fn resolve_invoked_customizations(
         .chain(registry.custom_agents.iter());
 
     for token in &slash_tokens {
+        if total_chars >= MAX_TOTAL_CUSTOMIZATION_CHARS {
+            break;
+        }
         let cmd_with_slash = format!("/{token}");
         for item in all_items.clone() {
             let item_cmd = item.command.to_ascii_lowercase();
@@ -136,12 +144,18 @@ pub async fn resolve_invoked_customizations(
                         .and_then(|p| fs::read_to_string(p).ok())
                         .or_else(|| fs::read_to_string(&item.path).ok());
                     if let Some(raw) = content_opt {
-                        resolved.push(ResolvedCustomization {
-                            command: item.command.clone(),
-                            name: item.name.clone(),
-                            kind: item.kind.clone(),
-                            content: truncate_chars(&raw, 2800),
-                        });
+                        let remaining = MAX_TOTAL_CUSTOMIZATION_CHARS.saturating_sub(total_chars);
+                        let cap = MAX_PER_SKILL_CHARS.min(remaining);
+                        if cap >= 200 {
+                            let content = truncate_chars(&raw, cap);
+                            total_chars += content.chars().count();
+                            resolved.push(ResolvedCustomization {
+                                command: item.command.clone(),
+                                name: item.name.clone(),
+                                kind: item.kind.clone(),
+                                content,
+                            });
+                        }
                     }
                 }
                 break;
@@ -156,6 +170,9 @@ pub async fn resolve_invoked_customizations(
             .iter()
             .filter(|i| i.kind == "rule")
         {
+            if added_rules >= 3 || total_chars >= MAX_TOTAL_CUSTOMIZATION_CHARS {
+                break;
+            }
             let matches_specific = specific_rule_queries.is_empty()
                 || specific_rule_queries
                     .iter()
@@ -163,18 +180,21 @@ pub async fn resolve_invoked_customizations(
             if !matches_specific {
                 continue;
             }
-            if added_rules >= 3 {
-                break;
-            }
             if seen_paths.insert(item.path.clone()) {
                 if let Ok(raw) = fs::read_to_string(&item.path) {
-                    resolved.push(ResolvedCustomization {
-                        command: "@rules:".to_string(),
-                        name: item.name.clone(),
-                        kind: "rule".to_string(),
-                        content: truncate_chars(&raw, 1200),
-                    });
-                    added_rules += 1;
+                    let remaining = MAX_TOTAL_CUSTOMIZATION_CHARS.saturating_sub(total_chars);
+                    let cap = MAX_PER_RULE_CHARS.min(remaining);
+                    if cap >= 200 {
+                        let content = truncate_chars(&raw, cap);
+                        total_chars += content.chars().count();
+                        resolved.push(ResolvedCustomization {
+                            command: "@rules:".to_string(),
+                            name: item.name.clone(),
+                            kind: "rule".to_string(),
+                            content,
+                        });
+                        added_rules += 1;
+                    }
                 }
             }
         }

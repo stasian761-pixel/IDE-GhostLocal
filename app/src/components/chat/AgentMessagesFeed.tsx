@@ -24,6 +24,41 @@ interface AgentMessagesFeedProps {
   messages: AgentMessage[];
 }
 
+/**
+ * Strips raw internal LLM tool-call XML tags (`<write_file>`, `<create_dir>`, `<delete_file>`,
+ * `<read_file>`, `<list_dir>`) — including attribute-form or unclosed streaming tags — so the
+ * user never sees raw XML markup or duplicated file bodies in the chat feed.
+ */
+export function sanitizeToolTagsForDisplay(raw: string): string {
+  const hasBackendSummary = raw.includes('Выполненные действия в проекте');
+  const formatPlaceholder = (rawPath: string): string => {
+    if (hasBackendSummary) return '';
+    const fileName = rawPath.split(/[/\\]/).pop() || rawPath;
+    return `\n\n📝 *Запись файла \`${fileName}\` в проект...*\n`;
+  };
+
+  let out = raw;
+  // 1. Standard closed `<write_file path="...">...</write_file>`
+  out = out.replace(
+    /<write_file\s+(?:path|file_path|filename)=["']([^"']+)["'][^>]*>[\s\S]*?<\/write_file>/gi,
+    (_m, p: string) => formatPlaceholder(p),
+  );
+  // 2. Self-closing `<write_file path="..." content="..." />`
+  out = out.replace(
+    /<write_file\s+(?:path|file_path|filename)=["']([^"']+)["'][\s\S]*?\/>/gi,
+    (_m, p: string) => formatPlaceholder(p),
+  );
+  // 3. Unclosed streaming or malformed `<write_file path="..." ...` up to backend summary or end
+  out = out.replace(
+    /<write_file\s+(?:path|file_path|filename)=["']([^"']+)["'][\s\S]*?(?=\n---\n\*\*Выполненные действия в проекте|$)/gi,
+    (_m, p: string) => formatPlaceholder(p),
+  );
+  // 4. Other internal tool tags
+  out = out.replace(/<(?:create_dir|delete_file|read_file|list_dir)\s+[^>]*\/?>/gi, '');
+
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -336,6 +371,9 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
           }
         }
         const isThinkingOpen = expandedThinking[msg.id] ?? isThinkingStreaming;
+        if (isAssistantOrSystem) {
+          mainContent = sanitizeToolTagsForDisplay(mainContent);
+        }
 
         // Format duration for "Worked for Xs" (Antigravity reference Screenshots 2 & 3)
         const durationSec = msg.testReport?.executionTimeMs

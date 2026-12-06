@@ -442,9 +442,16 @@ pub fn build_chat_messages_payload(
         };
         let content = censor_secrets(without_think.trim());
         if !content.is_empty() {
+            // Cap individual historical turn to 1200 chars so long past replies never blow n_ctx
+            let bounded_content = if content.chars().count() > 1200 {
+                let head: String = content.chars().take(1200).collect();
+                format!("{head}…")
+            } else {
+                content
+            };
             messages.push(serde_json::json!({
                 "role": role,
-                "content": content,
+                "content": bounded_content,
             }));
         }
     }
@@ -747,7 +754,13 @@ where
 {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(120))
+        // Use per-chunk idle read_timeout instead of a total request timeout so long
+        // Qwen3 <think> + detailed responses at 7-15 t/s never abort at 120s with
+        // "error decoding response body".
+        .read_timeout(Duration::from_secs(120))
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
         .build()
         .map_err(|e| format!("Ошибка инициализации HTTP-клиента: {e}"))?;
 
@@ -772,11 +785,17 @@ where
         .map_err(|e| format!("Не удалось подключиться к llama-server ({url}): {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!(
-            "llama-server вернул HTTP {}: {}",
-            resp.status(),
-            resp.status().canonical_reason().unwrap_or("")
-        ));
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let clean_body = body.trim();
+        let detail = if clean_body.is_empty() {
+            status.canonical_reason().unwrap_or("").to_string()
+        } else {
+            let mut chars = clean_body.chars();
+            let head: String = chars.by_ref().take(320).collect();
+            head
+        };
+        return Err(format!("llama-server вернул HTTP {status}: {detail}"));
     }
 
     let content_type = resp
@@ -969,7 +988,15 @@ async fn run_conversational_chat(
             context_blocks.join("\n\n")
         )
     };
-    let mut messages = build_chat_messages_payload(&system_prompt, history, &llm_user_prompt);
+    // When a /skill is invoked, bound recent history to last 6 turns (Working Memory anchor
+    // already preserves earlier goal & files) to stay safely inside 4k/8k llama-server context.
+    let bounded_history = if !invoked_customizations.is_empty() && history.len() > 6 {
+        &history[history.len() - 6..]
+    } else {
+        history
+    };
+    let mut messages =
+        build_chat_messages_payload(&system_prompt, bounded_history, &llm_user_prompt);
 
     let base_sampling = match (&qwen_runtime, allow_file_mutations) {
         (Some(bundle), true) => bundle.coding_sampling.clone(),
@@ -1007,6 +1034,56 @@ async fn run_conversational_chat(
         },
     )
     .await;
+
+    // Auto-recover from HTTP 400 context-size overflow by compacting history + max_tokens and retrying once
+    if let Err(ref err_msg) = result {
+        let lower_err = err_msg.to_ascii_lowercase();
+        let is_ctx_overflow = lower_err.contains("400")
+            && (lower_err.contains("context")
+                || lower_err.contains("exceed")
+                || lower_err.contains("n_ctx"));
+        if is_ctx_overflow && !cancel_flag.load(Ordering::SeqCst) {
+            let compact_history = if history.len() > 2 {
+                &history[history.len() - 2..]
+            } else {
+                history
+            };
+            let compact_system = build_assistant_system_prompt(
+                project_path,
+                turbo_enabled,
+                allow_file_mutations,
+                active_model_name.as_deref(),
+                &invoked_customizations,
+                None, // Drop 1126-token static router on emergency retry to guarantee fit
+                None,
+            );
+            let compact_messages =
+                build_chat_messages_payload(&compact_system, compact_history, &llm_user_prompt);
+            let mut compact_sampling = sampling.clone();
+            compact_sampling.max_tokens = 1536;
+            messages = compact_messages.clone();
+            result = stream_local_llama_chat(
+                &endpoint.0,
+                endpoint.1,
+                compact_messages,
+                &compact_sampling,
+                cancel_flag,
+                |delta| {
+                    let _ = channel.send(PipelineStepUpdate {
+                        session_id: session_id.to_string(),
+                        current_iteration: 0,
+                        status: PipelineStatus::CoderGenerating,
+                        active_role: SubagentRole::Assistant,
+                        stream_delta: Some(delta.to_string()),
+                        test_report: None,
+                        patch_diff: None,
+                        explanation: None,
+                    });
+                },
+            )
+            .await;
+        }
+    }
 
     // 2. Bounded ReAct Inspection Pass: if the model asked to read/list local files
     // (`<read_file path="..." />` / `<list_dir path="..." />`), execute locally and run follow-up turn!
@@ -1092,7 +1169,10 @@ async fn run_conversational_chat(
                             }
                             let written_files: Vec<String> = results
                                 .iter()
-                                .filter(|r| r.success && r.action == "write_file")
+                                .filter(|r| {
+                                    r.success
+                                        && (r.action == "write_file" || r.action == "create_dir")
+                                })
                                 .map(|r| r.absolute_path.clone())
                                 .collect();
                             if !written_files.is_empty() {
@@ -1120,7 +1200,7 @@ async fn run_conversational_chat(
                 current_iteration: 0,
                 status: PipelineStatus::Idle,
                 active_role: SubagentRole::Assistant,
-                stream_delta: Some(format!("⚠️ **Ошибка локальной модели:** {err}")),
+                stream_delta: Some(format!("\n\n⚠️ **Ошибка локальной модели:** {err}")),
                 test_report: None,
                 patch_diff: None,
                 explanation: Some(err),
@@ -1264,12 +1344,15 @@ fn build_assistant_system_prompt(
         "{core_mindset}\n\n\
          РЕЖИМ TURBO (план подтверждён — можно создавать и изменять файлы проекта). {workspace_info}\n\
          У ТЕБЯ ЕСТЬ ПРЯМОЙ ДОСТУП К СОЗДАНИЮ И ИЗМЕНЕНИЮ ОБЫЧНЫХ ФАЙЛОВ В ОТКРЫТОМ ПРОЕКТЕ.\n\
-         НИКОГДА не говори «я не могу создавать файлы». Создавай/изменяй нужные файлы тегом:\n\
+         НИКОГДА не говори «я не могу создавать файлы». Создавай/изменяй нужные файлы СТРОГО таким тегом (НЕ используй атрибут content=\"...\" и НЕ пиши абсолютные пути вида C:\\ или K:\\):\n\
          <write_file path=\"относительный/путь/файл.ext\">\n\
          полное содержимое файла\n\
          </write_file>\n\
          Чтобы создать папку: <create_dir path=\"папка/подпапка\" />\n\
-         Если пользователь пишет «в этой папке» / «в корне», указывай путь в корне проекта (например `hello.py`), а не внутри случайной подпапки.\n\n\
+         Если пользователь пишет «в этой папке» / «в корне», указывай путь в корне проекта (например `skill.md`), а не внутри случайной подпапки.\n\
+         СТРОГОЕ СОБЛЮДЕНИЕ ФОРМАТА ПОЛЬЗОВАТЕЛЯ:\n\
+         - Если пользователь просит ТОЛЬКО Markdown (`.md`, скилл, документацию) — создавай ТОЛЬКО `.md` файл с чёткими инструкциями в Markdown, БЕЗ лишних `.js`/`.ts`/`.py` файлов и БЕЗ навязанных кусков кода на JavaScript/Python, если пользователь не просил код.\n\
+         - Не дублируй содержимое файла текстом в чате: после закрывающего `</write_file>` напиши 1–2 предложения, какой файл создан.\n\n\
          КРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ TURBO-РЕЖИМА (CRITICAL INFRASTRUCTURE GATE):\n\
          Любые действия, которые могут повредить или удалить критическую инфраструктуру проекта \
          (удаление файлов, перезапись конфигов package.json/Cargo.toml/tauri.conf.json/tsconfig.json, БД, миграций, .env, правил Rules/.agents, CI/CD) \

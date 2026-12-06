@@ -1,3 +1,4 @@
+import { type UnlistenFn, listen } from '@tauri-apps/api/event';
 import {
   ArrowLeft,
   BookOpen,
@@ -167,6 +168,55 @@ export const MainWorkspace: React.FC = () => {
       void useGitStore.getState().fetchGitInfo(targetPath);
     }
   }, [activeProjectPath, projectPath, setProjectPath, loadDirectoryTree]);
+
+  // Auto-refresh File Explorer and auto-open newly created/updated files in Monaco Editor
+  // whenever the autonomous AI agent writes files into the workspace.
+  useEffect(() => {
+    let active = true;
+    let unlisten: UnlistenFn | null = null;
+
+    void listen<string[]>('workspace:files-changed', async (event) => {
+      if (!active) return;
+      const changedPaths = Array.isArray(event.payload) ? event.payload : [];
+      const ws = useWorkspaceStore.getState();
+      const targetRoot = ws.projectPath || useAppStore.getState().activeProjectPath;
+      if (targetRoot) {
+        await ws.loadDirectoryTree(targetRoot);
+        void useGitStore.getState().loadRepoStatus(targetRoot);
+      }
+      await ws.reloadOpenTabs();
+
+      // Auto-open newly written files in Monaco Editor so the user immediately sees them
+      const filePaths = changedPaths.filter((p) => {
+        const name = p.split(/[/\\]/).pop() || '';
+        return name.includes('.') || !p.endsWith('/');
+      });
+      for (const filePath of filePaths.slice(0, 3)) {
+        try {
+          await useWorkspaceStore.getState().openFile(filePath);
+        } catch {
+          // Skip directories or unreadable paths silently
+        }
+      }
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Running outside Tauri desktop runtime (e.g. Vitest jsdom)
+      });
+
+    return () => {
+      active = false;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, []);
 
   const isTimelineModalOpen = useTimelineStore((state) => state.historyModalOpen);
   const setTimelineModalOpen = useTimelineStore((state) => state.setHistoryModalOpen);

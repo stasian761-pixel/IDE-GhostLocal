@@ -224,12 +224,18 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
     blocks.join("\n\n")
 }
 
-/// Parses `<write_file path="...">...</write_file>`, `<create_dir path="..." />`,
+/// Parses `<write_file ...>`, `<create_dir path="..." />`,
 /// and `<delete_file path="..." />` tags from the LLM response.
+/// Resilient to real-world local LLM variations:
+/// 1) Standard `<write_file path="a.md">body</write_file>`
+/// 2) Attribute form `<write_file path="a.md" content="..." />` or unclosed `<write_file path="a.md" content="...`
+/// 3) Unclosed body `<write_file path="a.md">body` when the model omits `</write_file>`.
 pub fn parse_agent_tool_calls(response_text: &str) -> Vec<AgentToolCall> {
     let mut calls = Vec::new();
 
-    if let Ok(re_dir) = Regex::new(r#"(?is)<create_dir\s+path=["']([^"']+)["']\s*/?>"#) {
+    if let Ok(re_dir) =
+        Regex::new(r#"(?is)<create_dir\s+(?:path|file_path|dir)=["']([^"']+)["']\s*/?>"#)
+    {
         for cap in re_dir.captures_iter(response_text) {
             if let Some(p) = cap.get(1) {
                 calls.push(AgentToolCall::CreateDir {
@@ -239,12 +245,41 @@ pub fn parse_agent_tool_calls(response_text: &str) -> Vec<AgentToolCall> {
         }
     }
 
-    if let Ok(re_write) =
-        Regex::new(r#"(?is)<write_file\s+path=["']([^"']+)["']\s*>([\s\S]*?)</write_file>"#)
-    {
+    let mut matched_ranges: Vec<(usize, usize)> = Vec::new();
+
+    // 1. Standard closed `<write_file path="...">body</write_file>` (without `content=` attribute)
+    if let Ok(re_write) = Regex::new(
+        r#"(?is)<write_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s*>([\s\S]*?)</write_file>"#,
+    ) {
         for cap in re_write.captures_iter(response_text) {
-            if let (Some(p), Some(body)) = (cap.get(1), cap.get(2)) {
-                let cleaned = strip_leading_trailing_newline(body.as_str());
+            if let (Some(full), Some(p), Some(body)) = (cap.get(0), cap.get(1), cap.get(2)) {
+                matched_ranges.push((full.start(), full.end()));
+                calls.push(AgentToolCall::WriteFile {
+                    path: p.as_str().trim().to_string(),
+                    content: strip_leading_trailing_newline(body.as_str()),
+                });
+            }
+        }
+    }
+
+    // 2. Attribute form `<write_file path="..." content="..." />` (including unclosed multi-line)
+    if let Ok(re_attr_start) = Regex::new(
+        r#"(?is)<write_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s+content=(["'])"#,
+    ) {
+        for cap in re_attr_start.captures_iter(response_text) {
+            let (Some(full), Some(p), Some(quote_m)) = (cap.get(0), cap.get(1), cap.get(2)) else {
+                continue;
+            };
+            if is_inside_ranges(full.start(), &matched_ranges) {
+                continue;
+            }
+            let content_start = full.end();
+            let quote_char = quote_m.as_str();
+            let rest = &response_text[content_start..];
+            let (raw_body, consumed_len) = extract_attr_write_content(rest, quote_char);
+            let cleaned = normalize_attr_content(&raw_body);
+            if !cleaned.is_empty() {
+                matched_ranges.push((full.start(), content_start + consumed_len));
                 calls.push(AgentToolCall::WriteFile {
                     path: p.as_str().trim().to_string(),
                     content: cleaned,
@@ -253,7 +288,37 @@ pub fn parse_agent_tool_calls(response_text: &str) -> Vec<AgentToolCall> {
         }
     }
 
-    if let Ok(re_del) = Regex::new(r#"(?is)<delete_file\s+path=["']([^"']+)["']\s*/?>"#) {
+    // 3. Unclosed `<write_file path="...">body` fallback (when model omits `</write_file>`)
+    if let Ok(re_unclosed) =
+        Regex::new(r#"(?is)<write_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s*>"#)
+    {
+        for cap in re_unclosed.captures_iter(response_text) {
+            let (Some(full), Some(p)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            if is_inside_ranges(full.start(), &matched_ranges) {
+                continue;
+            }
+            let rest = &response_text[full.end()..];
+            let end_offset = rest
+                .find("<write_file")
+                .or_else(|| rest.find("<create_dir"))
+                .or_else(|| rest.find("<delete_file"))
+                .unwrap_or(rest.len());
+            let body = strip_leading_trailing_newline(&rest[..end_offset]);
+            if !body.is_empty() {
+                matched_ranges.push((full.start(), full.end() + end_offset));
+                calls.push(AgentToolCall::WriteFile {
+                    path: p.as_str().trim().to_string(),
+                    content: body,
+                });
+            }
+        }
+    }
+
+    if let Ok(re_del) =
+        Regex::new(r#"(?is)<delete_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s*/?>"#)
+    {
         for cap in re_del.captures_iter(response_text) {
             if let Some(p) = cap.get(1) {
                 calls.push(AgentToolCall::DeleteFile {
@@ -264,6 +329,49 @@ pub fn parse_agent_tool_calls(response_text: &str) -> Vec<AgentToolCall> {
     }
 
     calls
+}
+
+fn is_inside_ranges(pos: usize, ranges: &[(usize, usize)]) -> bool {
+    ranges.iter().any(|(s, e)| pos >= *s && pos < *e)
+}
+
+fn extract_attr_write_content(rest: &str, quote_char: &str) -> (String, usize) {
+    let close_patterns = [
+        format!("{quote_char}/>"),
+        format!("{quote_char} />"),
+        format!("{quote_char}></write_file>"),
+        format!("{quote_char}>"),
+    ];
+    for pat in &close_patterns {
+        if let Some(idx) = rest.find(pat) {
+            return (rest[..idx].to_string(), idx + pat.len());
+        }
+    }
+    // Unclosed attribute: take up to next tool tag or end of response, trimming trailing quote/tag
+    let end_idx = rest
+        .find("</write_file>")
+        .or_else(|| rest.find("<write_file"))
+        .unwrap_or(rest.len());
+    let raw = rest[..end_idx]
+        .trim_end()
+        .trim_end_matches("/>")
+        .trim_end_matches('>')
+        .trim_end_matches(quote_char);
+    (raw.to_string(), end_idx)
+}
+
+fn normalize_attr_content(raw: &str) -> String {
+    let trimmed = strip_leading_trailing_newline(raw);
+    // If model emitted single-line escaped `\n`, unescape it cleanly
+    if !trimmed.contains('\n') && trimmed.contains("\\n") {
+        trimmed
+            .replace("\\r\\n", "\n")
+            .replace("\\n", "\n")
+            .replace("\\t", "\t")
+            .replace("\\\"", "\"")
+    } else {
+        trimmed
+    }
 }
 
 fn strip_leading_trailing_newline(raw: &str) -> String {
@@ -278,13 +386,42 @@ fn strip_leading_trailing_newline(raw: &str) -> String {
     s.to_string()
 }
 
-/// Validates and resolves a relative path strictly inside `project_root` (Path Traversal Guard).
+/// Validates and resolves a path strictly inside `project_root` (Path Traversal Guard).
+/// Also safely normalizes an absolute path if (and ONLY if) it starts with `project_root`
+/// (e.g. `K:\test-git\skill.md` inside `K:\test-git` -> `skill.md`), while still strictly
+/// blocking any path outside `project_root`.
 pub fn resolve_safe_workspace_path(project_root: &Path, raw_rel: &str) -> Result<PathBuf, String> {
-    let trimmed = raw_rel.trim().replace('\\', "/");
+    let mut trimmed = raw_rel.trim().replace('\\', "/");
     if trimmed.is_empty() {
         return Err("Пустой путь файла".to_string());
     }
-    if trimmed.contains(':') || trimmed.starts_with('/') || trimmed.contains('\0') {
+    if trimmed.contains('\0') {
+        return Err(format!(
+            "PATH_TRAVERSAL_BLOCKED: недопустимый символ в пути '{raw_rel}'"
+        ));
+    }
+
+    // If the model supplied an absolute path pointing inside `project_root`, strip the root prefix
+    let root_norm = project_root
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    if !root_norm.is_empty() {
+        let root_prefix = format!("{root_norm}/");
+        let matches_root = if cfg!(target_os = "windows") {
+            trimmed
+                .to_ascii_lowercase()
+                .starts_with(&root_prefix.to_ascii_lowercase())
+        } else {
+            trimmed.starts_with(&root_prefix)
+        };
+        if matches_root {
+            trimmed = trimmed[root_prefix.len()..].to_string();
+        }
+    }
+
+    if trimmed.contains(':') || trimmed.starts_with('/') {
         return Err(format!(
             "PATH_TRAVERSAL_BLOCKED: запрещён абсолютный путь или недопустимый символ '{raw_rel}'"
         ));
@@ -623,5 +760,28 @@ print("Привет мир!")
         assert!(obs.contains("# Rust + Tauri Rules"));
         assert!(obs.contains("ДОСТУП ЗАПРЕЩЁН"));
         assert!(obs.contains("notes.md"));
+    }
+
+    #[test]
+    fn test_parse_write_file_attribute_syntax_and_absolute_path_inside_workspace() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let abs_inside = dir.path().join("skill-creator.md");
+        let llm_output = format!(
+            "Принято.\n<write_file path=\"{}\" content=\"# Skill: Tauri + Rust\n\n## Правила\n- Чистый Markdown",
+            abs_inside.display()
+        );
+
+        let calls = parse_agent_tool_calls(&llm_output);
+        assert_eq!(calls.len(), 1);
+        let results = execute_agent_tool_calls(dir.path(), &calls);
+        assert_eq!(results.len(), 1);
+        assert!(
+            results[0].success,
+            "expected success, got: {:?}",
+            results[0]
+        );
+        let content = fs::read_to_string(&abs_inside).expect("read created skill");
+        assert!(content.contains("# Skill: Tauri + Rust"));
+        assert!(content.contains("Чистый Markdown"));
     }
 }

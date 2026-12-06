@@ -400,7 +400,7 @@ impl ModelHotSwapDispatcher {
             host: "127.0.0.1".into(),
             port: 11434,
             n_gpu_layers: safe_gpu_layers,
-            ctx_size: target.context_length.clamp(2048, 8192),
+            ctx_size: target.context_length.clamp(4096, 8192),
             batch_size: 512,
             threads: 10,
             cache_type_k: "q8_0".into(),
@@ -512,7 +512,7 @@ impl ModelHotSwapDispatcher {
             host: "127.0.0.1".into(),
             port: 11434,
             n_gpu_layers: safe_gpu_layers,
-            ctx_size: target.context_length.clamp(2048, 8192),
+            ctx_size: target.context_length.clamp(4096, 8192),
             batch_size: 512,
             threads: 10,
             cache_type_k: "q8_0".into(),
@@ -574,6 +574,9 @@ pub fn compute_safe_hybrid_gpu_layers(
 }
 
 /// Pure testable helper for hybrid GPU/CPU offload layer sizing.
+/// With single-slot (`-np 1`) + Flash Attention (`-fa on`) + `q8_0` KV-cache, RX 580 (7500 MB budget)
+/// safely holds up to `6300 MB` of model weights (`1200 MB` reserved for KV-cache + DWM/Vulkan).
+/// Models fitting in VRAM receive `-ngl 99` so 36-layer models like Qwen3-8B never leave layers on CPU!
 pub fn compute_safe_hybrid_gpu_layers_from_size(
     file_mb: u64,
     requested_layers: u32,
@@ -582,12 +585,14 @@ pub fn compute_safe_hybrid_gpu_layers_from_size(
     if requested_layers == 0 || file_mb == 0 {
         return requested_layers;
     }
-    let safe_weights_budget_mb = vram_budget_mb.saturating_sub(1300).max(1024);
+    let safe_weights_budget_mb = vram_budget_mb.saturating_sub(1200).max(1024);
     if file_mb <= safe_weights_budget_mb {
-        return requested_layers;
+        return 99;
     }
-    let scaled = ((requested_layers as u64) * safe_weights_budget_mb) / file_mb;
-    (scaled as u32).clamp(12, requested_layers)
+    // Estimate total model layers when registry only stored default 28
+    let effective_total_layers = requested_layers.max(36);
+    let scaled = ((effective_total_layers as u64) * safe_weights_budget_mb) / file_mb;
+    (scaled as u32).clamp(12, effective_total_layers)
 }
 
 #[cfg(test)]
@@ -631,15 +636,16 @@ mod tests {
 
     #[test]
     fn test_compute_safe_hybrid_gpu_layers_prevents_oom_for_q8_and_14b_on_rx580() {
-        // 4.5 GB Q4_K_M fits 100% in 7500 MB VRAM budget (6200 MB weights headroom)
-        assert_eq!(compute_safe_hybrid_gpu_layers_from_size(4500, 28, 7500), 28);
+        // 4.5 GB Q4_K_M / 5.8 GB Q5_K_M fits 100% in 7500 MB VRAM -> offloads ALL layers (-ngl 99)
+        assert_eq!(compute_safe_hybrid_gpu_layers_from_size(4500, 28, 7500), 99);
+        assert_eq!(compute_safe_hybrid_gpu_layers_from_size(5800, 28, 7500), 99);
 
-        // 8.7 GB Qwen3-8B-Q8_0.gguf exceeds 6200 MB -> safely scales to hybrid GPU+CPU (~25 layers)
+        // 8.7 GB Qwen3-8B-Q8_0.gguf exceeds 6500 MB -> safely scales to hybrid GPU+CPU (~26 layers)
         let q8_layers = compute_safe_hybrid_gpu_layers_from_size(8700, 36, 7500);
-        assert!(q8_layers >= 12 && q8_layers < 36, "got {q8_layers}");
+        assert!(q8_layers >= 22 && q8_layers < 36, "got {q8_layers}");
 
         // 9.0 GB 14B Q4_K_M -> safely scales to hybrid GPU+CPU
         let b14_layers = compute_safe_hybrid_gpu_layers_from_size(9000, 48, 7500);
-        assert!(b14_layers >= 12 && b14_layers < 48, "got {b14_layers}");
+        assert!(b14_layers >= 24 && b14_layers < 48, "got {b14_layers}");
     }
 }

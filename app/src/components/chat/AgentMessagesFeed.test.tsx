@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentMessage } from '../../core/ipc/types';
 import { useChatStore } from '../../stores/chatStore';
-import { AgentMessagesFeed } from './AgentMessagesFeed';
+import { AgentMessagesFeed, sanitizeToolTagsForDisplay } from './AgentMessagesFeed';
 
 describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
   beforeEach(() => {
@@ -193,5 +193,24 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     const sideTab = openTabs.find((t) => t.tabType === 'side-question');
     expect(sideTab).toBeDefined();
     expect(sideTab?.initialQuote).toBe('cargo test --test customizations_test');
+  });
+
+  it('sanitizeToolTagsForDisplay strips raw <write_file> tags (standard, attribute, and unclosed) from chat', () => {
+    const rawWithBackendSummary = [
+      'Принято. Скилл готов.',
+      '<write_file path="K:\\test-git\\skill-creator.md" content="# Skill\nOnly markdown',
+      '\n---\n**Выполненные действия в проекте:**\n- ✅ Создан файл `skill-creator.md` (120 байт)',
+    ].join('\n');
+
+    const cleaned = sanitizeToolTagsForDisplay(rawWithBackendSummary);
+    expect(cleaned).not.toContain('<write_file');
+    expect(cleaned).not.toContain('content="# Skill');
+    expect(cleaned).toContain('Принято. Скилл готов.');
+    expect(cleaned).toContain('Создан файл `skill-creator.md`');
+
+    const streamingRaw = 'Создаю файл:\n<write_file path="skill.md">\n# Заголовок';
+    const cleanedStreaming = sanitizeToolTagsForDisplay(streamingRaw);
+    expect(cleanedStreaming).not.toContain('<write_file');
+    expect(cleanedStreaming).toContain('skill.md');
   });
 });
