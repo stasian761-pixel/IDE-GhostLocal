@@ -1,6 +1,6 @@
 # [FEAT-SCR01-002] Аппаратный статус-монитор и автозагрузка AI (Hardware Status & Model Autoloader)
 
-> **Статус / Status:** Approved for V1 MVP  
+> **Статус / Status:** ✅ DEV_VERIFIED (Live PDH VRAM + sysinfo CPU/RAM Polling + Zero-Click Auto-Bootstrap)  
 > **Навигационная цепочка:** [SCR-01: Welcome Screen](../../Screens/SCR-01-welcome-screen.md) → **FEAT-SCR01-002** → [SCR-05: Hardware Auto-Tuner](../../Screens/SCR-05-hardware-auto-tuner.md)  
 > **Трассировка / Traceability:** REQ-HW-001 (Killer Feature #1: Hardware Auto-Tuner) / [SCR-01](../../Screens/SCR-01-welcome-screen.md) / [stack.md](../../Develop/Stack/stack.md)  
 
@@ -42,11 +42,11 @@
 
 ## 4. Критерии приемки (Acceptance Criteria)
 
-- [ ] **AC-1 (Производительность / Скорость):** Опрос параметров GPU RX 580 и CPU Xeon через Vulkan/D3D завершается за $\le 100$ мс без блокировки UI-потока.
-- [ ] **AC-2 (100% Offline-First / Автономность):** Процесс `llama-server.exe` стартует на loopback `127.0.0.1` со 100% изоляцией от интернета.
-- [ ] **AC-3 (Корректность данных и дефолты):** По умолчанию выставляются флаги оптимизации под RX 580 (`-ngl 99`, `-fa`, `--ubatch-size 256`, `--cache-type-k q8_0`, `--cache-type-v q8_0`, `-c 16384`, `-t 8`).
-- [ ] **AC-4 (Идемпотентность и безопасность):** Дочерний процесс sidecar принудительно завершается при закрытии IDE, исключая утечки VRAM и зомби-процессы.
-- [ ] **AC-5 (Обработка ошибок и Recovery):** При сбое драйвера Vulkan активируется переход в CPU Fallback (AVX2), а при отсутствии весов — баннер перехода в [SCR-11](../../Screens/SCR-11-model-hub.md).
+- [x] **AC-1 (Производительность / Скорость):** Опрос параметров GPU RX 580 (реальная занятая видеопамять через Windows PDH `\GPU Adapter Memory(*)\Dedicated Usage`) и CPU/RAM (`sysinfo::System`) выполняется за $\le 100$ мс с живым обновлением раз в 2.5 с без блокировки UI-потока.
+- [x] **AC-2 (100% Offline-First / Автономность):** Процесс `llama-server.exe` стартует автоматически (`auto_bootstrap_active_model`) на loopback `127.0.0.1` со 100% изоляцией от интернета.
+- [x] **AC-3 (Корректность данных и гибридный дефолт):** Для 7B Q4 моделей выставляется 100% оффлоад в GPU, а для крупных моделей (`Qwen3-8B-Q8_0.gguf`, `14B`) `compute_safe_hybrid_gpu_layers()` автоматически вычисляет безопасный гибридный GPU+CPU оффлоад с резервом 1300 МБ под KV-кэш `q8_0`.
+- [x] **AC-4 (Идемпотентность и безопасность):** Дочерний процесс sidecar принудительно завершается через Win32 JobObject при закрытии IDE, исключая утечки VRAM и зомби-процессы.
+- [x] **AC-5 (Обработка ошибок и Recovery):** При сбое драйвера Vulkan активируется переход в CPU Fallback (AVX2), а при отсутствии весов — баннер перехода в [SCR-11](../../Screens/SCR-11-model-hub.md).
 
 ---
 
