@@ -237,4 +237,70 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     expect(screen.getByText('Готово, файл создан!')).toBeInTheDocument();
     expect(screen.queryByText(/<\/think>/)).not.toBeInTheDocument();
   });
+
+  it('splits on the LAST </think> even when model quotes <think>...</think> inside thoughts', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'msg-nested-think',
+        sessionId: 's-7',
+        role: 'assistant',
+        content:
+          '<think>Следую правилу `<think>...</think>` на русском.\nТеперь даю чистый ответ.\n</think>\nПривет! С чего начнём?',
+        timestamp: 9000,
+      },
+    ];
+
+    render(<AgentMessagesFeed messages={messages} />);
+    expect(screen.getByText('Размышления агента')).toBeInTheDocument();
+    expect(screen.getByText('Привет! С чего начнём?')).toBeInTheDocument();
+    expect(screen.queryByText(/Теперь даю чистый ответ/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/<\/think>/)).not.toBeInTheDocument();
+  });
+
+  it('renders user prompt Copy, Rewind, timestamp, and checkpoint navigation rail', () => {
+    const now = Date.now();
+    const messages: AgentMessage[] = [
+      {
+        id: 'u1',
+        sessionId: 's-cp',
+        role: 'user',
+        content: 'Первый запрос',
+        timestamp: now - 120_000,
+      },
+      {
+        id: 'a1',
+        sessionId: 's-cp',
+        role: 'assistant',
+        content: 'Первый ответ',
+        timestamp: now - 115_000,
+      },
+      {
+        id: 'u2',
+        sessionId: 's-cp',
+        role: 'user',
+        content: 'Второй запрос',
+        timestamp: now - 10_000,
+      },
+      {
+        id: 'a2',
+        sessionId: 's-cp',
+        role: 'assistant',
+        content: 'Второй ответ',
+        timestamp: now - 5_000,
+      },
+    ];
+    useChatStore.setState({ currentSessionId: 's-cp', messages });
+
+    render(<AgentMessagesFeed messages={messages} />);
+    expect(screen.getByLabelText('Навигация по контрольным точкам диалога')).toBeInTheDocument();
+    expect(screen.getByText('2м назад')).toBeInTheDocument();
+    expect(screen.getAllByLabelText('Копировать промпт')).toHaveLength(2);
+
+    const rewindButtons = screen.getAllByLabelText('Откатить до этого шага');
+    expect(rewindButtons).toHaveLength(2);
+    fireEvent.click(rewindButtons[1]);
+
+    expect(useChatStore.getState().messages).toHaveLength(2);
+    expect(useChatStore.getState().draftRewindPrompt).toBe('Второй запрос');
+  });
 });

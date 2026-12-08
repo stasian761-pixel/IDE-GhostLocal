@@ -61,6 +61,8 @@ export const ChatInputArea: React.FC = () => {
   const addContextAttachment = useChatStore((state) => state.addContextAttachment);
   const removeContextAttachment = useChatStore((state) => state.removeContextAttachment);
   const clearContext = useChatStore((state) => state.clearContext);
+  const draftRewindPrompt = useChatStore((state) => state.draftRewindPrompt);
+  const clearDraftRewindPrompt = useChatStore((state) => state.clearDraftRewindPrompt);
 
   // Model registry store state
   const models = useModelRegistryStore((state) => state.models);
@@ -86,6 +88,17 @@ export const ChatInputArea: React.FC = () => {
     useCustomizationsStore.getState().fetchCustomizations(projectPath || undefined);
     fetchModels();
   }, [projectPath, fetchModels]);
+
+  // Restore rewound prompt text into the input canvas when user clicks "Откатить до этого шага"
+  useEffect(() => {
+    if (draftRewindPrompt) {
+      canvasRef.current?.clear();
+      canvasRef.current?.insertText(draftRewindPrompt);
+      setInputText(draftRewindPrompt);
+      clearDraftRewindPrompt();
+      setTimeout(() => canvasRef.current?.focus(), 20);
+    }
+  }, [draftRewindPrompt, clearDraftRewindPrompt]);
 
   // Unified quotes list (supports both single activeQuote and multi-quotes activeQuotes)
   const quotesToRender = useMemo<QuoteReference[]>(() => {

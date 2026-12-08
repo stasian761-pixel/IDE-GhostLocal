@@ -131,7 +131,7 @@ fn is_critical_infrastructure_path(rel_path: &str) -> bool {
     }
 
     normalized.starts_with("rules/")
-        || normalized.starts_with(".agents/")
+        || (normalized.starts_with(".agents/") && !normalized.starts_with(".agents/skills/"))
         || normalized.starts_with(".github/workflows/")
         || normalized.contains("/migrations/")
 }
@@ -163,10 +163,13 @@ pub enum ReadOnlyToolCall {
     ReadFile { path: String },
     ListDir { path: String },
     SshExec { profile: String, cmd: String },
+    WebSearch { query: String },
+    WebFetch { url: String },
+    RunCommand { cmd: String },
 }
 
-/// Parses `<read_file path="..." />`, `<list_dir path="..." />`,
-/// and `<ssh_exec profile="..." cmd="..." />` inspection tags.
+/// Parses `<read_file>`, `<list_dir>`, `<ssh_exec>`, `<web_search>`, `<web_fetch>`,
+/// and `<run_command>` inspection tags from the LLM output.
 pub fn parse_read_only_tool_calls(response_text: &str) -> Vec<ReadOnlyToolCall> {
     let mut calls = Vec::new();
     if let Ok(re_read) = Regex::new(r#"(?is)<read_file\s+path=["']([^"']+)["']\s*/?>"#) {
@@ -203,20 +206,188 @@ pub fn parse_read_only_tool_calls(response_text: &str) -> Vec<ReadOnlyToolCall> 
             }
         }
     }
-    calls.truncate(3);
+    if let Ok(re_ws) = Regex::new(r#"(?is)<web_search\s+([^>]+?)\s*/?>"#) {
+        for cap in re_ws.captures_iter(response_text) {
+            if let Some(attrs) = cap.get(1) {
+                let a = attrs.as_str();
+                if let Some(query) =
+                    extract_xml_attr(a, "query").or_else(|| extract_xml_attr(a, "q"))
+                {
+                    calls.push(ReadOnlyToolCall::WebSearch { query });
+                }
+            }
+        }
+    }
+    if let Ok(re_wf) = Regex::new(r#"(?is)<web_fetch\s+([^>]+?)\s*/?>"#) {
+        for cap in re_wf.captures_iter(response_text) {
+            if let Some(attrs) = cap.get(1) {
+                let a = attrs.as_str();
+                if let Some(url) = extract_xml_attr(a, "url") {
+                    calls.push(ReadOnlyToolCall::WebFetch { url });
+                }
+            }
+        }
+    }
+    if let Ok(re_cmd) = Regex::new(r#"(?is)<run_command\s+([^>]+?)\s*/?>"#) {
+        for cap in re_cmd.captures_iter(response_text) {
+            if let Some(attrs) = cap.get(1) {
+                let a = attrs.as_str();
+                if let Some(cmd) =
+                    extract_xml_attr(a, "cmd").or_else(|| extract_xml_attr(a, "command"))
+                {
+                    calls.push(ReadOnlyToolCall::RunCommand { cmd });
+                }
+            }
+        }
+    }
+    calls.truncate(4);
     calls
 }
 
-/// Executes read-only inspection calls safely inside `project_root` (with Path Traversal Guard).
+/// Resolves a path for READ-ONLY inspection:
+/// 1) Inside `project_root` via `resolve_safe_workspace_path`, OR
+/// 2) Explicit external local file/folder path (strictly blocking system & secret directories!).
+pub fn resolve_safe_read_path(project_root: &Path, raw_path: &str) -> Result<PathBuf, String> {
+    if let Ok(inside) = resolve_safe_workspace_path(project_root, raw_path) {
+        return Ok(inside);
+    }
+    let trimmed = raw_path.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains("..") {
+        return Err(format!(
+            "PATH_TRAVERSAL_BLOCKED: недопустимый путь чтения '{raw_path}'"
+        ));
+    }
+    let is_windows_abs = trimmed.len() >= 3
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+        && trimmed.as_bytes()[2] == b'/';
+    if !is_windows_abs {
+        return Err(format!(
+            "PATH_TRAVERSAL_BLOCKED: выход за пределы проекта запрещён ('{raw_path}')"
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const FORBIDDEN_READ_SEGMENTS: &[&str] = &[
+        "c:/windows",
+        "c:/program files",
+        "c:/programdata",
+        "/.ssh",
+        "/.gnupg",
+        "/.aws",
+        "/appdata/local/google",
+        "/appdata/roaming/mozilla",
+        "/.env",
+        "id_rsa",
+        "id_ed25519",
+        ".pem",
+        ".key",
+    ];
+    if FORBIDDEN_READ_SEGMENTS.iter().any(|s| lower.contains(s)) {
+        return Err(format!(
+            "SECURITY_BLOCKED: чтение системных или секретных файлов запрещено ('{raw_path}')"
+        ));
+    }
+    Ok(PathBuf::from(raw_path.trim()))
+}
+
+/// Classifies whether a local shell command is safe to execute autonomously in `project_root`.
+pub fn is_safe_local_command(raw_cmd: &str) -> Result<(), String> {
+    let cmd = raw_cmd.trim();
+    if cmd.is_empty() {
+        return Err("Пустая команда".to_string());
+    }
+    const FORBIDDEN_OPS: &[&str] = &[";", "&&", "||", "|", ">", "<", "$(", "`", "\n", "\r"];
+    for op in FORBIDDEN_OPS {
+        if cmd.contains(op) {
+            return Err(format!(
+                "Команда содержит управляющий оператор `{op}` — требуется ручной запуск в терминале"
+            ));
+        }
+    }
+    let lower = cmd.to_ascii_lowercase();
+    let mut parts = lower.split_whitespace();
+    let bin = parts.next().unwrap_or("");
+    let second = parts.next().unwrap_or("");
+    let allowed = match bin {
+        "python" | "python3" | "py" | "pytest" | "node" | "dir" | "ls" | "pwd" | "echo"
+        | "where" | "whoami" | "rustc" => true,
+        "git" => matches!(
+            second,
+            "status" | "log" | "diff" | "branch" | "show" | "tag"
+        ),
+        "cargo" => matches!(second, "check" | "test" | "clippy" | "fmt" | "--version"),
+        "npm" => matches!(second, "test" | "run" | "--version"),
+        "npx" => matches!(second, "vitest" | "tsc" | "biome"),
+        "pip" => matches!(second, "list" | "show" | "--version"),
+        _ => false,
+    };
+    if !allowed {
+        return Err(format!(
+            "Команда `{bin}` не входит в безопасный список автозапуска — запустите её вручную в терминале"
+        ));
+    }
+    Ok(())
+}
+
+/// Executes a whitelisted local command inside `project_root` with a 15-second timeout.
+pub async fn execute_safe_local_command(project_root: &Path, raw_cmd: &str) -> String {
+    if let Err(reason) = is_safe_local_command(raw_cmd) {
+        return format!("[КОМАНДА ОСТАНОВЛЕНА `{raw_cmd}`]: {reason}");
+    }
+    let mut cmd = tokio::process::Command::new("cmd.exe");
+    cmd.args(["/C", raw_cmd.trim()])
+        .current_dir(project_root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+
+    match tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await {
+        Ok(Ok(out)) => {
+            let code = out.status.code().unwrap_or(-1);
+            let stdout: String =
+                crate::commands::subagents::censor_secrets(&String::from_utf8_lossy(&out.stdout))
+                    .chars()
+                    .take(2400)
+                    .collect();
+            let stderr: String =
+                crate::commands::subagents::censor_secrets(&String::from_utf8_lossy(&out.stderr))
+                    .chars()
+                    .take(1000)
+                    .collect();
+            format!(
+                "[РЕЗУЛЬТАТ КОМАНДЫ `{raw_cmd}` | exit={code}]\nSTDOUT:\n```\n{stdout}\n```{}{}",
+                if stderr.is_empty() {
+                    ""
+                } else {
+                    "\nSTDERR:\n```\n"
+                },
+                if stderr.is_empty() {
+                    String::new()
+                } else {
+                    format!("{stderr}\n```")
+                }
+            )
+        }
+        Ok(Err(e)) => format!("[ОШИБКА ЗАПУСКА `{raw_cmd}`]: {e}"),
+        Err(_) => format!("[ТАЙМАУТ КОМАНДЫ (15с) `{raw_cmd}`]"),
+    }
+}
+
+/// Executes read-only filesystem inspection calls (`<read_file>`, `<list_dir>`).
 pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCall]) -> String {
     let mut blocks = Vec::new();
     for call in calls {
         match call {
             ReadOnlyToolCall::ReadFile { path } => {
-                match resolve_safe_workspace_path(project_root, path) {
+                match resolve_safe_read_path(project_root, path) {
                     Ok(abs) if abs.is_file() => match fs::read_to_string(&abs) {
                         Ok(content) => {
-                            let mut chars = content.chars();
+                            let safe = crate::commands::subagents::censor_secrets(&content);
+                            let mut chars = safe.chars();
                             let truncated: String = chars.by_ref().take(3200).collect();
                             let suffix = if chars.next().is_some() {
                                 "\n... [файл обрезан до 3200 символов]"
@@ -229,7 +400,7 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
                         }
                         Err(e) => blocks.push(format!("[ОШИБКА ЧТЕНИЯ `{path}`]: {e}")),
                     },
-                    Ok(_) => blocks.push(format!("[ФАЙЛ `{path}` НЕ НАЙДЕН В ПРОЕКТЕ]")),
+                    Ok(_) => blocks.push(format!("[ФАЙЛ `{path}` НЕ НАЙДЕН]")),
                     Err(e) => blocks.push(format!("[ДОСТУП ЗАПРЕЩЁН `{path}`]: {e}")),
                 }
             }
@@ -237,7 +408,7 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
                 let target_res = if is_project_root_alias(project_root, path) {
                     Ok(project_root.to_path_buf())
                 } else {
-                    resolve_safe_workspace_path(project_root, path)
+                    resolve_safe_read_path(project_root, path)
                 };
                 match target_res {
                     Ok(abs) if abs.is_dir() => {
@@ -255,8 +426,11 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
                     Err(e) => blocks.push(format!("[ДОСТУП ЗАПРЕЩЁН `{path}`]: {e}")),
                 }
             }
-            ReadOnlyToolCall::SshExec { .. } => {
-                // Handled asynchronously in `subagents.rs` via `ssh_vps::execute_ssh_command_internal`
+            ReadOnlyToolCall::SshExec { .. }
+            | ReadOnlyToolCall::WebSearch { .. }
+            | ReadOnlyToolCall::WebFetch { .. }
+            | ReadOnlyToolCall::RunCommand { .. } => {
+                // Handled asynchronously in `subagents.rs` ReAct loop
             }
         }
     }
@@ -392,9 +566,9 @@ pub fn parse_agent_tool_calls(response_text: &str) -> Vec<AgentToolCall> {
         }
     }
 
-    if let Ok(re_del) =
-        Regex::new(r#"(?is)<delete_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s*/?>"#)
-    {
+    if let Ok(re_del) = Regex::new(
+        r#"(?is)<(?:delete_file|delete_dir|remove_file|remove_dir)\s+(?:path|file_path|filename|dir)=["']([^"']+)["']\s*/?>"#,
+    ) {
         for cap in re_del.captures_iter(response_text) {
             if let Some(p) = cap.get(1) {
                 calls.push(AgentToolCall::DeleteFile {
@@ -598,38 +772,117 @@ fn make_result(
     }
 }
 
+fn copy_path_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_file() {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(src, dst)?;
+    } else if src.is_dir() {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name == ".git" || name == ".localghost_snapshots" {
+                continue;
+            }
+            copy_path_recursive(&entry.path(), &dst.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Creates a real physical backup snapshot in `.localghost_snapshots/cp_<timestamp>/`
+/// for every existing file or folder targeted by destructive/critical actions so the user
+/// can always roll back cleanly.
+pub fn create_pre_action_snapshot(project_root: &Path, calls: &[AgentToolCall]) -> Option<String> {
+    let mut targets: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for call in calls {
+        let rel = match call {
+            AgentToolCall::DeleteFile { path }
+            | AgentToolCall::WriteFile { path, .. }
+            | AgentToolCall::EditFile { path, .. } => path.as_str(),
+            _ => continue,
+        };
+        if let Ok(abs) = resolve_safe_workspace_path(project_root, rel) {
+            if abs.exists() {
+                if let Ok(stripped) = abs.strip_prefix(project_root) {
+                    targets.push((abs.clone(), stripped.to_path_buf()));
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+
+    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let rel_snap = format!(".localghost_snapshots/cp_{stamp}");
+    let snap_root = project_root.join(&rel_snap);
+    if fs::create_dir_all(&snap_root).is_err() {
+        return None;
+    }
+
+    let mut copied_any = false;
+    for (abs_src, rel_dst) in targets {
+        if copy_path_recursive(&abs_src, &snap_root.join(rel_dst)).is_ok() {
+            copied_any = true;
+        }
+    }
+
+    if copied_any {
+        Some(rel_snap)
+    } else {
+        None
+    }
+}
+
 /// Executes parsed agent file actions safely inside `project_root`.
-/// Any destructive or critical-infrastructure action is blocked and returned with
-/// `requires_approval = true`, explicit risk warning, and mandatory safe alternatives.
-pub fn execute_agent_tool_calls(
+/// When `user_confirmed_destructive` is `false`, destructive or critical-infrastructure actions
+/// are blocked with `requires_approval = true`.
+/// When `user_confirmed_destructive` is `true`, a protective backup snapshot is automatically
+/// created first, and then all user-confirmed actions (including file/folder deletions) execute unconditionally.
+pub fn execute_agent_tool_calls_with_approval(
     project_root: &Path,
     calls: &[AgentToolCall],
-) -> Vec<AgentActionResult> {
+    user_confirmed_destructive: bool,
+) -> (Vec<AgentActionResult>, Option<String>) {
     let mut results = Vec::with_capacity(calls.len());
+    let has_destructive = calls
+        .iter()
+        .any(|c| classify_critical_risk(project_root, c).is_some());
+
+    let snapshot_rel = if user_confirmed_destructive && has_destructive {
+        create_pre_action_snapshot(project_root, calls)
+    } else {
+        None
+    };
 
     for call in calls {
-        if let Some(warning) = classify_critical_risk(project_root, call) {
-            let (action, rel_path) = match call {
-                AgentToolCall::WriteFile { path, .. } => ("write_file", path.as_str()),
-                AgentToolCall::EditFile { path, .. } => ("edit_file", path.as_str()),
-                AgentToolCall::CreateSkill { name, .. } => ("create_skill", name.as_str()),
-                AgentToolCall::DeleteFile { path } => ("delete_file", path.as_str()),
-                AgentToolCall::CreateDir { path } => ("create_dir", path.as_str()),
-            };
-            results.push(AgentActionResult {
-                action: action.to_string(),
-                relative_path: rel_path.to_string(),
-                absolute_path: String::new(),
-                bytes_written: 0,
-                success: false,
-                requires_approval: true,
-                risk_warning: Some(warning.reason),
-                safe_alternatives: warning.safe_alternatives,
-                message: format!(
-                    "Требуется утверждение плана пользователем перед действием над `{rel_path}`"
-                ),
-            });
-            continue;
+        if !user_confirmed_destructive {
+            if let Some(warning) = classify_critical_risk(project_root, call) {
+                let (action, rel_path) = match call {
+                    AgentToolCall::WriteFile { path, .. } => ("write_file", path.as_str()),
+                    AgentToolCall::EditFile { path, .. } => ("edit_file", path.as_str()),
+                    AgentToolCall::CreateSkill { name, .. } => ("create_skill", name.as_str()),
+                    AgentToolCall::DeleteFile { path } => ("delete_file", path.as_str()),
+                    AgentToolCall::CreateDir { path } => ("create_dir", path.as_str()),
+                };
+                results.push(AgentActionResult {
+                    action: action.to_string(),
+                    relative_path: rel_path.to_string(),
+                    absolute_path: String::new(),
+                    bytes_written: 0,
+                    success: false,
+                    requires_approval: true,
+                    risk_warning: Some(warning.reason),
+                    safe_alternatives: warning.safe_alternatives,
+                    message: format!(
+                        "Требуется утверждение плана пользователем перед действием над `{rel_path}`"
+                    ),
+                });
+                continue;
+            }
         }
 
         match call {
@@ -666,7 +919,15 @@ pub fn execute_agent_tool_calls(
         }
     }
 
-    results
+    (results, snapshot_rel)
+}
+
+/// Backward-compatible wrapper (blocks destructive actions until confirmed).
+pub fn execute_agent_tool_calls(
+    project_root: &Path,
+    calls: &[AgentToolCall],
+) -> Vec<AgentActionResult> {
+    execute_agent_tool_calls_with_approval(project_root, calls, false).0
 }
 
 fn exec_edit_file(
@@ -896,6 +1157,27 @@ fn exec_delete_file(project_root: &Path, rel_path: &str) -> AgentActionResult {
     };
     let abs_str = abs.to_string_lossy().to_string();
 
+    if abs.is_dir() {
+        return match fs::remove_dir_all(&abs) {
+            Ok(()) => make_result(
+                "delete_file",
+                rel_path,
+                abs_str,
+                0,
+                true,
+                format!("Удалена папка `{rel_path}`"),
+            ),
+            Err(e) => make_result(
+                "delete_file",
+                rel_path,
+                abs_str,
+                0,
+                false,
+                format!("Ошибка удаления папки `{rel_path}`: {e}"),
+            ),
+        };
+    }
+
     if !abs.is_file() {
         return make_result(
             "delete_file",
@@ -903,7 +1185,7 @@ fn exec_delete_file(project_root: &Path, rel_path: &str) -> AgentActionResult {
             abs_str,
             0,
             false,
-            format!("Файл `{rel_path}` не найден"),
+            format!("Файл или папка `{rel_path}` не найдены"),
         );
     }
 
@@ -1130,5 +1412,59 @@ export const x = 42;
         assert!(saved.contains("name: idea-cheker"));
         assert!(saved.contains("/idea-cheker"));
         assert!(saved.contains("Проверяй идеи по 3 критериям."));
+    }
+
+    #[test]
+    fn test_confirmed_deletion_creates_snapshot_and_removes_file_and_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("skill.md"), "# Test Skill").expect("write skill");
+        let sub = dir.path().join("test-git");
+        fs::create_dir_all(&sub).expect("mkdir sub");
+        fs::write(sub.join("snake.py"), "print('hi')").expect("write snake");
+
+        let reply = r#"<delete_file path="skill.md" /><delete_dir path="test-git" />"#;
+        let calls = parse_agent_tool_calls(reply);
+        assert_eq!(calls.len(), 2);
+
+        let (results, snap) = execute_agent_tool_calls_with_approval(dir.path(), &calls, true);
+        assert!(results.iter().all(|r| r.success), "got: {:?}", results);
+        assert!(!dir.path().join("skill.md").exists());
+        assert!(!sub.exists());
+
+        let snap_rel = snap.expect("protective snapshot must be created before deletion");
+        assert!(dir.path().join(&snap_rel).join("skill.md").is_file());
+        assert!(dir
+            .path()
+            .join(&snap_rel)
+            .join("test-git")
+            .join("snake.py")
+            .is_file());
+    }
+
+    #[test]
+    fn test_web_shell_and_external_read_tools_parse_and_enforce_safety() {
+        let reply = r#"<web_search query="tauri v2 docs" /> <web_fetch url="https://tauri.app" /> <run_command cmd="git status" />"#;
+        let calls = parse_read_only_tool_calls(reply);
+        assert_eq!(calls.len(), 3);
+        assert!(
+            matches!(&calls[0], ReadOnlyToolCall::WebSearch { query } if query == "tauri v2 docs")
+        );
+        assert!(
+            matches!(&calls[1], ReadOnlyToolCall::WebFetch { url } if url == "https://tauri.app")
+        );
+        assert!(matches!(&calls[2], ReadOnlyToolCall::RunCommand { cmd } if cmd == "git status"));
+
+        assert!(is_safe_local_command("git status").is_ok());
+        assert!(is_safe_local_command("python --version").is_ok());
+        assert!(is_safe_local_command("del /f /q *").is_err());
+        assert!(is_safe_local_command("git status && del a").is_err());
+
+        let proj = tempfile::tempdir().expect("proj");
+        let ext = tempfile::tempdir().expect("ext");
+        let ext_file = ext.path().join("notes.md");
+        fs::write(&ext_file, "hello").expect("write");
+        assert!(resolve_safe_read_path(proj.path(), &ext_file.to_string_lossy()).is_ok());
+        assert!(resolve_safe_read_path(proj.path(), r"C:\Windows\System32\cmd.exe").is_err());
+        assert!(resolve_safe_read_path(proj.path(), r"C:\Users\Home\.ssh\id_ed25519").is_err());
     }
 }

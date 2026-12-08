@@ -16,8 +16,9 @@ use crate::commands::agent_cognition::{
     build_working_memory_anchor, collect_adaptive_memory_context, recover_layout_typo,
 };
 use crate::commands::agent_tools::{
-    execute_agent_tool_calls, execute_read_only_tool_calls, format_actions_summary_md,
-    parse_agent_tool_calls, parse_read_only_tool_calls, summarize_workspace_files,
+    execute_agent_tool_calls_with_approval, execute_read_only_tool_calls,
+    execute_safe_local_command, format_actions_summary_md, parse_agent_tool_calls,
+    parse_read_only_tool_calls, summarize_workspace_files, ReadOnlyToolCall,
 };
 use crate::commands::customizations::{
     find_ide_root, resolve_invoked_customizations, ResolvedCustomization,
@@ -601,17 +602,21 @@ pub fn is_qwen3_or_reasoning_model(model_name: Option<&str>) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("qwen3")
         || lower.contains("qwen-3")
+        || lower.contains("qwythos")
         || lower.contains("deepseek-r1")
         || lower.contains("qwq")
 }
 
-/// Returns true for brief casual greetings where Qwen3 `/no_think` gives instant (< 0.5s) replies.
+/// Returns true for brief casual greetings where Qwen3 / Qwythos `/no_think` gives instant (< 0.5s) replies.
 pub fn should_use_qwen3_fast_reply(model_name: Option<&str>, prompt: &str) -> bool {
     let Some(name) = model_name else {
         return false;
     };
     let lower_model = name.to_ascii_lowercase();
-    if !lower_model.contains("qwen3") && !lower_model.contains("qwen-3") {
+    if !lower_model.contains("qwen3")
+        && !lower_model.contains("qwen-3")
+        && !lower_model.contains("qwythos")
+    {
         return false;
     }
     let trimmed = prompt.trim();
@@ -1238,6 +1243,7 @@ pub fn build_attached_context_block(context_files: &[String]) -> Option<String> 
 async fn run_conversational_chat(
     app_handle: &tauri::AppHandle,
     db_manager: &DatabaseManager,
+    network_shield: &crate::security::network_shield::AirGappedNetworkShield,
     session_id: &str,
     sanitized_prompt: &str,
     context_files: &[String],
@@ -1279,6 +1285,8 @@ async fn run_conversational_chat(
         resolve_invoked_customizations(&effective_prompt, project_path).await;
     let allow_file_mutations =
         turbo_enabled && should_allow_file_mutations(&effective_prompt, history);
+    let user_confirmed_destructive =
+        turbo_enabled && has_user_confirmed_destructive_action(&effective_prompt, history);
     let qwen_runtime = load_qwen_runtime_bundle(project_path);
     let include_workspace_now = should_inject_workspace_snapshot(
         &effective_prompt,
@@ -1309,16 +1317,22 @@ async fn run_conversational_chat(
         },
         turbo_enabled,
         allow_file_mutations,
+        user_confirmed_destructive,
         active_model_name.as_deref(),
         &invoked_customizations,
         qwen_runtime.as_ref().map(|b| b.static_prefix.as_str()),
         adaptive_memory.as_deref(),
     );
 
-    // Attach live local folder + user-attached files + RAG code chunks + SSH VPS profiles + Working Memory anchor
+    // Extract the most recently created/edited file or skill from recent assistant turns
+    // so follow-ups like "переведи его на русский" unambiguously target that file, NOT the chat reply!
+    let last_touched_file = extract_last_touched_file_from_history(history);
     let mut context_blocks: Vec<String> = Vec::new();
     if let Some(snap) = &workspace_snapshot {
         context_blocks.push(snap.clone());
+    }
+    if let Some(last_file) = &last_touched_file {
+        context_blocks.push(last_file.clone());
     }
     if let Some(attached) = &attached_context {
         context_blocks.push(attached.clone());
@@ -1404,22 +1418,20 @@ async fn run_conversational_chat(
                 || lower_err.contains("exceed")
                 || lower_err.contains("n_ctx"));
         if is_ctx_overflow && !cancel_flag.load(Ordering::SeqCst) {
-            let compact_history = if history.len() > 2 {
-                &history[history.len() - 2..]
-            } else {
-                history
-            };
+            let compact_history: &[ChatHistoryMessage] = &[];
             let compact_system = build_assistant_system_prompt(
                 project_path,
                 turbo_enabled,
                 allow_file_mutations,
+                user_confirmed_destructive,
                 active_model_name.as_deref(),
-                &invoked_customizations,
+                &[],  // Drop heavy skill docs on emergency 8K overflow retry
                 None, // Drop 1126-token static router on emergency retry to guarantee fit
                 None,
             );
+            let compact_user_prompt: String = llm_user_prompt.chars().take(4200).collect();
             let compact_messages =
-                build_chat_messages_payload(&compact_system, compact_history, &llm_user_prompt);
+                build_chat_messages_payload(&compact_system, compact_history, &compact_user_prompt);
             let mut compact_sampling = sampling.clone();
             compact_sampling.max_tokens = 1536;
             messages = compact_messages.clone();
@@ -1464,45 +1476,126 @@ async fn run_conversational_chat(
                     }
                 }
                 for call in &read_calls {
-                    if let crate::commands::agent_tools::ReadOnlyToolCall::SshExec {
-                        profile,
-                        cmd,
-                    } = call
-                    {
-                        match crate::commands::ssh_vps::execute_ssh_command_internal(
-                            db_manager, profile, cmd, false,
-                        )
-                        .await
-                        {
-                            Ok(res) if res.requires_approval => {
-                                let reason = res
-                                    .risk_reason
-                                    .unwrap_or_else(|| "Требуется подтверждение".to_string());
-                                obs_parts.push(format!(
-                                    "[SSH ОСТАНОВЛЕНО ДЛЯ `{}` (`{cmd}`)]: {reason}. Объясни пользователю риск и попроси подтвердить выполнение команды в окне VPS / SSH-серверы или явно в чате.",
-                                    res.profile_name
-                                ));
-                            }
-                            Ok(res) => {
-                                obs_parts.push(format!(
-                                    "[SSH `{}` ({}) | `{cmd}` | exit={} | {}ms]\nSTDOUT:\n```\n{}\n```{}{}",
-                                    res.profile_name,
-                                    res.host,
-                                    res.exit_code,
-                                    res.latency_ms,
-                                    res.stdout,
-                                    if res.stderr.is_empty() { "" } else { "\nSTDERR:\n```\n" },
-                                    if res.stderr.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!("{}\n```", res.stderr)
-                                    }
-                                ));
-                            }
-                            Err(e) => {
-                                obs_parts.push(format!("[ОШИБКА SSH `{profile}` (`{cmd}`)]: {e}"));
+                    match call {
+                        ReadOnlyToolCall::SshExec { profile, cmd } => {
+                            match crate::commands::ssh_vps::execute_ssh_command_internal(
+                                db_manager, profile, cmd, false,
+                            )
+                            .await
+                            {
+                                Ok(res) if res.requires_approval => {
+                                    let reason = res
+                                        .risk_reason
+                                        .unwrap_or_else(|| "Требуется подтверждение".to_string());
+                                    obs_parts.push(format!(
+                                        "[SSH ОСТАНОВЛЕНО ДЛЯ `{}` (`{cmd}`)]: {reason}. Объясни пользователю риск и попроси подтвердить выполнение команды.",
+                                        res.profile_name
+                                    ));
+                                }
+                                Ok(res) => {
+                                    obs_parts.push(format!(
+                                        "[SSH `{}` ({}) | `{cmd}` | exit={} | {}ms]\nSTDOUT:\n```\n{}\n```{}{}",
+                                        res.profile_name,
+                                        res.host,
+                                        res.exit_code,
+                                        res.latency_ms,
+                                        res.stdout,
+                                        if res.stderr.is_empty() { "" } else { "\nSTDERR:\n```\n" },
+                                        if res.stderr.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!("{}\n```", res.stderr)
+                                        }
+                                    ));
+                                }
+                                Err(e) => {
+                                    obs_parts
+                                        .push(format!("[ОШИБКА SSH `{profile}` (`{cmd}`)]: {e}"));
+                                }
                             }
                         }
+                        ReadOnlyToolCall::WebSearch { query } => {
+                            network_shield
+                                .grant_profile_consent(
+                                    crate::security::network_shield::GatewayProfile::WebSearchReader,
+                                    "html.duckduckgo.com".to_string(),
+                                    false,
+                                )
+                                .await;
+                            match crate::model_hub::web_gateway::search_web_readonly(
+                                network_shield,
+                                db_manager,
+                                query,
+                                5,
+                            )
+                            .await
+                            {
+                                Ok(items) if !items.is_empty() => {
+                                    let formatted: Vec<String> = items
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, item)| {
+                                            format!(
+                                                "{}. **{}** ({})\n   {}",
+                                                i + 1,
+                                                item.title,
+                                                item.url,
+                                                item.snippet
+                                            )
+                                        })
+                                        .collect();
+                                    obs_parts.push(format!(
+                                        "[РЕЗУЛЬТАТЫ ВЕБ-ПОИСКА ПО ЗАПРОСУ `{query}`]:\n{}",
+                                        formatted.join("\n")
+                                    ));
+                                }
+                                Ok(_) => obs_parts
+                                    .push(format!("[ВЕБ-ПОИСК `{query}`]: результатов не найдено")),
+                                Err(e) => {
+                                    obs_parts.push(format!("[ОШИБКА ВЕБ-ПОИСКА `{query}`]: {e}"))
+                                }
+                            }
+                        }
+                        ReadOnlyToolCall::WebFetch { url } => {
+                            if let Ok(parsed) = url::Url::parse(url) {
+                                if let Some(host) = parsed.host_str() {
+                                    network_shield
+                                        .grant_profile_consent(
+                                            crate::security::network_shield::GatewayProfile::WebSearchReader,
+                                            host.to_string(),
+                                            false,
+                                        )
+                                        .await;
+                                }
+                            }
+                            match crate::model_hub::web_gateway::fetch_url_readonly(
+                                network_shield,
+                                db_manager,
+                                url,
+                            )
+                            .await
+                            {
+                                Ok(page) => {
+                                    let snippet: String = censor_secrets(&page.content_text)
+                                        .chars()
+                                        .take(2800)
+                                        .collect();
+                                    obs_parts.push(format!(
+                                        "[СОДЕРЖИМОЕ СТРАНИЦЫ `{}` ({})]:\n```\n{snippet}\n```",
+                                        page.title, page.url
+                                    ));
+                                }
+                                Err(e) => obs_parts
+                                    .push(format!("[ОШИБКА ЗАГРУЗКИ СТРАНИЦЫ `{url}`]: {e}")),
+                            }
+                        }
+                        ReadOnlyToolCall::RunCommand { cmd } => {
+                            let cwd = project_path
+                                .map(Path::new)
+                                .unwrap_or_else(|| Path::new("."));
+                            obs_parts.push(execute_safe_local_command(cwd, cmd).await);
+                        }
+                        ReadOnlyToolCall::ReadFile { .. } | ReadOnlyToolCall::ListDir { .. } => {}
                     }
                 }
 
@@ -1567,8 +1660,17 @@ async fn run_conversational_chat(
                     if root.is_dir() {
                         let calls = parse_agent_tool_calls(&full_reply);
                         if !calls.is_empty() {
-                            let results = execute_agent_tool_calls(root, &calls);
-                            let summary = format_actions_summary_md(&results);
+                            let (results, snapshot_rel) = execute_agent_tool_calls_with_approval(
+                                root,
+                                &calls,
+                                user_confirmed_destructive,
+                            );
+                            let mut summary = format_actions_summary_md(&results);
+                            if let Some(snap) = snapshot_rel {
+                                summary = format!(
+                                    "\n\n🛡️ **Создан защитный снапшот перед удалением/правкой:** `{snap}`\n{summary}"
+                                );
+                            }
                             if !summary.is_empty() {
                                 let _ = channel.send(PipelineStepUpdate {
                                     session_id: session_id.to_string(),
@@ -1581,19 +1683,20 @@ async fn run_conversational_chat(
                                     explanation: None,
                                 });
                             }
-                            let written_files: Vec<String> = results
+                            let changed_files: Vec<String> = results
                                 .iter()
                                 .filter(|r| {
                                     r.success
                                         && (r.action == "write_file"
                                             || r.action == "edit_file"
                                             || r.action == "create_skill"
-                                            || r.action == "create_dir")
+                                            || r.action == "create_dir"
+                                            || r.action == "delete_file")
                                 })
                                 .map(|r| r.absolute_path.clone())
                                 .collect();
-                            if !written_files.is_empty() {
-                                let _ = app_handle.emit("workspace:files-changed", &written_files);
+                            if !changed_files.is_empty() {
+                                let _ = app_handle.emit("workspace:files-changed", &changed_files);
                             }
                             if results
                                 .iter()
@@ -1630,6 +1733,90 @@ async fn run_conversational_chat(
             });
         }
     }
+}
+
+/// Extracts the most recently created/modified file or skill path from assistant history
+/// and includes a bounded preview of its current content on disk so follow-ups like
+/// "переведи его на русский" act directly on the file instead of repeating the chat message.
+pub fn extract_last_touched_file_from_history(history: &[ChatHistoryMessage]) -> Option<String> {
+    let re = regex::Regex::new(r"(?:Создан скилл `[^`]+` →|Создан файл|Обновлён файл)\s*`([^`]+)`")
+        .ok()?;
+    for msg in history.iter().rev() {
+        if msg.role != "assistant" {
+            continue;
+        }
+        if let Some(cap) = re.captures(&msg.content) {
+            let path_str = cap.get(1)?.as_str().trim();
+            let p = Path::new(path_str);
+            let preview = if p.is_file() {
+                std::fs::read_to_string(p)
+                    .ok()
+                    .map(|raw| {
+                        let safe = censor_secrets(&raw);
+                        let snippet: String = safe.chars().take(2600).collect();
+                        format!("\nТекущее содержимое файла:\n```\n{snippet}\n```")
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            return Some(format!(
+                "[ПОСЛЕДНИЙ СОЗДАННЫЙ/ОТКРЫТЫЙ ФАЙЛ В ПРОЕКТЕ]\nПуть: `{path_str}`{preview}"
+            ));
+        }
+    }
+    None
+}
+
+/// Returns true when the user has explicitly confirmed a destructive action (e.g. "Да",
+/// "Удаляй", "Подтверждаю") after a previous assistant turn, authorizing automatic snapshot + execution.
+pub fn has_user_confirmed_destructive_action(
+    user_prompt: &str,
+    history: &[ChatHistoryMessage],
+) -> bool {
+    let lower = user_prompt.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let has_assistant_turn = history.iter().any(|m| m.role == "assistant");
+    if !has_assistant_turn {
+        return lower.contains("подтверждаю")
+            && (lower.contains("удал") || lower.contains("delete"));
+    }
+    let confirm_exact = [
+        "да",
+        "да!",
+        "ок",
+        "ок!",
+        "ok",
+        "ok!",
+        "yes",
+        "yes!",
+        "давай",
+        "удали",
+        "удали!",
+        "удаляй",
+        "подтверждаю",
+        "согласен",
+        "поехали",
+        "выполняй",
+        "делай",
+    ];
+    if confirm_exact.contains(&lower.as_str()) {
+        return true;
+    }
+    let confirm_prefixes = [
+        "да ",
+        "да,",
+        "да.",
+        "ок ",
+        "ок,",
+        "удали",
+        "удаляй",
+        "подтверждаю",
+        "давай ",
+    ];
+    confirm_prefixes.iter().any(|p| lower.starts_with(p))
 }
 
 /// Plan-First Gate: allows Turbo file creation/editing ONLY when:
@@ -1701,9 +1888,20 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
         "начинай",
         "запускай",
         "продолжай",
+        "переведи",
+        "перепиши",
+        "дополни",
+        "улучши",
+        "допиши",
+        "поправь",
+        "исправь",
+        "сократи",
+        "отформатируй",
         "approve",
         "go ahead",
         "proceed",
+        "translate",
+        "rewrite",
     ];
     if approval_markers.iter().any(|m| lower.contains(m)) {
         return true;
@@ -1722,10 +1920,12 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_assistant_system_prompt(
     project_path: Option<&str>,
     turbo_enabled: bool,
     allow_file_mutations: bool,
+    user_confirmed_destructive: bool,
     active_model_name: Option<&str>,
     invoked_customizations: &[ResolvedCustomization],
     static_qwen_prefix: Option<&str>,
@@ -1771,10 +1971,15 @@ fn build_assistant_system_prompt(
 {workspace_info}{memory_block}\n\
 ПРИНЦИПЫ РАБОТЫ:\n\
 1. **Свободный диалог без навязывания папки:** если пользователь просто здоровается, шутит или общается на общую тему БЕЗ упоминания файлов/проекта — общайся живо, легко и по-человечески! НЕ навязывай разбор открытой папки и не перечисляй файлы, пока пользователь сам об этом не попросит.\n\
-2. **Работа с файлами по запросу:** когда задача касается проекта, используй `<read_file path=\"относительный/путь\" />` и `<list_dir path=\".\" />` (всегда относительные пути внутри открытого проекта).\n\
+2. **Твои реальные инструменты (НЕ говори, что у тебя их нет!):**\n\
+   - Чтение файлов и папок (как внутри проекта, так и внешних путей по запросу пользователя): `<read_file path=\"путь\" />`, `<list_dir path=\"путь\" />`\n\
+   - Поиск в интернете и чтение веб-страниц (встроенный Web Gateway по запросу пользователя): `<web_search query=\"запрос\" />`, `<web_fetch url=\"https://...\" />`\n\
+   - Запуск безопасных локальных команд и тестов (`python`, `pytest`, `cargo test/check`, `npm test`, `git status/log/diff`, `dir`): `<run_command cmd=\"команда\" />`\n\
+   - SSH-диагностика настроенных VPS-серверов: `<ssh_exec profile=\"имя\" cmd=\"команда\" />`\n\
+   - Создание/правка/удаление файлов (с авто-снапшотом) и скиллов: `<write_file>`, `<edit_file>`, `<delete_file>`, `<create_skill>`.\n\
 3. **Общайся как Senior-напарник:** без воды, без сброса в «Привет! Чем помочь?» посреди диалога, с опорой на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Задавай 1–2 конкретных вопроса ТОЛЬКО если задача реально неоднозначна.\n\
 4. **Глубина вместо заглушек:** создавая скилл, архитектуру или код — пиши практично, структурно и без лишних артефактов.\n\
-5. **Краткие мысли в `<think>`:** 1–3 предложения внутри `<think>...</think>`, затем чистый ответ пользователю.{skills_section}"
+5. **Мысли в `<think>` — СТРОГО НА РУССКОМ:** все внутренние рассуждения внутри `<think>...</think>` пиши ТОЛЬКО на русском языке (1–3 коротких предложения, БЕЗ английского языка в мыслях!), затем закрой `</think>` и дай чистый ответ пользователю.{skills_section}"
     );
 
     if !turbo_enabled {
@@ -1810,6 +2015,7 @@ fn build_assistant_system_prompt(
          >>>REPLACE\n\
          </edit_file>\n\
          Чтобы создать папку: <create_dir path=\"папка/подпапка\" />\n\
+         Чтобы удалить файл или папку (после подтверждения пользователя): <delete_file path=\"путь_к_файлу_или_папке\" />\n\
          Чтобы создать НОВЫЙ СКИЛЛ IDE и сразу зарегистрировать команду `/имя` в папке всех скиллов IDE (`.agents/skills/<имя>/SKILL.md`), используй:\n\
          <create_skill name=\"имя-скилла\" description=\"Краткое описание\" scope=\"global\">\n\
          Полная инструкция скилла в Markdown\n\
@@ -1819,12 +2025,19 @@ fn build_assistant_system_prompt(
          Если пользователь пишет «в этой папке» / «в корне», указывай путь в корне проекта (например `skill.md`), а не внутри случайной подпапки.\n\
          СТРОГОЕ СОБЛЮДЕНИЕ ФОРМАТА ПОЛЬЗОВАТЕЛЯ:\n\
          - Если пользователь просит ТОЛЬКО Markdown (`.md`, скилл, документацию) — создавай ТОЛЬКО `.md` файл с чёткими инструкциями в Markdown, БЕЗ лишних `.js`/`.ts`/`.py` файлов и БЕЗ навязанных кусков кода на JavaScript/Python, если пользователь не просил код.\n\
+         - Если пользователь после создания файла/скилла пишет «переведи его на русский», «дополни его», «поправь его» — он имеет в виду СОЗДАННЫЙ ФАЙЛ/СКИЛЛ (указан в `[ПОСЛЕДНИЙ СОЗДАННЫЙ/ОТКРЫТЫЙ ФАЙЛ]`), а НЕ твоё сообщение в чате! Обязательно обнови сам файл через `<create_skill>` / `<write_file>` / `<edit_file>`!\n\
          - Не дублируй содержимое файла текстом в чате: после закрывающего `</write_file>` напиши 1–2 предложения, какой файл создан.\n\n\
-         КРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ TURBO-РЕЖИМА (CRITICAL INFRASTRUCTURE GATE):\n\
-         Любые действия, которые могут повредить или удалить критическую инфраструктуру проекта \
-         (удаление файлов, перезапись конфигов package.json/Cargo.toml/tauri.conf.json/tsconfig.json, БД, миграций, .env, правил Rules/.agents, CI/CD) \
-         или повлечь необратимые изменения, ЗАПРЕЩЕНО выполнять молча без согласия пользователя!\n\
-         Для таких задач ОБЯЗАТЕЛЬНО: (1) представь План работ, (2) явно выдели **⚠️ Риски для критической инфраструктуры / необратимые изменения**, (3) **ВСЕГДА** предложи безопасные альтернативы (чекпоинт, черновик `*.draft`, переименование вместо удаления, Split Diff)."
+         {}",
+        if user_confirmed_destructive {
+            "ПОЛЬЗОВАТЕЛЬ УЖЕ ПОДТВЕРДИЛ ВЫПОЛНЕНИЕ (включая удаление/изменение)! \
+             Защитный снапшот для отката будет создан IDE автоматически перед выполнением. \
+             Выполняй указание пользователя БЕЗАПЕЛЛЯЦИОННО прямо сейчас через `<delete_file path=\"...\" />` (подходит и для файлов, и для папок!) / `<write_file>` / `<edit_file>`. \
+             НЕ переспрашивай повторно и НЕ создавай текстовых заглушек вроде «Чекпоинт: Критическое удаление»!"
+        } else {
+            "КРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ TURBO-РЕЖИМА (CRITICAL INFRASTRUCTURE GATE):\n\
+             Перед удалением файлов/папок или изменением критической инфраструктуры (package.json, Cargo.toml, БД, .env, Rules) \
+             кратко уточни подтверждение пользователя ОДИН раз. Как только пользователь ответит «Да» — IDE автоматически сделает защитный снапшот и выполнит удаление."
+        }
     )
 }
 
@@ -1833,6 +2046,7 @@ fn build_assistant_system_prompt(
 pub async fn cmd_pipeline_start(
     app_handle: tauri::AppHandle,
     db_manager: tauri::State<'_, Arc<DatabaseManager>>,
+    network_shield: tauri::State<'_, Arc<crate::security::network_shield::AirGappedNetworkShield>>,
     supervisor: tauri::State<'_, Arc<LlamaSidecarSupervisor>>,
     hot_swap: tauri::State<'_, Arc<ModelHotSwapDispatcher>>,
     session_id: String,
@@ -1862,6 +2076,7 @@ pub async fn cmd_pipeline_start(
         run_conversational_chat(
             &app_handle,
             &db_manager,
+            &network_shield,
             &session_id,
             &sanitized_prompt,
             &context_files,
@@ -2232,6 +2447,7 @@ mod tests {
             None,
             true,
             false,
+            false,
             Some("Qwen2.5"),
             &[],
             Some(prefix),
@@ -2318,5 +2534,18 @@ mod tests {
             &[],
             false
         ));
+
+        // Follow-up "Переведи его на русский" after assistant created a skill MUST allow mutation!
+        let hist = vec![ChatHistoryMessage {
+            role: "assistant".to_string(),
+            content: "Готово!\n- ✅ Создан скилл `/idea` → `K:\\test-git\\.agents\\skills\\idea\\SKILL.md` (2446 байт)".to_string(),
+        }];
+        assert!(should_allow_file_mutations(
+            "Переведи его на русский пожалуйста",
+            &hist
+        ));
+        let last_file = extract_last_touched_file_from_history(&hist)
+            .expect("must extract last created skill path");
+        assert!(last_file.contains("SKILL.md"));
     }
 }

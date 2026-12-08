@@ -43,6 +43,7 @@ import { useTerminalStore } from '../../stores/terminalStore';
 import { useTimelineStore } from '../../stores/timelineStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { AgentSidebarContainer } from '../chat/AgentSidebarContainer';
+import { ChatSessionsDrawer } from '../chat/ChatSessionsDrawer';
 import { SideQuestionPane } from '../chat/SideQuestionPane';
 import { CheckpointHistoryModal } from '../checkpoints/CheckpointHistoryModal';
 import { PostRollbackLearnModal } from '../checkpoints/PostRollbackLearnModal';
@@ -106,6 +107,8 @@ export const MainWorkspace: React.FC = () => {
   const [isAdaptiveMemoryOpen, setIsAdaptiveMemoryOpen] = useState(false);
   const [isCustomizationsOpen, setIsCustomizationsOpen] = useState(false);
   const [isSshModalOpen, setIsSshModalOpen] = useState(false);
+  const [isSessionsDrawerOpen, setIsSessionsDrawerOpen] = useState(false);
+  const chatSessionsCount = useChatStore((state) => state.sessions.length);
   const [closingDirtyTab, setClosingDirtyTab] = useState<EditorTab | null>(null);
   const [activeSidebarTab, setActiveSidebarTab] = useState<'files' | 'git' | 'debugger'>('files');
   const gitDirtyCount = useGitStore((state) => state.dirtyCount);
@@ -454,6 +457,21 @@ export const MainWorkspace: React.FC = () => {
           <span className="rounded bg-[#0E141C] px-1.5 py-0.2 text-[10px] text-[#5BF0B8]">
             🌿 dev
           </span>
+          <button
+            type="button"
+            onClick={() => setIsSessionsDrawerOpen(true)}
+            aria-label="Чаты и проекты"
+            title="Переключение между чатами и проектами"
+            className="ml-2 inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--foreground)] hover:border-[#5BF0B8]/50 hover:text-[#5BF0B8] transition-colors cursor-pointer"
+          >
+            <MessageSquareCode className="h-3.5 w-3.5 text-[#5BF0B8]" />
+            <span>Чаты и проекты</span>
+            {chatSessionsCount > 0 && (
+              <span className="rounded-full bg-[#1E293B] px-1.5 py-0 text-[10px] font-mono text-[#94A3B8]">
+                {chatSessionsCount}
+              </span>
+            )}
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -854,6 +872,11 @@ export const MainWorkspace: React.FC = () => {
       />
 
       <SshServersModal isOpen={isSshModalOpen} onClose={() => setIsSshModalOpen(false)} />
+
+      <ChatSessionsDrawer
+        isOpen={isSessionsDrawerOpen}
+        onClose={() => setIsSessionsDrawerOpen(false)}
+      />
       <AdaptiveMemoryModal
         isOpen={isAdaptiveMemoryOpen}
         onClose={() => setIsAdaptiveMemoryOpen(false)}

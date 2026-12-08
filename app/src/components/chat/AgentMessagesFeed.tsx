@@ -1,16 +1,19 @@
 import {
   AlertCircle,
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Code2,
+  Copy,
   FileCode,
   Folder,
   GitCompare,
   Quote,
   Sparkles,
   Terminal,
+  Undo2,
   User,
 } from 'lucide-react';
 import type React from 'react';
@@ -64,9 +67,28 @@ export function sanitizeToolTagsForDisplay(raw: string): string {
     (_m, n: string) => (hasBackendSummary ? '' : `\n\n✨ *Создаю скилл \`/${n}\`...*\n`),
   );
   // 6. Other internal tool tags
-  out = out.replace(/<(?:create_dir|delete_file|read_file|list_dir|ssh_exec)\s+[^>]*\/?>/gi, '');
+  out = out.replace(
+    /<(?:create_dir|delete_file|delete_dir|remove_file|remove_dir|read_file|list_dir|ssh_exec|web_search|web_fetch|run_command)\s+[^>]*\/?>/gi,
+    '',
+  );
 
   return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function formatRelativeTime(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 45) return 'только что';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}м назад`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}ч назад`;
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function formatExactClock(ts: number): string {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }) => {
@@ -74,8 +96,14 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
   const bottomRef = useRef<HTMLDivElement>(null);
   const openDiffForLastPassedRun = useChatStore((state) => state.openDiffForLastPassedRun);
   const setQuote = useChatStore((state) => state.setQuote);
+  const rewindToMessage = useChatStore((state) => state.rewindToMessage);
+  const isLoading = useChatStore((state) => state.isLoading);
+  const pipelineStatus = useChatStore((state) => state.pipelineStatus);
 
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [hoveredCheckpointIdx, setHoveredCheckpointIdx] = useState<number | null>(null);
+  const [activeCheckpointId, setActiveCheckpointId] = useState<string | null>(null);
   // Track open/collapsed state for "Worked for Xs" sections
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
   // Track open/collapsed state for assistant <think> reasoning spoilers (collapsed by default)
@@ -266,7 +294,30 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
     scrollToBottomNow(isNewMessage);
   }, [messages.length, lastMessageLen, scrollToBottomNow]);
 
-  if (messages.length === 0) {
+  const handleCopyPrompt = useCallback((msg: AgentMessage) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(msg.content);
+    }
+    setCopiedMsgId(msg.id);
+    setTimeout(() => {
+      setCopiedMsgId((prev) => (prev === msg.id ? null : prev));
+    }, 1500);
+  }, []);
+
+  const handleRewindToPrompt = useCallback(
+    (msg: AgentMessage) => {
+      rewindToMessage(msg.id);
+    },
+    [rewindToMessage],
+  );
+
+  const scrollToCheckpoint = useCallback((msgId: string) => {
+    setActiveCheckpointId(msgId);
+    const el = containerRef.current?.querySelector<HTMLElement>(`[data-checkpoint-id="${msgId}"]`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
+
+  if (messages.length === 0 && !isLoading && pipelineStatus !== 'coder_generating') {
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-[#94A3B8] select-none">
         <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#141B24] border border-[#1E293B] text-[#9B77F5] shadow-md mb-3">
@@ -342,328 +393,433 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
     );
   };
 
+  // Build Antigravity-style user turn checkpoints (each user message + paired assistant summary)
+  const checkpoints = messages
+    .map((m, idx) => ({ msg: m, idx }))
+    .filter((entry) => entry.msg.role === 'user')
+    .map((entry, cpIndex) => {
+      const nextAssistant = messages
+        .slice(entry.idx + 1)
+        .find((m) => m.role === 'assistant' || m.role === 'coder');
+      const rawReply = nextAssistant ? sanitizeToolTagsForDisplay(nextAssistant.content) : '';
+      const replyPreview = rawReply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      return {
+        id: entry.msg.id,
+        stepNumber: cpIndex + 1,
+        prompt: entry.msg.content,
+        replyPreview: replyPreview.slice(0, 140),
+        timestamp: entry.msg.timestamp,
+      };
+    });
+
   return (
-    <div
-      ref={containerRef}
-      role="feed"
-      aria-label="Лента сообщений субагентов"
-      onWheel={handleContainerWheel}
-      onScroll={handleContainerScroll}
-      onMouseUp={handleSelectionCheck}
-      onKeyUp={handleSelectionCheck}
-      className="relative flex-1 overflow-y-auto px-4 py-4 space-y-4 select-text text-xs"
-    >
-      {messages.map((msg, index) => {
-        const isUser = msg.role === 'user';
-        const isCoder = msg.role === 'coder';
-        const isReviewer = msg.role === 'reviewer';
-        const isAssistantOrSystem = msg.role === 'system' || (!isUser && !isCoder && !isReviewer);
-
-        // Turn key for collapsing assistant steps
-        const turnKey = `turn-${msg.sessionId}-${index}`;
-        // Default: expanded if active/latest or has test report/patch
-        const isStepExpanded = collapsedTurns[turnKey] ?? true;
-
-        // Extract thinking if content has <think>...</think>, orphan </think> (Qwen3 template prefix),
-        // or in-progress streaming <think>...
-        let mainContent = msg.content;
-        let thinkingContent: string | null = null;
-        let isThinkingStreaming = false;
-        const thinkMatch = /<think>([\s\S]*?)<\/think>/.exec(msg.content);
-        if (thinkMatch) {
-          thinkingContent = thinkMatch[1].trim();
-          mainContent = msg.content.replace(/<think>[\s\S]*?<\/think>/, '').trim();
-        } else {
-          const closeThinkIdx = msg.content.indexOf('</think>');
-          const openThinkIdx = msg.content.indexOf('<think>');
-          if (closeThinkIdx !== -1 && (openThinkIdx === -1 || closeThinkIdx < openThinkIdx)) {
-            // Qwen3 chat template injected `<think>` in the prompt prefix, so stream began inside thoughts
-            thinkingContent = msg.content.slice(0, closeThinkIdx).trim();
-            mainContent = msg.content.slice(closeThinkIdx + '</think>'.length).trim();
-          } else if (openThinkIdx !== -1) {
-            isThinkingStreaming = true;
-            thinkingContent = msg.content.slice(openThinkIdx + '<think>'.length).trim();
-            mainContent = msg.content.slice(0, openThinkIdx).trim();
-          }
-        }
-        const isThinkingOpen = expandedThinking[msg.id] ?? isThinkingStreaming;
-        if (isAssistantOrSystem) {
-          mainContent = sanitizeToolTagsForDisplay(mainContent);
-        }
-
-        // Format duration for "Worked for Xs" (Antigravity reference Screenshots 2 & 3)
-        const durationSec = msg.testReport?.executionTimeMs
-          ? Math.max(1, Math.round(msg.testReport.executionTimeMs / 100) / 10)
-          : (index % 3) + 2;
-
-        if (isUser) {
-          return (
-            <div key={msg.id} className="flex flex-col items-end">
-              <div className="flex items-center gap-1.5 text-[11px] mb-1 px-1 text-[#94A3B8]">
-                <span>Вы</span>
-                <User className="h-3 w-3 text-[#5BF0B8]" />
+    <div className="relative flex flex-1 min-h-0">
+      {/* Antigravity-style Vertical Checkpoint Minimap Rail (Screenshots 3 & 4) */}
+      {checkpoints.length > 0 && (
+        <nav
+          aria-label="Навигация по контрольным точкам диалога"
+          className="relative z-20 flex w-5 shrink-0 flex-col items-center justify-center gap-1.5 py-4 border-r border-[#1E293B]/30 select-none"
+        >
+          {checkpoints.map((cp, i) => {
+            const isActive =
+              activeCheckpointId === cp.id || (!activeCheckpointId && i === checkpoints.length - 1);
+            return (
+              <div
+                key={cp.id}
+                className="relative flex items-center justify-center"
+                onMouseEnter={() => setHoveredCheckpointIdx(i)}
+                onMouseLeave={() => setHoveredCheckpointIdx((prev) => (prev === i ? null : prev))}
+              >
                 <button
                   type="button"
-                  onClick={() => handleQuoteMessage(msg)}
-                  aria-label="Цитировать сообщение"
-                  title="Цитировать сообщение"
-                  className="opacity-50 hover:opacity-100 hover:text-[#9B77F5] transition-all p-0.5 rounded cursor-pointer"
-                >
-                  <Quote className="h-3 w-3" />
-                </button>
-              </div>
-
-              {/* User Bubble */}
-              <div className="rounded-2xl px-4 py-2.5 max-w-[85%] bg-[#1E293B] border border-[#334155] text-[#E2E8F0] shadow-sm">
-                <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
-
-                {/* Attached Context Items */}
-                {msg.attachments && msg.attachments.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 pt-2 border-t border-white/10">
-                    {msg.attachments.map((att) =>
-                      att.type === 'image' && att.previewDataUrl ? (
-                        <div
-                          key={att.id}
-                          title={att.name}
-                          className="overflow-hidden rounded-lg border border-[#334155] bg-[#0E141C] shadow-sm"
-                        >
-                          <img
-                            src={att.previewDataUrl}
-                            alt={att.name}
-                            className="max-h-24 max-w-[160px] object-cover"
-                          />
-                        </div>
-                      ) : (
-                        <span
-                          key={att.id}
-                          className="inline-flex items-center gap-1.5 rounded-md bg-[#0E141C] border border-[#334155] px-2 py-1 text-xs text-[#5BF0B8] font-mono shadow-sm"
-                          title={att.path}
-                        >
-                          {att.type === 'folder' ? (
-                            <Folder className="h-3.5 w-3.5 text-[#5BF0B8]" />
-                          ) : (
-                            <FileCode className="h-3.5 w-3.5 text-[#38BDF8]" />
-                          )}
-                          <span className="font-semibold">{att.name}</span>
-                        </span>
-                      ),
+                  onClick={() => scrollToCheckpoint(cp.id)}
+                  aria-label={`Перейти к шагу ${cp.stepNumber}: ${cp.prompt.slice(0, 40)}`}
+                  className={`rounded-full transition-all cursor-pointer ${
+                    isActive
+                      ? 'h-2.5 w-2.5 bg-[#5BF0B8] shadow-xs'
+                      : 'h-1.5 w-1.5 bg-[#64748B]/50 hover:bg-[#94A3B8] hover:scale-125'
+                  }`}
+                />
+                {hoveredCheckpointIdx === i && (
+                  <div
+                    role="tooltip"
+                    className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 z-50 w-64 rounded-xl border border-[#334155] bg-[#0E141C]/95 p-3 shadow-2xl backdrop-blur-md text-left"
+                  >
+                    <div className="text-xs font-semibold text-[#F8FAFC] line-clamp-2 leading-snug">
+                      {cp.prompt}
+                    </div>
+                    {cp.replyPreview && (
+                      <div className="mt-1.5 text-[11px] text-[#94A3B8] line-clamp-3 leading-relaxed">
+                        {cp.replyPreview}
+                      </div>
                     )}
+                    <div className="mt-2 flex items-center justify-between text-[10px] font-mono text-[#64748B] border-t border-[#1E293B] pt-1.5">
+                      <span>
+                        Шаг {cp.stepNumber} из {checkpoints.length}
+                      </span>
+                      <span>{formatExactClock(cp.timestamp)}</span>
+                    </div>
                   </div>
+                )}
+              </div>
+            );
+          })}
+        </nav>
+      )}
+
+      <div
+        ref={containerRef}
+        role="feed"
+        aria-label="Лента сообщений субагентов"
+        onWheel={handleContainerWheel}
+        onScroll={handleContainerScroll}
+        onMouseUp={handleSelectionCheck}
+        onKeyUp={handleSelectionCheck}
+        className="relative flex-1 overflow-y-auto px-4 py-4 space-y-4 select-text text-xs"
+      >
+        {messages.map((msg, index) => {
+          const isUser = msg.role === 'user';
+          const isCoder = msg.role === 'coder';
+          const isReviewer = msg.role === 'reviewer';
+          const isAssistantOrSystem = msg.role === 'system' || (!isUser && !isCoder && !isReviewer);
+
+          // Turn key for collapsing assistant steps
+          const turnKey = `turn-${msg.sessionId}-${index}`;
+          // Default: expanded if active/latest or has test report/patch
+          const isStepExpanded = collapsedTurns[turnKey] ?? true;
+
+          // Extract thinking cleanly: always split on the LAST `</think>` so even if the model
+          // quotes `<think>...</think>` inside its own thoughts (or omits opening `<think>`),
+          // zero internal thinking text or stray `</think>` tags can ever leak into the visible reply!
+          let mainContent = msg.content;
+          let thinkingContent: string | null = null;
+          let isThinkingStreaming = false;
+          const lastCloseIdx = msg.content.lastIndexOf('</think>');
+          const firstOpenIdx = msg.content.indexOf('<think>');
+          if (lastCloseIdx !== -1) {
+            const rawThought = msg.content.slice(0, lastCloseIdx);
+            thinkingContent = rawThought.replace(/<\/?think>/gi, '').trim();
+            mainContent = msg.content.slice(lastCloseIdx + '</think>'.length).trim();
+          } else if (firstOpenIdx !== -1) {
+            isThinkingStreaming = true;
+            thinkingContent = msg.content.slice(firstOpenIdx + '<think>'.length).trim();
+            mainContent = msg.content.slice(0, firstOpenIdx).trim();
+          }
+          const isThinkingOpen = expandedThinking[msg.id] ?? isThinkingStreaming;
+          if (isAssistantOrSystem) {
+            mainContent = sanitizeToolTagsForDisplay(mainContent);
+          }
+
+          // Format duration for "Worked for Xs" (Antigravity reference Screenshots 2 & 3)
+          const durationSec = msg.testReport?.executionTimeMs
+            ? Math.max(1, Math.round(msg.testReport.executionTimeMs / 100) / 10)
+            : (index % 3) + 2;
+
+          if (isUser) {
+            return (
+              <div
+                key={msg.id}
+                data-checkpoint-id={msg.id}
+                className="group flex flex-col items-end"
+              >
+                <div className="flex items-center gap-1.5 text-[11px] mb-1 px-1 text-[#94A3B8]">
+                  <span>Вы</span>
+                  <User className="h-3 w-3 text-[#5BF0B8]" />
+                  <button
+                    type="button"
+                    onClick={() => handleQuoteMessage(msg)}
+                    aria-label="Цитировать сообщение"
+                    title="Цитировать сообщение"
+                    className="opacity-50 hover:opacity-100 hover:text-[#9B77F5] transition-all p-0.5 rounded cursor-pointer"
+                  >
+                    <Quote className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {/* User Bubble */}
+                <div className="rounded-2xl px-4 py-2.5 max-w-[85%] bg-[#1E293B] border border-[#334155] text-[#E2E8F0] shadow-sm">
+                  <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
+
+                  {/* Attached Context Items */}
+                  {msg.attachments && msg.attachments.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5 pt-2 border-t border-white/10">
+                      {msg.attachments.map((att) =>
+                        att.type === 'image' && att.previewDataUrl ? (
+                          <div
+                            key={att.id}
+                            title={att.name}
+                            className="overflow-hidden rounded-lg border border-[#334155] bg-[#0E141C] shadow-sm"
+                          >
+                            <img
+                              src={att.previewDataUrl}
+                              alt={att.name}
+                              className="max-h-24 max-w-[160px] object-cover"
+                            />
+                          </div>
+                        ) : (
+                          <span
+                            key={att.id}
+                            className="inline-flex items-center gap-1.5 rounded-md bg-[#0E141C] border border-[#334155] px-2 py-1 text-xs text-[#5BF0B8] font-mono shadow-sm"
+                            title={att.path}
+                          >
+                            {att.type === 'folder' ? (
+                              <Folder className="h-3.5 w-3.5 text-[#5BF0B8]" />
+                            ) : (
+                              <FileCode className="h-3.5 w-3.5 text-[#38BDF8]" />
+                            )}
+                            <span className="font-semibold">{att.name}</span>
+                          </span>
+                        ),
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Antigravity-style User Prompt Footer: Time + Copy + Undo to this point (Screenshot 2) */}
+                <div className="mt-1 flex items-center gap-2 px-1 text-[10px] text-[#64748B]">
+                  <span title={formatExactClock(msg.timestamp)}>
+                    {formatRelativeTime(msg.timestamp)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyPrompt(msg)}
+                    aria-label="Копировать промпт"
+                    title="Копировать промпт"
+                    className="inline-flex items-center gap-0.5 rounded p-0.5 hover:text-[#E2E8F0] transition-colors cursor-pointer"
+                  >
+                    {copiedMsgId === msg.id ? (
+                      <Check className="h-3 w-3 text-[#5BF0B8]" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRewindToPrompt(msg)}
+                    aria-label="Откатить до этого шага"
+                    title="Откатить до этого шага"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[#1E293B] hover:text-[#5BF0B8] transition-colors cursor-pointer"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    <span className="hidden group-hover:inline">Откатить до этого шага</span>
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          // Assistant / Subagent Turn: Antigravity Solid-Text Style (Screenshots 2 & 3)
+          return (
+            <div key={msg.id} className="flex flex-col items-start w-full group">
+              {/* Dedicated Collapsible Thinking Spoiler for Assistant messages */}
+              {isAssistantOrSystem && thinkingContent && (
+                <div className="mb-2 w-full" data-testid="agent-thinking-spoiler">
+                  <button
+                    type="button"
+                    onClick={() => toggleThinkingExpanded(msg.id)}
+                    aria-expanded={isThinkingOpen}
+                    className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[#9B77F5] bg-[#141B24]/70 border border-[#1E293B] hover:border-[#9B77F5]/50 transition-colors cursor-pointer select-none"
+                  >
+                    <Sparkles className="h-3 w-3 shrink-0" />
+                    <span>
+                      {isThinkingStreaming ? 'Агент размышляет...' : 'Размышления агента'}
+                    </span>
+                    {isThinkingOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-[#94A3B8]" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" />
+                    )}
+                  </button>
+                  {isThinkingOpen && (
+                    <div
+                      data-testid="agent-thinking-content"
+                      className="mt-1.5 rounded-lg bg-[#0E141C] border border-[#1E293B] border-l-2 border-l-[#9B77F5]/60 px-3 py-2 text-[11px] text-[#94A3B8] italic whitespace-pre-wrap leading-relaxed"
+                    >
+                      {thinkingContent}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Header: Worked for Xs > (Collapsible for Coder/Reviewer pipeline steps) */}
+              {(isCoder || isReviewer) && (
+                <div className="mb-2">
+                  <button
+                    type="button"
+                    onClick={() => toggleTurnExpanded(turnKey)}
+                    className="flex items-center gap-1.5 text-xs text-[#94A3B8] hover:text-[#E2E8F0] transition-colors cursor-pointer select-none py-0.5 font-medium"
+                  >
+                    <span>Worked for {durationSec}s</span>
+                    {isStepExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-[#64748B]" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-[#64748B]" />
+                    )}
+                  </button>
+
+                  {/* Expanded Action List matching Screenshot 3 */}
+                  {isStepExpanded && (
+                    <div className="mt-1.5 ml-1 pl-3 border-l border-[#1E293B] space-y-2 text-xs">
+                      {/* Ran commands section */}
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] font-medium">
+                          <Terminal className="h-3 w-3 text-[#5BF0B8]" />
+                          <span>Ran commands</span>
+                        </div>
+
+                        {/* Subagent step entry */}
+                        <div className="rounded-lg bg-[#141B24]/40 border border-[#1E293B]/60 p-2.5 text-xs">
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-1.5">
+                              {isCoder && (
+                                <>
+                                  <Code2 className="h-3.5 w-3.5 text-[#F6AD55]" />
+                                  <span className="font-semibold text-[#F6AD55]">
+                                    💻 Кодер {msg.iteration ? `(Итерация ${msg.iteration})` : ''}
+                                  </span>
+                                </>
+                              )}
+                              {isReviewer && (
+                                <>
+                                  <Bot className="h-3.5 w-3.5 text-[#38BDF8]" />
+                                  <span className="font-semibold text-[#38BDF8]">
+                                    🔍 Ревьюер {msg.iteration ? `(Итерация ${msg.iteration})` : ''}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleQuoteMessage(msg)}
+                              aria-label="Цитировать сообщение"
+                              title="Цитировать сообщение"
+                              className="opacity-50 hover:opacity-100 hover:text-[#9B77F5] transition-all p-0.5 rounded cursor-pointer"
+                            >
+                              <Quote className="h-3 w-3" />
+                            </button>
+                          </div>
+
+                          {/* Test report if available */}
+                          {msg.testReport && renderTestReportCard(msg.testReport, msg.id)}
+
+                          {/* Diff Inspection Action if patch is available */}
+                          {msg.patchDiff && (
+                            <div className="mt-2 pt-2 border-t border-[#1E293B] flex items-center justify-between">
+                              <span className="text-[11px] text-[#94A3B8]">
+                                Сгенерирован патч изменений
+                              </span>
+                              <button
+                                type="button"
+                                onClick={openDiffForLastPassedRun}
+                                className="flex items-center gap-1.5 rounded bg-[#123B2E] border border-[#5BF0B8]/40 px-2.5 py-1 text-[11px] font-medium text-[#5BF0B8] hover:bg-[#154637] transition-colors cursor-pointer"
+                              >
+                                <GitCompare className="h-3.5 w-3.5" />
+                                <span>Сравнить в Diff</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Thinking block if present */}
+                      {thinkingContent && (
+                        <div className="rounded-lg bg-[#0E141C] border border-[#1E293B] p-2.5 text-xs text-[#94A3B8] italic">
+                          <div className="flex items-center gap-1 text-[11px] font-semibold text-[#9B77F5] not-italic mb-1">
+                            <Sparkles className="h-3 w-3" />
+                            <span>Размышления агента</span>
+                          </div>
+                          <div className="whitespace-pre-wrap leading-relaxed">
+                            {thinkingContent}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Solid text response (Сплошной текст без рамок, Screenshot 2) */}
+              <div className="w-full text-xs text-[#E2E8F0] leading-relaxed pt-1">
+                {isAssistantOrSystem ? (
+                  <div className="relative">
+                    <MarkdownViewer content={mainContent} />
+                  </div>
+                ) : (
+                  /* For coder/reviewer messages that have plain text descriptions */
+                  mainContent && (
+                    <div className="whitespace-pre-wrap text-[#CBD5E1] leading-relaxed">
+                      {mainContent}
+                    </div>
+                  )
                 )}
               </div>
             </div>
           );
-        }
-
-        // Assistant / Subagent Turn: Antigravity Solid-Text Style (Screenshots 2 & 3)
-        return (
-          <div key={msg.id} className="flex flex-col items-start w-full group">
-            {/* Dedicated Collapsible Thinking Spoiler for Assistant messages */}
-            {isAssistantOrSystem && thinkingContent && (
-              <div className="mb-2 w-full" data-testid="agent-thinking-spoiler">
-                <button
-                  type="button"
-                  onClick={() => toggleThinkingExpanded(msg.id)}
-                  aria-expanded={isThinkingOpen}
-                  className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[#9B77F5] bg-[#141B24]/70 border border-[#1E293B] hover:border-[#9B77F5]/50 transition-colors cursor-pointer select-none"
-                >
-                  <Sparkles className="h-3 w-3 shrink-0" />
-                  <span>{isThinkingStreaming ? 'Агент размышляет...' : 'Размышления агента'}</span>
-                  {isThinkingOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-[#94A3B8]" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" />
-                  )}
-                </button>
-                {isThinkingOpen && (
-                  <div
-                    data-testid="agent-thinking-content"
-                    className="mt-1.5 rounded-lg bg-[#0E141C] border border-[#1E293B] border-l-2 border-l-[#9B77F5]/60 px-3 py-2 text-[11px] text-[#94A3B8] italic whitespace-pre-wrap leading-relaxed"
-                  >
-                    {thinkingContent}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Header: Worked for Xs > (Collapsible for Coder/Reviewer pipeline steps) */}
-            {(isCoder || isReviewer) && (
-              <div className="mb-2">
-                <button
-                  type="button"
-                  onClick={() => toggleTurnExpanded(turnKey)}
-                  className="flex items-center gap-1.5 text-xs text-[#94A3B8] hover:text-[#E2E8F0] transition-colors cursor-pointer select-none py-0.5 font-medium"
-                >
-                  <span>Worked for {durationSec}s</span>
-                  {isStepExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-[#64748B]" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-[#64748B]" />
-                  )}
-                </button>
-
-                {/* Expanded Action List matching Screenshot 3 */}
-                {isStepExpanded && (
-                  <div className="mt-1.5 ml-1 pl-3 border-l border-[#1E293B] space-y-2 text-xs">
-                    {/* Ran commands section */}
-                    <div className="flex flex-col gap-1.5">
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] font-medium">
-                        <Terminal className="h-3 w-3 text-[#5BF0B8]" />
-                        <span>Ran commands</span>
-                      </div>
-
-                      {/* Subagent step entry */}
-                      <div className="rounded-lg bg-[#141B24]/40 border border-[#1E293B]/60 p-2.5 text-xs">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-1.5">
-                            {isCoder && (
-                              <>
-                                <Code2 className="h-3.5 w-3.5 text-[#F6AD55]" />
-                                <span className="font-semibold text-[#F6AD55]">
-                                  💻 Кодер {msg.iteration ? `(Итерация ${msg.iteration})` : ''}
-                                </span>
-                              </>
-                            )}
-                            {isReviewer && (
-                              <>
-                                <Bot className="h-3.5 w-3.5 text-[#38BDF8]" />
-                                <span className="font-semibold text-[#38BDF8]">
-                                  🔍 Ревьюер {msg.iteration ? `(Итерация ${msg.iteration})` : ''}
-                                </span>
-                              </>
-                            )}
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => handleQuoteMessage(msg)}
-                            aria-label="Цитировать сообщение"
-                            title="Цитировать сообщение"
-                            className="opacity-50 hover:opacity-100 hover:text-[#9B77F5] transition-all p-0.5 rounded cursor-pointer"
-                          >
-                            <Quote className="h-3 w-3" />
-                          </button>
-                        </div>
-
-                        {/* Test report if available */}
-                        {msg.testReport && renderTestReportCard(msg.testReport, msg.id)}
-
-                        {/* Diff Inspection Action if patch is available */}
-                        {msg.patchDiff && (
-                          <div className="mt-2 pt-2 border-t border-[#1E293B] flex items-center justify-between">
-                            <span className="text-[11px] text-[#94A3B8]">
-                              Сгенерирован патч изменений
-                            </span>
-                            <button
-                              type="button"
-                              onClick={openDiffForLastPassedRun}
-                              className="flex items-center gap-1.5 rounded bg-[#123B2E] border border-[#5BF0B8]/40 px-2.5 py-1 text-[11px] font-medium text-[#5BF0B8] hover:bg-[#154637] transition-colors cursor-pointer"
-                            >
-                              <GitCompare className="h-3.5 w-3.5" />
-                              <span>Сравнить в Diff</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Thinking block if present */}
-                    {thinkingContent && (
-                      <div className="rounded-lg bg-[#0E141C] border border-[#1E293B] p-2.5 text-xs text-[#94A3B8] italic">
-                        <div className="flex items-center gap-1 text-[11px] font-semibold text-[#9B77F5] not-italic mb-1">
-                          <Sparkles className="h-3 w-3" />
-                          <span>Размышления агента</span>
-                        </div>
-                        <div className="whitespace-pre-wrap leading-relaxed">{thinkingContent}</div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Solid text response (Сплошной текст без рамок, Screenshot 2) */}
-            <div className="w-full text-xs text-[#E2E8F0] leading-relaxed pt-1">
-              {isAssistantOrSystem ? (
-                <div className="relative">
-                  <MarkdownViewer content={mainContent} />
-                  <div className="mt-1 flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleQuoteMessage(msg)}
-                      aria-label="Цитировать сообщение"
-                      title="Цитировать сообщение"
-                      className="opacity-0 group-hover:opacity-60 hover:!opacity-100 hover:text-[#9B77F5] transition-all p-0.5 rounded cursor-pointer"
-                    >
-                      <Quote className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                /* For coder/reviewer messages that have plain text descriptions */
-                mainContent && (
-                  <div className="whitespace-pre-wrap text-[#CBD5E1] leading-relaxed">
-                    {mainContent}
-                  </div>
-                )
-              )}
-            </div>
+        })}
+        {/* Subtle Antigravity-style inline working indicator right below the latest message */}
+        {(isLoading || pipelineStatus === 'coder_generating') && (
+          <output
+            aria-live="polite"
+            className="block py-1 text-xs font-normal text-[#94A3B8] animate-pulse select-none"
+          >
+            Работает...
+          </output>
+        )}
+        {/* Floating Selection Popover (Screenshot 2: Quote Ctrl+L | Side Question Ctrl+E) */}
+        {selectionPopup && (
+          <div
+            data-testid="chat-selection-popover"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            style={{
+              top: `${selectionPopup.y}px`,
+              left: `${selectionPopup.x}px`,
+            }}
+            className="absolute z-50 flex items-center rounded-md border border-[#334155] bg-[#1E293B] shadow-2xl p-0.5 text-xs animate-in fade-in zoom-in-95 duration-100"
+          >
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                handleQuoteText(selectionPopup.text);
+              }}
+              aria-label="Цитировать выделенный текст"
+              className="flex items-center gap-1.5 rounded px-2 py-1 text-[#E2E8F0] hover:bg-[#334155] hover:text-white transition-colors cursor-pointer"
+            >
+              <span className="font-medium">Quote</span>
+              <span className="text-[10px] text-[#94A3B8]">Ctrl+L</span>
+            </button>
+            <div className="h-3.5 w-px bg-[#334155]" />
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                handleSideQuestionText(selectionPopup.text);
+              }}
+              aria-label="Задать Side Question по выделенному тексту"
+              className="flex items-center gap-1.5 rounded px-2 py-1 text-[#E2E8F0] hover:bg-[#334155] hover:text-white transition-colors cursor-pointer"
+            >
+              <span className="font-medium">Side Question</span>
+              <span className="text-[10px] text-[#94A3B8]">Ctrl+E</span>
+            </button>
           </div>
-        );
-      })}
-      {/* Floating Selection Popover (Screenshot 2: Quote Ctrl+L | Side Question Ctrl+E) */}
-      {selectionPopup && (
-        <div
-          data-testid="chat-selection-popover"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          style={{
-            top: `${selectionPopup.y}px`,
-            left: `${selectionPopup.x}px`,
-          }}
-          className="absolute z-50 flex items-center rounded-md border border-[#334155] bg-[#1E293B] shadow-2xl p-0.5 text-xs animate-in fade-in zoom-in-95 duration-100"
-        >
-          <button
-            type="button"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-            }}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              handleQuoteText(selectionPopup.text);
-            }}
-            aria-label="Цитировать выделенный текст"
-            className="flex items-center gap-1.5 rounded px-2 py-1 text-[#E2E8F0] hover:bg-[#334155] hover:text-white transition-colors cursor-pointer"
-          >
-            <span className="font-medium">Quote</span>
-            <span className="text-[10px] text-[#94A3B8]">Ctrl+L</span>
-          </button>
-          <div className="h-3.5 w-px bg-[#334155]" />
-          <button
-            type="button"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-            }}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              handleSideQuestionText(selectionPopup.text);
-            }}
-            aria-label="Задать Side Question по выделенному тексту"
-            className="flex items-center gap-1.5 rounded px-2 py-1 text-[#E2E8F0] hover:bg-[#334155] hover:text-white transition-colors cursor-pointer"
-          >
-            <span className="font-medium">Side Question</span>
-            <span className="text-[10px] text-[#94A3B8]">Ctrl+E</span>
-          </button>
-        </div>
-      )}
+        )}
 
-      <div ref={bottomRef} />
+        <div ref={bottomRef} />
+      </div>
     </div>
   );
 };
