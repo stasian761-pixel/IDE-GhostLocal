@@ -212,5 +212,29 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     const cleanedStreaming = sanitizeToolTagsForDisplay(streamingRaw);
     expect(cleanedStreaming).not.toContain('<write_file');
     expect(cleanedStreaming).toContain('skill.md');
+
+    const editRaw =
+      'Обновляю код:\n<edit_file path="src/app.ts">\n<<<SEARCH\nconst a = 1;\n===\nconst a = 2;\n>>>REPLACE\n</edit_file>';
+    const cleanedEdit = sanitizeToolTagsForDisplay(editRaw);
+    expect(cleanedEdit).not.toContain('<edit_file');
+    expect(cleanedEdit).not.toContain('<<<SEARCH');
+    expect(cleanedEdit).toContain('app.ts');
+  });
+
+  it('collapses orphan </think> prefix thoughts into Размышления агента spoiler', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'msg-orphan-think',
+        sessionId: 's-6',
+        role: 'assistant',
+        content: 'Скрытые размышления без открывающего тега.\n</think>\nГотово, файл создан!',
+        timestamp: 8000,
+      },
+    ];
+
+    render(<AgentMessagesFeed messages={messages} />);
+    expect(screen.getByText('Размышления агента')).toBeInTheDocument();
+    expect(screen.getByText('Готово, файл создан!')).toBeInTheDocument();
+    expect(screen.queryByText(/<\/think>/)).not.toBeInTheDocument();
   });
 });

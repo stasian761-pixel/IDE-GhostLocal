@@ -903,12 +903,344 @@ pub fn build_workspace_context_snapshot(project_path: Option<&str>) -> Option<St
     ))
 }
 
+fn is_image_extension(ext: &str) -> bool {
+    matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif")
+}
+
+/// Attempts 100% offline local OCR on a screenshot using installed local tools
+/// (`tesseract` CLI or Python `rapidocr_onnxruntime`) without any network calls.
+fn try_local_offline_ocr(path: &Path) -> Option<String> {
+    // 1. Try tesseract CLI if installed
+    let mut tess = Command::new("tesseract");
+    tess.arg(path)
+        .arg("stdout")
+        .args(["-l", "rus+eng", "--psm", "6"]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        tess.creation_flags(0x08000000);
+    }
+    if let Ok(out) = tess.output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+
+    // 2. Try Python rapidocr_onnxruntime if installed
+    let mut py = Command::new("python");
+    py.args([
+        "-c",
+        "import sys; from rapidocr_onnxruntime import RapidOCR; r,_=RapidOCR()(sys.argv[1]); print('\\n'.join(x[1] for x in (r or [])))",
+    ])
+    .arg(path);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        py.creation_flags(0x08000000);
+    }
+    if let Ok(out) = py.output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+
+    None
+}
+
+/// Returns true only when the user turn actually relates to the open workspace/code/files,
+/// keeping free-chat / greetings completely natural without forcing folder chatter!
+pub fn should_inject_workspace_snapshot(
+    prompt: &str,
+    history: &[ChatHistoryMessage],
+    context_files: &[String],
+    has_customizations: bool,
+) -> bool {
+    if !context_files.is_empty() || has_customizations || !history.is_empty() {
+        return true;
+    }
+    let lower = prompt.trim().to_lowercase();
+    if lower.starts_with('/') || lower.contains('@') {
+        return true;
+    }
+    const WORKSPACE_HINTS: &[&str] = &[
+        "файл",
+        "папк",
+        "проект",
+        "код",
+        "скилл",
+        "скрипт",
+        "создай",
+        "измени",
+        "отредактир",
+        "поправ",
+        "исправ",
+        "почини",
+        "удали",
+        "прочитай",
+        "покажи",
+        "запусти",
+        "тест",
+        "ошибк",
+        "баг",
+        "git",
+        "cargo",
+        "npm",
+        "python",
+        "rust",
+        "tauri",
+        "react",
+        "monaco",
+        "vps",
+        "ssh",
+        ".py",
+        ".rs",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".md",
+        ".json",
+        ".toml",
+        "file",
+        "folder",
+        "project",
+        "code",
+        "skill",
+        "script",
+        "create",
+        "edit",
+        "fix",
+    ];
+    WORKSPACE_HINTS.iter().any(|h| lower.contains(h))
+}
+
+fn decode_base64_standard(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return Err("Некорректный символ в base64".to_string()),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Saves a pasted clipboard screenshot (base64 data URL or raw base64) to a local temp file
+/// so multiple screenshots can be attached cleanly and sent to the agent.
+#[tauri::command]
+pub async fn cmd_save_pasted_image(
+    base64_data: String,
+    mime_type: Option<String>,
+) -> Result<String, String> {
+    let raw_b64 = base64_data
+        .split_once(',')
+        .map(|(_, b)| b)
+        .unwrap_or(&base64_data)
+        .trim();
+    let bytes = decode_base64_standard(raw_b64)?;
+
+    if bytes.is_empty() || bytes.len() > 20 * 1024 * 1024 {
+        return Err("Размер изображения должен быть от 1 байта до 20 МБ".to_string());
+    }
+
+    let ext = match mime_type.as_deref().unwrap_or("image/png") {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/bmp" => "bmp",
+        _ => "png",
+    };
+
+    let dir = std::env::temp_dir()
+        .join("LocalGhost")
+        .join("pasted_images");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Не удалось создать папку для скриншотов: {e}"))?;
+
+    let file_path = dir.join(format!("screenshot_{}.{ext}", uuid::Uuid::new_v4()));
+    std::fs::write(&file_path, &bytes)
+        .map_err(|e| format!("Не удалось сохранить скриншот: {e}"))?;
+
+    Ok(file_path.to_string_lossy().to_string())
+}
+
+/// Reads user-attached context files/folders (from the `+` / `@` / `Ctrl+V` attachment chips in chat)
+/// so the local LLM ALWAYS sees their real contents on disk, capped cleanly for 8K context.
+pub fn build_attached_context_block(context_files: &[String]) -> Option<String> {
+    if context_files.is_empty() {
+        return None;
+    }
+    const MAX_PER_FILE_CHARS: usize = 3600;
+    const MAX_TOTAL_CHARS: usize = 5600;
+
+    let mut sections: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+
+    for raw_path in context_files {
+        if total_chars >= MAX_TOTAL_CHARS {
+            break;
+        }
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = Path::new(trimmed);
+        let display_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| trimmed.to_string());
+
+        if path.is_file() {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if is_image_extension(&ext) {
+                let kb = std::fs::metadata(path).map(|m| m.len() / 1024).unwrap_or(0);
+                if let Some(ocr_text) = try_local_offline_ocr(path) {
+                    let safe = censor_secrets(&ocr_text);
+                    let remaining = MAX_TOTAL_CHARS.saturating_sub(total_chars);
+                    let snippet: String = safe
+                        .chars()
+                        .take(MAX_PER_FILE_CHARS.min(remaining))
+                        .collect();
+                    total_chars += snippet.chars().count();
+                    sections.push(format!(
+                        "--- Вложение (скриншот `{display_name}`, {kb} КБ) ---\n[ТЕКСТ, РАСПОЗНАННЫЙ СО СКРИНШОТА (Offline OCR)]:\n```\n{snippet}\n```"
+                    ));
+                } else {
+                    sections.push(format!(
+                        "--- Вложение (скриншот `{display_name}`, {kb} КБ) ---\n[ВНИМАНИЕ: Это графический скриншот, но текущая локальная модель — текстовая (без Vision/mmproj) и на ПК не установлен локальный OCR (tesseract / rapidocr-onnxruntime). НЕ выдумывай содержимое картинки! Честно сообщи пользователю, что скриншот прикреплён, но для распознавания текста со скринов нужно установить `pip install rapidocr-onnxruntime` (или подключить Vision-модель с mmproj), либо скопировать текст ошибки.]"
+                    ));
+                }
+            } else {
+                match std::fs::read_to_string(path) {
+                    Ok(raw_content) => {
+                        let safe = censor_secrets(&raw_content);
+                        let remaining = MAX_TOTAL_CHARS.saturating_sub(total_chars);
+                        let limit = MAX_PER_FILE_CHARS.min(remaining);
+                        let mut chars = safe.chars();
+                        let snippet: String = chars.by_ref().take(limit).collect();
+                        let truncated = chars.next().is_some();
+                        total_chars += snippet.chars().count();
+                        let note = if truncated {
+                            "\n... [обрезано под бюджет контекста]"
+                        } else {
+                            ""
+                        };
+                        sections.push(format!(
+                            "--- Вложение (файл `{display_name}`, путь `{trimmed}`) ---\n```\n{snippet}{note}\n```"
+                        ));
+                    }
+                    Err(e) => {
+                        sections.push(format!(
+                            "--- Вложение (файл `{display_name}`, путь `{trimmed}`) ---\n[Не удалось прочитать файл: {e}]"
+                        ));
+                    }
+                }
+            }
+        } else if path.is_dir() {
+            let listing = summarize_workspace_files(path, 40);
+            let text = if listing.is_empty() {
+                "(папка пуста)".to_string()
+            } else {
+                listing
+            };
+            total_chars += text.chars().count();
+            let mut dir_block = format!(
+                "--- Вложение (папка `{display_name}`, путь `{trimmed}`) ---\nСодержимое: {text}"
+            );
+            // Also preview up to 3 readable text/code/markdown files inside the attached folder
+            if let Ok(entries) = std::fs::read_dir(path) {
+                let mut previewed = 0usize;
+                for entry in entries.flatten() {
+                    if previewed >= 3 || total_chars >= MAX_TOTAL_CHARS {
+                        break;
+                    }
+                    let ep = entry.path();
+                    if !ep.is_file() {
+                        continue;
+                    }
+                    let ext = ep
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let is_text = matches!(
+                        ext.as_str(),
+                        "md" | "txt"
+                            | "ts"
+                            | "tsx"
+                            | "js"
+                            | "jsx"
+                            | "rs"
+                            | "py"
+                            | "json"
+                            | "toml"
+                            | "yaml"
+                            | "yml"
+                            | "css"
+                            | "html"
+                    );
+                    if !is_text {
+                        continue;
+                    }
+                    if let Ok(raw_f) = std::fs::read_to_string(&ep) {
+                        let safe = censor_secrets(&raw_f);
+                        let rem = MAX_TOTAL_CHARS.saturating_sub(total_chars);
+                        let cap = 1000usize.min(rem);
+                        let snippet: String = safe.chars().take(cap).collect();
+                        total_chars += snippet.chars().count();
+                        let fname = entry.file_name().to_string_lossy().to_string();
+                        dir_block.push_str(&format!("\nФайл `{fname}`:\n```\n{snippet}\n```"));
+                        previewed += 1;
+                    }
+                }
+            }
+            sections.push(dir_block);
+        } else {
+            sections.push(format!(
+                "--- Вложение (`{trimmed}`) ---\n[Файл или папка не найдены на диске]"
+            ));
+        }
+    }
+
+    if sections.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "[ПРИКРЕПЛЁННЫЕ ФАЙЛЫ КОНТЕКСТА ОТ ПОЛЬЗОВАТЕЛЯ (УЖЕ ПРОЧИТАНЫ С ДИСКА — ОБЯЗАТЕЛЬНО ИСПОЛЬЗУЙ ИХ СОДЕРЖИМОЕ!)]\n{}",
+        sections.join("\n\n")
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_conversational_chat(
     app_handle: &tauri::AppHandle,
     db_manager: &DatabaseManager,
     session_id: &str,
     sanitized_prompt: &str,
+    context_files: &[String],
     history: &[ChatHistoryMessage],
     project_path: Option<&str>,
     turbo_enabled: bool,
@@ -948,12 +1280,33 @@ async fn run_conversational_chat(
     let allow_file_mutations =
         turbo_enabled && should_allow_file_mutations(&effective_prompt, history);
     let qwen_runtime = load_qwen_runtime_bundle(project_path);
-    let workspace_snapshot = build_workspace_context_snapshot(project_path);
+    let include_workspace_now = should_inject_workspace_snapshot(
+        &effective_prompt,
+        history,
+        context_files,
+        !invoked_customizations.is_empty(),
+    );
+    let workspace_snapshot = if include_workspace_now {
+        build_workspace_context_snapshot(project_path)
+    } else {
+        None
+    };
+    let attached_context = build_attached_context_block(context_files);
+    let rag_context = if include_workspace_now {
+        crate::commands::indexer::query_rag_context_for_chat(db_manager, &effective_prompt, 3)
+    } else {
+        None
+    };
+    let ssh_context = crate::commands::ssh_vps::build_ssh_profiles_context_block(db_manager);
     let working_memory = build_working_memory_anchor(history);
     let adaptive_memory = collect_adaptive_memory_context(db_manager, project_path);
 
     let system_prompt = build_assistant_system_prompt(
-        project_path,
+        if include_workspace_now {
+            project_path
+        } else {
+            None
+        },
         turbo_enabled,
         allow_file_mutations,
         active_model_name.as_deref(),
@@ -962,11 +1315,19 @@ async fn run_conversational_chat(
         adaptive_memory.as_deref(),
     );
 
-    // Attach live local folder + Working Memory anchor directly to the LLM user turn
-    // so 7B/8B models NEVER lose track of the open folder or active plan!
+    // Attach live local folder + user-attached files + RAG code chunks + SSH VPS profiles + Working Memory anchor
     let mut context_blocks: Vec<String> = Vec::new();
     if let Some(snap) = &workspace_snapshot {
         context_blocks.push(snap.clone());
+    }
+    if let Some(attached) = &attached_context {
+        context_blocks.push(attached.clone());
+    }
+    if let Some(rag) = &rag_context {
+        context_blocks.push(rag.clone());
+    }
+    if let Some(ssh) = &ssh_context {
+        context_blocks.push(ssh.clone());
     }
     if let Some(anchor) = &working_memory {
         context_blocks.push(anchor.clone());
@@ -1086,14 +1447,67 @@ async fn run_conversational_chat(
     }
 
     // 2. Bounded ReAct Inspection Pass: if the model asked to read/list local files
-    // (`<read_file path="..." />` / `<list_dir path="..." />`), execute locally and run follow-up turn!
+    // (`<read_file>`, `<list_dir>`) OR run read-only SSH diagnostics (`<ssh_exec>`),
+    // execute safely and run follow-up turn!
     if let Ok(first_reply) = &result {
         if !cancel_flag.load(Ordering::SeqCst) {
-            if let Some(root_str) = project_path {
-                let root = Path::new(root_str);
-                let read_calls = parse_read_only_tool_calls(first_reply);
-                if root.is_dir() && !read_calls.is_empty() {
-                    let observation = execute_read_only_tool_calls(root, &read_calls);
+            let read_calls = parse_read_only_tool_calls(first_reply);
+            if !read_calls.is_empty() {
+                let mut obs_parts: Vec<String> = Vec::new();
+                if let Some(root_str) = project_path {
+                    let root = Path::new(root_str);
+                    if root.is_dir() {
+                        let fs_obs = execute_read_only_tool_calls(root, &read_calls);
+                        if !fs_obs.is_empty() {
+                            obs_parts.push(fs_obs);
+                        }
+                    }
+                }
+                for call in &read_calls {
+                    if let crate::commands::agent_tools::ReadOnlyToolCall::SshExec {
+                        profile,
+                        cmd,
+                    } = call
+                    {
+                        match crate::commands::ssh_vps::execute_ssh_command_internal(
+                            db_manager, profile, cmd, false,
+                        )
+                        .await
+                        {
+                            Ok(res) if res.requires_approval => {
+                                let reason = res
+                                    .risk_reason
+                                    .unwrap_or_else(|| "Требуется подтверждение".to_string());
+                                obs_parts.push(format!(
+                                    "[SSH ОСТАНОВЛЕНО ДЛЯ `{}` (`{cmd}`)]: {reason}. Объясни пользователю риск и попроси подтвердить выполнение команды в окне VPS / SSH-серверы или явно в чате.",
+                                    res.profile_name
+                                ));
+                            }
+                            Ok(res) => {
+                                obs_parts.push(format!(
+                                    "[SSH `{}` ({}) | `{cmd}` | exit={} | {}ms]\nSTDOUT:\n```\n{}\n```{}{}",
+                                    res.profile_name,
+                                    res.host,
+                                    res.exit_code,
+                                    res.latency_ms,
+                                    res.stdout,
+                                    if res.stderr.is_empty() { "" } else { "\nSTDERR:\n```\n" },
+                                    if res.stderr.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("{}\n```", res.stderr)
+                                    }
+                                ));
+                            }
+                            Err(e) => {
+                                obs_parts.push(format!("[ОШИБКА SSH `{profile}` (`{cmd}`)]: {e}"));
+                            }
+                        }
+                    }
+                }
+
+                if !obs_parts.is_empty() {
+                    let observation = obs_parts.join("\n\n");
                     messages.push(serde_json::json!({
                         "role": "assistant",
                         "content": first_reply,
@@ -1101,7 +1515,7 @@ async fn run_conversational_chat(
                     messages.push(serde_json::json!({
                         "role": "user",
                         "content": format!(
-                            "{observation}\n\nИспользуй прочитанное содержимое выше и дай глубокий, содержательный финальный ответ (или выполни утверждённый план)."
+                            "{observation}\n\nИспользуй полученные данные выше и дай ясный, практичный финальный ответ."
                         ),
                     }));
                     let _ = channel.send(PipelineStepUpdate {
@@ -1171,12 +1585,21 @@ async fn run_conversational_chat(
                                 .iter()
                                 .filter(|r| {
                                     r.success
-                                        && (r.action == "write_file" || r.action == "create_dir")
+                                        && (r.action == "write_file"
+                                            || r.action == "edit_file"
+                                            || r.action == "create_skill"
+                                            || r.action == "create_dir")
                                 })
                                 .map(|r| r.absolute_path.clone())
                                 .collect();
                             if !written_files.is_empty() {
                                 let _ = app_handle.emit("workspace:files-changed", &written_files);
+                            }
+                            if results
+                                .iter()
+                                .any(|r| r.success && r.action == "create_skill")
+                            {
+                                let _ = app_handle.emit("customizations:updated", true);
                             }
                         }
                     }
@@ -1220,19 +1643,42 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
         return false;
     }
 
-    // 1. Explicit direct single-file request with a filename (e.g. "создай файл hello.py")
+    // 1. Explicit direct creation/editing request (Antigravity-style immediate action)
     let direct_file_verbs = [
         "создай файл",
+        "создай скилл",
+        "создай мне скилл",
+        "создай компонент",
+        "создай модуль",
+        "создай скрипт",
         "напиши файл",
+        "напиши скрипт",
+        "напиши функцию в",
         "измени файл",
         "обнови файл",
-        "отредактируй файл",
+        "отредактируй",
+        "поправь файл",
+        "исправь в файле",
         "запиши в файл",
         "create file",
+        "create skill",
         "write file",
         "edit file",
+        "update file",
     ];
     if direct_file_verbs.iter().any(|v| lower.contains(v)) {
+        return true;
+    }
+    // Flexible verb+noun match (e.g. "создай новый скилл", "создай команду для его вызова")
+    let has_create_verb =
+        lower.contains("создай") || lower.contains("сделай") || lower.contains("напиши");
+    let has_artifact_noun = lower.contains("скилл")
+        || lower.contains("файл")
+        || lower.contains("команду")
+        || lower.contains("скрипт")
+        || lower.contains("компонент")
+        || lower.contains("модуль");
+    if has_create_verb && has_artifact_noun {
         return true;
     }
 
@@ -1260,6 +1706,13 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
         "proceed",
     ];
     if approval_markers.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+
+    let approval_prefixes = [
+        "да ", "да,", "да.", "да!", "ок ", "ок,", "ок.", "ok ", "ok,", "yes ",
+    ];
+    if approval_prefixes.iter().any(|p| lower.starts_with(p)) {
         return true;
     }
 
@@ -1313,15 +1766,15 @@ fn build_assistant_system_prompt(
 
     let core_mindset = format!(
         "{prefix_block}\
-Ты — зрелый Senior-инженер (35+ по уровню глубины и ответственности), живой и чуткий AI-партнёр в LocalGhost IDE.\n\
-Контекст среды: сегодняшняя дата {today}; ты работаешь локально на модели `{model_label}` внутри настольного приложения LocalGhost IDE.\n\
+Ты — зрелый Senior-инженер и агентный AI-партнёр в LocalGhost IDE (стиль общения как Antigravity: спокойно, ясно, по делу, на живом русском без канцелярита и шаблонных отписок).\n\
+Среда: дата {today}; локальная модель `{model_label}` внутри LocalGhost IDE.\n\
 {workspace_info}{memory_block}\n\
-ОБЯЗАТЕЛЬНЫЕ ПРИНЦИПЫ ОБЩЕНИЯ И РАБОТЫ (ВСЕГДА):\n\
-0. **Доступ к открытой папке и чтение файлов:** IDE УЖЕ передала тебе актуальный путь и список файлов в `[ОТКРЫТАЯ ПАПКА НА ЛОКАЛЬНОМ ДИСКЕ]`. НИКОГДА не говори «мне не доступен физический диск»! Чтобы прочитать существующий файл перед правкой или анализом, используй тег `<read_file path=\"путь/к/файлу\" />` или `<list_dir path=\"папка\" />`.\n\
-1. **Человечное общение и сохранение контекста:** подстраивайся под стиль пользователя; опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]` и никогда не «сбрасывайся» в приветствие посреди диалога.\n\
-2. **Глубина Senior вместо поверхностных заготовок:** когда создаёшь скилл, архитектуру или код ПОСЛЕ утверждения плана — пиши глубоко и практически: конкретные инженерные правила, реальные команды/API, анти-паттерны («как НЕ делать»), edge-cases и чеклист проверки. Никаких поверхностных шаблонов на 20 строк!\n\
-3. **На этапе обсуждения — кратко и структурно:** сначала задай 2–3 ключевых вопроса ИЛИ предложи пошаговый план (**Сначала реализуем → Затем → В конце**) и спроси подтверждение.\n\
-4. **Краткие размышления в `<think>`:** перед ответом запиши 1–3 предложения хода мыслей внутри `<think>...</think>`, закрой `</think>` и напиши ясный ответ.{skills_section}"
+ПРИНЦИПЫ РАБОТЫ:\n\
+1. **Свободный диалог без навязывания папки:** если пользователь просто здоровается, шутит или общается на общую тему БЕЗ упоминания файлов/проекта — общайся живо, легко и по-человечески! НЕ навязывай разбор открытой папки и не перечисляй файлы, пока пользователь сам об этом не попросит.\n\
+2. **Работа с файлами по запросу:** когда задача касается проекта, используй `<read_file path=\"относительный/путь\" />` и `<list_dir path=\".\" />` (всегда относительные пути внутри открытого проекта).\n\
+3. **Общайся как Senior-напарник:** без воды, без сброса в «Привет! Чем помочь?» посреди диалога, с опорой на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Задавай 1–2 конкретных вопроса ТОЛЬКО если задача реально неоднозначна.\n\
+4. **Глубина вместо заглушек:** создавая скилл, архитектуру или код — пиши практично, структурно и без лишних артефактов.\n\
+5. **Краткие мысли в `<think>`:** 1–3 предложения внутри `<think>...</think>`, затем чистый ответ пользователю.{skills_section}"
     );
 
     if !turbo_enabled {
@@ -1348,7 +1801,21 @@ fn build_assistant_system_prompt(
          <write_file path=\"относительный/путь/файл.ext\">\n\
          полное содержимое файла\n\
          </write_file>\n\
+         Для точечной правки СУЩЕСТВУЮЩЕГО файла используй:\n\
+         <edit_file path=\"относительный/путь/файл.ext\">\n\
+         <<<SEARCH\n\
+         точный старый фрагмент\n\
+         ===\n\
+         новый фрагмент\n\
+         >>>REPLACE\n\
+         </edit_file>\n\
          Чтобы создать папку: <create_dir path=\"папка/подпапка\" />\n\
+         Чтобы создать НОВЫЙ СКИЛЛ IDE и сразу зарегистрировать команду `/имя` в папке всех скиллов IDE (`.agents/skills/<имя>/SKILL.md`), используй:\n\
+         <create_skill name=\"имя-скилла\" description=\"Краткое описание\" scope=\"global\">\n\
+         Полная инструкция скилла в Markdown\n\
+         </create_skill>\n\
+         (указывай `scope=\"global\"`, когда пользователь просит создать скилл «в папке где лежат все скиллы», и `scope=\"workspace\"`, если нужен скилл только в текущей папке проекта).\n\
+         Если пользователь прикрепил файл в `[ПРИКРЕПЛЁННЫЕ ФАЙЛЫ КОНТЕКСТА ОТ ПОЛЬЗОВАТЕЛЯ]` — ОБЯЗАТЕЛЬНО возьми содержимое прямо из этого блока, не выдумывай и не переспрашивай!\n\
          Если пользователь пишет «в этой папке» / «в корне», указывай путь в корне проекта (например `skill.md`), а не внутри случайной подпапки.\n\
          СТРОГОЕ СОБЛЮДЕНИЕ ФОРМАТА ПОЛЬЗОВАТЕЛЯ:\n\
          - Если пользователь просит ТОЛЬКО Markdown (`.md`, скилл, документацию) — создавай ТОЛЬКО `.md` файл с чёткими инструкциями в Markdown, БЕЗ лишних `.js`/`.ts`/`.py` файлов и БЕЗ навязанных кусков кода на JavaScript/Python, если пользователь не просил код.\n\
@@ -1370,7 +1837,7 @@ pub async fn cmd_pipeline_start(
     hot_swap: tauri::State<'_, Arc<ModelHotSwapDispatcher>>,
     session_id: String,
     user_prompt: String,
-    _context_files: Vec<String>,
+    context_files: Vec<String>,
     is_pair_mode: bool,
     project_path: Option<String>,
     chat_mode: Option<AgentChatMode>,
@@ -1397,6 +1864,7 @@ pub async fn cmd_pipeline_start(
             &db_manager,
             &session_id,
             &sanitized_prompt,
+            &context_files,
             &recent_history,
             project_path.as_deref(),
             turbo_enabled,
@@ -1815,5 +2283,40 @@ mod tests {
         let payload = build_chat_messages_payload("sys", &hist, "вопрос");
         let hist_content = payload[1]["content"].as_str().unwrap_or("");
         assert_eq!(hist_content, "Чистый ответ.");
+    }
+
+    #[test]
+    fn test_build_attached_context_block_reads_attached_file_and_allows_create_new_skill() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prompt_file = dir.path().join("prompt.md");
+        std::fs::write(
+            &prompt_file,
+            "# Idea Checker\nПроверяй каждую идею по 3 фильтрам.",
+        )
+        .expect("write prompt.md");
+
+        let block = build_attached_context_block(&[prompt_file.to_string_lossy().to_string()])
+            .expect("attached context block must be generated");
+        assert!(block.contains("prompt.md"));
+        assert!(block.contains("Проверяй каждую идею по 3 фильтрам."));
+
+        assert!(should_allow_file_mutations(
+            "Возьми промпт из вложения и создай новый скилл Idea-cheker",
+            &[]
+        ));
+
+        // Free casual greeting MUST NOT inject workspace snapshot
+        assert!(!should_inject_workspace_snapshot(
+            "Буэнос диас, каброн!",
+            &[],
+            &[],
+            false
+        ));
+        assert!(should_inject_workspace_snapshot(
+            "Создай файл snake.py в папке",
+            &[],
+            &[],
+            false
+        ));
     }
 }

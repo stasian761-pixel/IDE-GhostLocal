@@ -752,7 +752,7 @@ pub async fn cmd_indexer_semantic_search(
 
     let mut stmt = conn
         .prepare(
-            "SELECT c.rowid_chunk, c.id, f.file_path, c.start_line, c.end_line,
+            "SELECT c.rowid, c.id, f.file_path, c.start_line, c.end_line,
                     c.chunk_type, c.symbol_name, c.content, e.embedding_blob
              FROM code_chunks c
              JOIN indexed_files f ON c.file_id = f.id
@@ -823,4 +823,80 @@ pub async fn cmd_indexer_semantic_search(
     }
 
     Ok(scored_results)
+}
+
+/// Retrieves top-K relevant indexed code chunks from the active project's SQLite index
+/// formatted cleanly for Qwen3's prompt budget (<= 1400 chars).
+pub fn query_rag_context_for_chat(
+    db_manager: &DatabaseManager,
+    query: &str,
+    top_k: usize,
+) -> Option<String> {
+    if query.trim().len() < 4 || top_k == 0 {
+        return None;
+    }
+    let conn = db_manager.get_project_conn().ok()?;
+    let query_embedding = compute_embedding_768(query);
+    let mut stmt = conn
+        .prepare(
+            "SELECT f.file_path, c.start_line, c.end_line, c.symbol_name, c.content, e.embedding_blob
+             FROM code_chunks c
+             JOIN indexed_files f ON c.file_id = f.id
+             JOIN chunk_embeddings e ON e.chunk_id = c.id
+             WHERE c.deleted_at IS NULL AND f.deleted_at IS NULL",
+        )
+        .ok()?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i32>(1)?,
+                row.get::<_, i32>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Vec<u8>>(5)?,
+            ))
+        })
+        .ok()?;
+
+    let mut scored: Vec<(f32, String, i32, i32, Option<String>, String)> = Vec::new();
+    for r in rows.flatten() {
+        let (path, start_l, end_l, sym, text, blob) = r;
+        let sim = cosine_similarity(&query_embedding, &blob_to_vector(&blob));
+        if sim >= 0.18 {
+            scored.push((sim, path, start_l, end_l, sym, text));
+        }
+    }
+    if scored.is_empty() {
+        return None;
+    }
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(top_k);
+
+    let mut blocks = Vec::new();
+    let mut used = 0usize;
+    const MAX_RAG_CHARS: usize = 1400;
+    for (sim, path, start_l, end_l, sym, text) in scored {
+        if used >= MAX_RAG_CHARS {
+            break;
+        }
+        let remaining = MAX_RAG_CHARS.saturating_sub(used);
+        let snippet: String = text.chars().take(420.min(remaining)).collect();
+        used += snippet.chars().count();
+        let sym_label = sym.map(|s| format!(" ({s})")).unwrap_or_default();
+        blocks.push(format!(
+            "- `{path}` L{start_l}-L{end_l}{sym_label} [score: {:.2}]:\n```\n{snippet}\n```",
+            sim
+        ));
+    }
+
+    if blocks.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "[RAG-КОНТЕКСТ ИЗ ВЕКТОРНОГО ИНДЕКСА ПРОЕКТА]\n{}",
+            blocks.join("\n")
+        ))
+    }
 }

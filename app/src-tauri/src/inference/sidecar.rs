@@ -145,7 +145,7 @@ impl LlamaServerConfig {
             "-ub".to_string(),
             "256".to_string(),
             "-fa".to_string(),
-            "on".to_string(),
+            "auto".to_string(),
             "-t".to_string(),
             self.threads.to_string(),
             "--cache-type-k".to_string(),
@@ -469,6 +469,6 @@ mod tests {
         let args = cfg.build_args();
         assert!(args.windows(2).any(|w| w == ["-np", "1"]));
         assert!(args.windows(2).any(|w| w == ["-ub", "256"]));
-        assert!(args.windows(2).any(|w| w == ["-fa", "on"]));
+        assert!(args.windows(2).any(|w| w == ["-fa", "auto"]));
     }
 }

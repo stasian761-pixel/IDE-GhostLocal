@@ -7,9 +7,27 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentToolCall {
-    WriteFile { path: String, content: String },
-    CreateDir { path: String },
-    DeleteFile { path: String },
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    EditFile {
+        path: String,
+        search: String,
+        replace: String,
+    },
+    CreateSkill {
+        name: String,
+        description: String,
+        content: String,
+        scope: String,
+    },
+    CreateDir {
+        path: String,
+    },
+    DeleteFile {
+        path: String,
+    },
 }
 
 /// Execution outcome for a single autonomous agent file action.
@@ -51,7 +69,7 @@ pub fn classify_critical_risk(
                 "Выполнить удаление вручную после проверки зависимостей и импортов".to_string(),
             ],
         }),
-        AgentToolCall::WriteFile { path, .. } => {
+        AgentToolCall::WriteFile { path, .. } | AgentToolCall::EditFile { path, .. } => {
             let abs = resolve_safe_workspace_path(project_root, path).ok()?;
             if !abs.is_file() {
                 return None;
@@ -70,7 +88,7 @@ pub fn classify_critical_risk(
             }
             None
         }
-        AgentToolCall::CreateDir { .. } => None,
+        AgentToolCall::CreateDir { .. } | AgentToolCall::CreateSkill { .. } => None,
     }
 }
 
@@ -144,9 +162,11 @@ pub fn summarize_workspace_files(project_root: &Path, max_entries: usize) -> Str
 pub enum ReadOnlyToolCall {
     ReadFile { path: String },
     ListDir { path: String },
+    SshExec { profile: String, cmd: String },
 }
 
-/// Parses `<read_file path="..." />` and `<list_dir path="..." />` inspection tags.
+/// Parses `<read_file path="..." />`, `<list_dir path="..." />`,
+/// and `<ssh_exec profile="..." cmd="..." />` inspection tags.
 pub fn parse_read_only_tool_calls(response_text: &str) -> Vec<ReadOnlyToolCall> {
     let mut calls = Vec::new();
     if let Ok(re_read) = Regex::new(r#"(?is)<read_file\s+path=["']([^"']+)["']\s*/?>"#) {
@@ -164,6 +184,22 @@ pub fn parse_read_only_tool_calls(response_text: &str) -> Vec<ReadOnlyToolCall> 
                 calls.push(ReadOnlyToolCall::ListDir {
                     path: p.as_str().trim().to_string(),
                 });
+            }
+        }
+    }
+    if let Ok(re_ssh) = Regex::new(r#"(?is)<ssh_exec\s+([^>]+?)\s*/?>"#) {
+        for cap in re_ssh.captures_iter(response_text) {
+            if let Some(attrs) = cap.get(1) {
+                let a = attrs.as_str();
+                let profile = extract_xml_attr(a, "profile")
+                    .or_else(|| extract_xml_attr(a, "host"))
+                    .unwrap_or_default();
+                let cmd = extract_xml_attr(a, "cmd")
+                    .or_else(|| extract_xml_attr(a, "command"))
+                    .unwrap_or_default();
+                if !profile.is_empty() && !cmd.is_empty() {
+                    calls.push(ReadOnlyToolCall::SshExec { profile, cmd });
+                }
             }
         }
     }
@@ -198,7 +234,7 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
                 }
             }
             ReadOnlyToolCall::ListDir { path } => {
-                let target_res = if path == "." || path.is_empty() {
+                let target_res = if is_project_root_alias(project_root, path) {
                     Ok(project_root.to_path_buf())
                 } else {
                     resolve_safe_workspace_path(project_root, path)
@@ -218,6 +254,9 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
                     Ok(_) => blocks.push(format!("[ПАПКА `{path}` НЕ НАЙДЕНА]")),
                     Err(e) => blocks.push(format!("[ДОСТУП ЗАПРЕЩЁН `{path}`]: {e}")),
                 }
+            }
+            ReadOnlyToolCall::SshExec { .. } => {
+                // Handled asynchronously in `subagents.rs` via `ssh_vps::execute_ssh_command_internal`
             }
         }
     }
@@ -316,6 +355,43 @@ pub fn parse_agent_tool_calls(response_text: &str) -> Vec<AgentToolCall> {
         }
     }
 
+    if let Ok(re_edit) = Regex::new(
+        r#"(?is)<edit_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s*>([\s\S]*?)</edit_file>"#,
+    ) {
+        for cap in re_edit.captures_iter(response_text) {
+            if let (Some(p), Some(body)) = (cap.get(1), cap.get(2)) {
+                if let Some((search, replace)) = parse_search_replace_block(body.as_str()) {
+                    calls.push(AgentToolCall::EditFile {
+                        path: p.as_str().trim().to_string(),
+                        search,
+                        replace,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Ok(re_skill) = Regex::new(r#"(?is)<create_skill\s+([^>]+)>([\s\S]*?)</create_skill>"#) {
+        for cap in re_skill.captures_iter(response_text) {
+            if let (Some(attrs), Some(body)) = (cap.get(1), cap.get(2)) {
+                let attrs_str = attrs.as_str();
+                let name = extract_xml_attr(attrs_str, "name").unwrap_or_default();
+                if !name.is_empty() {
+                    let description = extract_xml_attr(attrs_str, "description")
+                        .unwrap_or_else(|| format!("Скилл {name}"));
+                    let scope = extract_xml_attr(attrs_str, "scope")
+                        .unwrap_or_else(|| "global".to_string());
+                    calls.push(AgentToolCall::CreateSkill {
+                        name,
+                        description,
+                        content: strip_leading_trailing_newline(body.as_str()),
+                        scope,
+                    });
+                }
+            }
+        }
+    }
+
     if let Ok(re_del) =
         Regex::new(r#"(?is)<delete_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s*/?>"#)
     {
@@ -372,6 +448,56 @@ fn normalize_attr_content(raw: &str) -> String {
     } else {
         trimmed
     }
+}
+
+fn extract_xml_attr(attrs: &str, key: &str) -> Option<String> {
+    let pattern = format!(r#"(?i)\b{key}\s*=\s*["']([^"']+)["']"#);
+    let re = Regex::new(&pattern).ok()?;
+    re.captures(attrs)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn is_project_root_alias(project_root: &Path, raw: &str) -> bool {
+    let norm = raw.trim().replace('\\', "/");
+    let norm_trimmed = norm.trim_end_matches('/');
+    if norm_trimmed.is_empty() || norm_trimmed == "." || norm_trimmed == "./" {
+        return true;
+    }
+    let root_norm = project_root
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    if root_norm.is_empty() {
+        return false;
+    }
+    if cfg!(target_os = "windows") {
+        norm_trimmed.eq_ignore_ascii_case(&root_norm)
+    } else {
+        norm_trimmed == root_norm
+    }
+}
+
+fn parse_search_replace_block(body: &str) -> Option<(String, String)> {
+    let search_marker = "<<<SEARCH";
+    let sep_marker = "\n===\n";
+    let replace_marker = ">>>REPLACE";
+    let s_idx = body.find(search_marker)?;
+    let after_search = &body[s_idx + search_marker.len()..];
+    let (sep_idx, sep_len) = after_search
+        .find("\r\n===\r\n")
+        .map(|i| (i, 7))
+        .or_else(|| after_search.find(sep_marker).map(|i| (i, 5)))?;
+    let search_part = strip_leading_trailing_newline(&after_search[..sep_idx]);
+    let after_sep = &after_search[sep_idx + sep_len..];
+    let r_idx = after_sep.find(replace_marker).unwrap_or(after_sep.len());
+    let replace_part = strip_leading_trailing_newline(&after_sep[..r_idx]);
+    if search_part.is_empty() {
+        return None;
+    }
+    Some((search_part, replace_part))
 }
 
 fn strip_leading_trailing_newline(raw: &str) -> String {
@@ -485,6 +611,8 @@ pub fn execute_agent_tool_calls(
         if let Some(warning) = classify_critical_risk(project_root, call) {
             let (action, rel_path) = match call {
                 AgentToolCall::WriteFile { path, .. } => ("write_file", path.as_str()),
+                AgentToolCall::EditFile { path, .. } => ("edit_file", path.as_str()),
+                AgentToolCall::CreateSkill { name, .. } => ("create_skill", name.as_str()),
                 AgentToolCall::DeleteFile { path } => ("delete_file", path.as_str()),
                 AgentToolCall::CreateDir { path } => ("create_dir", path.as_str()),
             };
@@ -511,6 +639,27 @@ pub fn execute_agent_tool_calls(
             AgentToolCall::WriteFile { path, content } => {
                 results.push(exec_write_file(project_root, path, content));
             }
+            AgentToolCall::EditFile {
+                path,
+                search,
+                replace,
+            } => {
+                results.push(exec_edit_file(project_root, path, search, replace));
+            }
+            AgentToolCall::CreateSkill {
+                name,
+                description,
+                content,
+                scope,
+            } => {
+                results.push(exec_create_skill(
+                    project_root,
+                    name,
+                    description,
+                    content,
+                    scope,
+                ));
+            }
             AgentToolCall::DeleteFile { path } => {
                 results.push(exec_delete_file(project_root, path));
             }
@@ -518,6 +667,151 @@ pub fn execute_agent_tool_calls(
     }
 
     results
+}
+
+fn exec_edit_file(
+    project_root: &Path,
+    rel_path: &str,
+    search: &str,
+    replace: &str,
+) -> AgentActionResult {
+    match resolve_safe_workspace_path(project_root, rel_path) {
+        Ok(abs) => {
+            if !abs.is_file() {
+                return make_result(
+                    "edit_file",
+                    rel_path,
+                    abs.to_string_lossy().to_string(),
+                    0,
+                    false,
+                    format!("Файл `{rel_path}` не найден для правки"),
+                );
+            }
+            let Ok(existing) = fs::read_to_string(&abs) else {
+                return make_result(
+                    "edit_file",
+                    rel_path,
+                    abs.to_string_lossy().to_string(),
+                    0,
+                    false,
+                    format!("Не удалось прочитать `{rel_path}` для правки"),
+                );
+            };
+            let normalized_existing = existing.replace("\r\n", "\n");
+            let normalized_search = search.replace("\r\n", "\n");
+            if !normalized_existing.contains(&normalized_search) {
+                return make_result(
+                    "edit_file",
+                    rel_path,
+                    abs.to_string_lossy().to_string(),
+                    0,
+                    false,
+                    format!("Фрагмент для замены не найден в `{rel_path}`"),
+                );
+            }
+            let updated = normalized_existing.replacen(&normalized_search, replace, 1);
+            match fs::write(&abs, updated.as_bytes()) {
+                Ok(()) => make_result(
+                    "edit_file",
+                    rel_path,
+                    abs.to_string_lossy().to_string(),
+                    updated.len(),
+                    true,
+                    format!("Обновлён файл `{rel_path}` ({} байт)", updated.len()),
+                ),
+                Err(e) => make_result(
+                    "edit_file",
+                    rel_path,
+                    abs.to_string_lossy().to_string(),
+                    0,
+                    false,
+                    format!("Ошибка записи `{rel_path}`: {e}"),
+                ),
+            }
+        }
+        Err(e) => make_result("edit_file", rel_path, String::new(), 0, false, e),
+    }
+}
+
+fn exec_create_skill(
+    project_root: &Path,
+    name: &str,
+    description: &str,
+    content: &str,
+    scope: &str,
+) -> AgentActionResult {
+    let clean_name: String = name
+        .trim()
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
+        .replace(' ', "-")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean_name.is_empty() {
+        return make_result(
+            "create_skill",
+            name,
+            String::new(),
+            0,
+            false,
+            "Некорректное имя скилла".to_string(),
+        );
+    }
+
+    let is_workspace = scope.eq_ignore_ascii_case("workspace");
+    let base_root = if is_workspace {
+        project_root.to_path_buf()
+    } else {
+        crate::commands::customizations::find_ide_root()
+            .unwrap_or_else(|| project_root.to_path_buf())
+    };
+
+    let skill_dir = base_root.join(".agents").join("skills").join(&clean_name);
+    if let Err(e) = fs::create_dir_all(&skill_dir) {
+        return make_result(
+            "create_skill",
+            &clean_name,
+            String::new(),
+            0,
+            false,
+            format!("Не удалось создать папку скилла '{clean_name}': {e}"),
+        );
+    }
+
+    let skill_file = skill_dir.join("SKILL.md");
+    let body = content.trim();
+    let final_md = if body.starts_with("---") {
+        body.to_string()
+    } else {
+        format!(
+            "---\nname: {clean_name}\ndescription: >-\n  {}\n---\n\n# {clean_name}\n\n> **Команда вызова:** `/{clean_name}`\n\n{body}\n",
+            description.trim()
+        )
+    };
+
+    match fs::write(&skill_file, final_md.as_bytes()) {
+        Ok(()) => make_result(
+            "create_skill",
+            &format!(".agents/skills/{clean_name}/SKILL.md"),
+            skill_file.to_string_lossy().to_string(),
+            final_md.len(),
+            true,
+            format!(
+                "Создан скилл `/{clean_name}` → `{}` ({} байт)",
+                skill_file.display(),
+                final_md.len()
+            ),
+        ),
+        Err(e) => make_result(
+            "create_skill",
+            &clean_name,
+            skill_file.to_string_lossy().to_string(),
+            0,
+            false,
+            format!("Ошибка сохранения SKILL.md: {e}"),
+        ),
+    }
 }
 
 fn exec_create_dir(project_root: &Path, rel_path: &str) -> AgentActionResult {
@@ -783,5 +1077,58 @@ print("Привет мир!")
         let content = fs::read_to_string(&abs_inside).expect("read created skill");
         assert!(content.contains("# Skill: Tauri + Rust"));
         assert!(content.contains("Чистый Markdown"));
+    }
+
+    #[test]
+    fn test_list_dir_accepts_exact_project_root_absolute_path_and_edit_file_patches_in_place() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("demo.ts");
+        fs::write(&file, "export const x = 1;\nexport const y = 2;\n").expect("write demo");
+
+        // Exact project_root path without trailing slash (the exact K:\test-git bug!)
+        let list_reply = format!(r#"<list_dir path="{}" />"#, dir.path().display());
+        let read_calls = parse_read_only_tool_calls(&list_reply);
+        let obs = execute_read_only_tool_calls(dir.path(), &read_calls);
+        assert!(obs.contains("demo.ts"), "got: {obs}");
+        assert!(!obs.contains("ДОСТУП ЗАПРЕЩЁН"), "got: {obs}");
+
+        // Surgical <edit_file> patch
+        let edit_reply = r#"<edit_file path="demo.ts">
+<<<SEARCH
+export const x = 1;
+===
+export const x = 42;
+>>>REPLACE
+</edit_file>"#;
+        let calls = parse_agent_tool_calls(edit_reply);
+        assert_eq!(calls.len(), 1);
+        let results = execute_agent_tool_calls(dir.path(), &calls);
+        assert!(results[0].success, "got: {:?}", results[0]);
+        let updated = fs::read_to_string(&file).expect("read updated");
+        assert_eq!(updated, "export const x = 42;\nexport const y = 2;\n");
+    }
+
+    #[test]
+    fn test_parse_and_execute_create_skill_registers_skill_md() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let llm_output = r#"<create_skill name="Idea-cheker" description="Проверка бизнес-идей" scope="workspace">
+## Инструкция
+Проверяй идеи по 3 критериям.
+</create_skill>"#;
+        let calls = parse_agent_tool_calls(llm_output);
+        assert_eq!(calls.len(), 1);
+        let results = execute_agent_tool_calls(dir.path(), &calls);
+        assert!(results[0].success, "got: {:?}", results[0]);
+        let expected = dir
+            .path()
+            .join(".agents")
+            .join("skills")
+            .join("idea-cheker")
+            .join("SKILL.md");
+        assert!(expected.is_file());
+        let saved = fs::read_to_string(&expected).expect("read SKILL.md");
+        assert!(saved.contains("name: idea-cheker"));
+        assert!(saved.contains("/idea-cheker"));
+        assert!(saved.contains("Проверяй идеи по 3 критериям."));
     }
 }

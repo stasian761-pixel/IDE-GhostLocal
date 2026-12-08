@@ -18,6 +18,36 @@ export const ContextPillsBar: React.FC<ContextPillsBarProps> = ({
   return (
     <div aria-label="Прикрепленный контекст задачи" className="flex flex-wrap items-center gap-1.5">
       {attachments.map((attachment) => {
+        if (attachment.type === 'image') {
+          return (
+            <div
+              key={attachment.id}
+              title={attachment.name}
+              className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#334155] bg-[#0E141C] shadow-sm"
+            >
+              {attachment.previewDataUrl ? (
+                <img
+                  src={attachment.previewDataUrl}
+                  alt={attachment.name}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center text-[10px] font-mono text-[#94A3B8] px-1 text-center">
+                  IMG
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => onRemove(attachment.id)}
+                aria-label={`Удалить ${attachment.name}`}
+                className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#0E141C]/85 text-[#E2E8F0] hover:bg-rose-500 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </div>
+          );
+        }
+
         const isFolder = attachment.type === 'folder';
         const isSnippet = attachment.type === 'code_snippet';
 

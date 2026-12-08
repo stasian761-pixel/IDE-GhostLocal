@@ -238,6 +238,47 @@ export const ChatInputArea: React.FC = () => {
     setShowSlashMenu(false);
   };
 
+  const handlePasteImages = async (files: File[]) => {
+    for (let idx = 0; idx < files.length; idx++) {
+      const file = files[idx];
+      const mimeType = file.type || 'image/png';
+      const dataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      });
+      if (!dataUrl) continue;
+
+      const ext = mimeType.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+      const existingImages = useChatStore
+        .getState()
+        .attachedContext.filter((a) => a.type === 'image').length;
+      const fileName =
+        file.name && file.name !== 'image.png'
+          ? file.name
+          : `screenshot-${existingImages + 1}.${ext}`;
+
+      let savedPath = dataUrl;
+      try {
+        savedPath = await invoke<string>('cmd_save_pasted_image', {
+          base64Data: dataUrl,
+          mimeType,
+        });
+      } catch {
+        // Fallback in non-Tauri test environments
+      }
+
+      addContextAttachment({
+        id: `img-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+        type: 'image',
+        path: savedPath,
+        name: fileName,
+        previewDataUrl: dataUrl,
+      });
+    }
+  };
+
   const handlePickFiles = async () => {
     setShowAddContextMenu(false);
     try {
@@ -499,6 +540,9 @@ export const ChatInputArea: React.FC = () => {
             }
             ariaLabel="Текст запроса"
             onSend={(prompt) => handleSend(prompt)}
+            onPasteImages={(files) => {
+              void handlePasteImages(files);
+            }}
             onChange={(text) => {
               setInputText(text);
               const lastWord = text.split(/\s+/).pop() || '';

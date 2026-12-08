@@ -19,6 +19,7 @@ import {
   Puzzle,
   RotateCcw,
   Search,
+  Server,
   Settings,
   ShieldCheck,
   Terminal,
@@ -63,6 +64,7 @@ import { LearnedRulesModal } from '../knowledge/LearnedRulesModal';
 import { WorkspaceStatusBar } from '../layout/WorkspaceStatusBar';
 import { QuickOpenOverlay } from '../palette/QuickOpenOverlay';
 import { ModelRegistryManager } from '../settings/ModelRegistryManager';
+import { SshServersModal } from '../settings/SshServersModal';
 import { BottomPanelContainer } from '../terminal/BottomPanelContainer';
 import { DirtyFileCloseDialog } from '../workspace/DirtyFileCloseDialog';
 import { EditorTabsBar } from '../workspace/EditorTabsBar';
@@ -103,6 +105,7 @@ export const MainWorkspace: React.FC = () => {
   const [isRollbackModalOpen, setIsRollbackModalOpen] = useState(false);
   const [isAdaptiveMemoryOpen, setIsAdaptiveMemoryOpen] = useState(false);
   const [isCustomizationsOpen, setIsCustomizationsOpen] = useState(false);
+  const [isSshModalOpen, setIsSshModalOpen] = useState(false);
   const [closingDirtyTab, setClosingDirtyTab] = useState<EditorTab | null>(null);
   const [activeSidebarTab, setActiveSidebarTab] = useState<'files' | 'git' | 'debugger'>('files');
   const gitDirtyCount = useGitStore((state) => state.dirtyCount);
@@ -184,6 +187,9 @@ export const MainWorkspace: React.FC = () => {
         await ws.loadDirectoryTree(targetRoot);
         void useGitStore.getState().loadRepoStatus(targetRoot);
       }
+      void import('../../stores/customizationsStore').then(({ useCustomizationsStore }) => {
+        void useCustomizationsStore.getState().fetchCustomizations(targetRoot || undefined);
+      });
       await ws.reloadOpenTabs();
 
       // Auto-open newly written files in Monaco Editor so the user immediately sees them
@@ -699,6 +705,15 @@ export const MainWorkspace: React.FC = () => {
             >
               <BookOpen className="h-4 w-4" />
             </button>
+            <button
+              type="button"
+              onClick={() => setIsSshModalOpen(true)}
+              aria-label="VPS / SSH-серверы (Explicit Gateway)"
+              title="VPS / SSH-серверы (Explicit Gateway)"
+              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] text-[#5BF0B8] hover:text-[#86F7CE] transition-colors cursor-pointer"
+            >
+              <Server className="h-4 w-4" />
+            </button>
           </div>
 
           <div className="flex flex-col gap-2">
@@ -837,6 +852,8 @@ export const MainWorkspace: React.FC = () => {
         isOpen={isCustomizationsOpen}
         onClose={() => setIsCustomizationsOpen(false)}
       />
+
+      <SshServersModal isOpen={isSshModalOpen} onClose={() => setIsSshModalOpen(false)} />
       <AdaptiveMemoryModal
         isOpen={isAdaptiveMemoryOpen}
         onClose={() => setIsAdaptiveMemoryOpen(false)}

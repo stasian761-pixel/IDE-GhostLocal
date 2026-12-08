@@ -604,11 +604,12 @@ export interface PipelineStepUpdate {
 
 export interface ContextAttachment {
   id: string;
-  type: 'file' | 'folder' | 'code_snippet';
+  type: 'file' | 'folder' | 'code_snippet' | 'image';
   path: string;
   name: string;
   lineRange?: { start: number; end: number };
   previewText?: string;
+  previewDataUrl?: string;
 }
 
 /**

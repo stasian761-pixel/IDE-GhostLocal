@@ -34,6 +34,7 @@ export interface InlineQuoteCanvasProps {
   onQuotesChange?: (quotes: InlineQuoteItem[]) => void;
   onSend: (serializedPrompt: string) => void;
   onChange?: (plainText: string) => void;
+  onPasteImages?: (files: File[]) => void;
   onSlashTrigger?: (query: string, rect?: DOMRect) => void;
   onMentionTrigger?: (query: string, rect?: DOMRect) => void;
   onCloseMenu?: () => void;
@@ -53,6 +54,7 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
       onQuotesChange,
       onSend,
       onChange,
+      onPasteImages,
       onSlashTrigger,
       onMentionTrigger,
       onCloseMenu,
@@ -633,6 +635,9 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
           quotesRef.current.clear();
           setIsEmpty(true);
           onQuotesChange?.([]);
+        } else {
+          // Allow parent to send when screenshots or file context chips are attached
+          onSend('');
         }
         return;
       }
@@ -692,6 +697,44 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
       }
     };
 
+    const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+      const clipboard = e.clipboardData;
+      if (!clipboard) return;
+
+      const pastedImages: File[] = [];
+      if (clipboard.items) {
+        for (let i = 0; i < clipboard.items.length; i++) {
+          const item = clipboard.items[i];
+          if (item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) pastedImages.push(file);
+          }
+        }
+      }
+      if (pastedImages.length === 0 && clipboard.files) {
+        for (let i = 0; i < clipboard.files.length; i++) {
+          const file = clipboard.files[i];
+          if (file.type.startsWith('image/')) {
+            pastedImages.push(file);
+          }
+        }
+      }
+
+      if (pastedImages.length > 0) {
+        e.preventDefault();
+        onPasteImages?.(pastedImages);
+        return;
+      }
+
+      // Force clean plain-text paste so rich HTML / raw <img> tags never corrupt contentEditable
+      const plain = clipboard.getData('text/plain');
+      if (plain) {
+        e.preventDefault();
+        document.execCommand('insertText', false, plain);
+        handleInputOrChange();
+      }
+    };
+
     return (
       <div className={`relative w-full ${className}`}>
         {/* Placeholder overlay */}
@@ -742,6 +785,7 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
           data-placeholder={placeholder}
           onInput={handleInputOrChange}
           onChange={handleInputOrChange}
+          onPaste={handlePaste}
           onKeyDown={handleKeyDown}
           onKeyUp={saveSelection}
           onMouseUp={saveSelection}

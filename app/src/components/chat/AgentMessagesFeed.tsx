@@ -53,8 +53,18 @@ export function sanitizeToolTagsForDisplay(raw: string): string {
     /<write_file\s+(?:path|file_path|filename)=["']([^"']+)["'][\s\S]*?(?=\n---\n\*\*Выполненные действия в проекте|$)/gi,
     (_m, p: string) => formatPlaceholder(p),
   );
-  // 4. Other internal tool tags
-  out = out.replace(/<(?:create_dir|delete_file|read_file|list_dir)\s+[^>]*\/?>/gi, '');
+  // 4. Surgical `<edit_file path="...">...</edit_file>` (closed or streaming)
+  out = out.replace(
+    /<edit_file\s+(?:path|file_path|filename)=["']([^"']+)["'][^>]*>[\s\S]*?(?:<\/edit_file>|(?=\n---\n\*\*Выполненные действия в проекте)|$)/gi,
+    (_m, p: string) => formatPlaceholder(p),
+  );
+  // 5. Skill registration `<create_skill name="...">...</create_skill>` (closed or streaming)
+  out = out.replace(
+    /<create_skill\s+[^>]*name=["']([^"']+)["'][^>]*>[\s\S]*?(?:<\/create_skill>|(?=\n---\n\*\*Выполненные действия в проекте)|$)/gi,
+    (_m, n: string) => (hasBackendSummary ? '' : `\n\n✨ *Создаю скилл \`/${n}\`...*\n`),
+  );
+  // 6. Other internal tool tags
+  out = out.replace(/<(?:create_dir|delete_file|read_file|list_dir|ssh_exec)\s+[^>]*\/?>/gi, '');
 
   return out.replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -354,7 +364,8 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
         // Default: expanded if active/latest or has test report/patch
         const isStepExpanded = collapsedTurns[turnKey] ?? true;
 
-        // Extract thinking if content has <think>...</think> or in-progress streaming <think>...
+        // Extract thinking if content has <think>...</think>, orphan </think> (Qwen3 template prefix),
+        // or in-progress streaming <think>...
         let mainContent = msg.content;
         let thinkingContent: string | null = null;
         let isThinkingStreaming = false;
@@ -363,8 +374,13 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
           thinkingContent = thinkMatch[1].trim();
           mainContent = msg.content.replace(/<think>[\s\S]*?<\/think>/, '').trim();
         } else {
+          const closeThinkIdx = msg.content.indexOf('</think>');
           const openThinkIdx = msg.content.indexOf('<think>');
-          if (openThinkIdx !== -1) {
+          if (closeThinkIdx !== -1 && (openThinkIdx === -1 || closeThinkIdx < openThinkIdx)) {
+            // Qwen3 chat template injected `<think>` in the prompt prefix, so stream began inside thoughts
+            thinkingContent = msg.content.slice(0, closeThinkIdx).trim();
+            mainContent = msg.content.slice(closeThinkIdx + '</think>'.length).trim();
+          } else if (openThinkIdx !== -1) {
             isThinkingStreaming = true;
             thinkingContent = msg.content.slice(openThinkIdx + '<think>'.length).trim();
             mainContent = msg.content.slice(0, openThinkIdx).trim();
@@ -404,20 +420,34 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
                 {/* Attached Context Items */}
                 {msg.attachments && msg.attachments.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1.5 pt-2 border-t border-white/10">
-                    {msg.attachments.map((att) => (
-                      <span
-                        key={att.id}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-[#0E141C] border border-[#334155] px-2 py-1 text-xs text-[#5BF0B8] font-mono shadow-sm"
-                        title={att.path}
-                      >
-                        {att.type === 'folder' ? (
-                          <Folder className="h-3.5 w-3.5 text-[#5BF0B8]" />
-                        ) : (
-                          <FileCode className="h-3.5 w-3.5 text-[#38BDF8]" />
-                        )}
-                        <span className="font-semibold">{att.name}</span>
-                      </span>
-                    ))}
+                    {msg.attachments.map((att) =>
+                      att.type === 'image' && att.previewDataUrl ? (
+                        <div
+                          key={att.id}
+                          title={att.name}
+                          className="overflow-hidden rounded-lg border border-[#334155] bg-[#0E141C] shadow-sm"
+                        >
+                          <img
+                            src={att.previewDataUrl}
+                            alt={att.name}
+                            className="max-h-24 max-w-[160px] object-cover"
+                          />
+                        </div>
+                      ) : (
+                        <span
+                          key={att.id}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-[#0E141C] border border-[#334155] px-2 py-1 text-xs text-[#5BF0B8] font-mono shadow-sm"
+                          title={att.path}
+                        >
+                          {att.type === 'folder' ? (
+                            <Folder className="h-3.5 w-3.5 text-[#5BF0B8]" />
+                          ) : (
+                            <FileCode className="h-3.5 w-3.5 text-[#38BDF8]" />
+                          )}
+                          <span className="font-semibold">{att.name}</span>
+                        </span>
+                      ),
+                    )}
                   </div>
                 )}
               </div>

@@ -13,11 +13,12 @@ import { useWorkspaceStore } from './workspaceStore';
 
 export interface ContextAttachment {
   id: string;
-  type: 'file' | 'folder' | 'code_snippet';
+  type: 'file' | 'folder' | 'code_snippet' | 'image';
   path: string;
   name: string;
   lineRange?: { start: number; end: number };
   previewText?: string;
+  previewDataUrl?: string;
 }
 
 export interface QuoteReference {
@@ -379,10 +380,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   ...initialState,
 
   sendMessage: async (prompt: string, mentions?: string[], overridePairMode?: boolean) => {
-    const trimmed = prompt.trim();
-    if (!trimmed) return;
-
     const { activeQuote, activeQuotes, attachedContext } = get();
+    const rawTrimmed = prompt.trim();
+    if (!rawTrimmed && attachedContext.length === 0) return;
+    const trimmed =
+      rawTrimmed ||
+      (attachedContext.some((a) => a.type === 'image')
+        ? 'Проанализируй прикреплённые скриншоты.'
+        : 'Проанализируй прикреплённые файлы.');
 
     // Combine mentions with attached context file paths
     const attachedPaths = attachedContext.map((c) => c.path);

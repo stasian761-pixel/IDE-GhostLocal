@@ -34,6 +34,7 @@ pub mod secret_shield;
 pub mod settings;
 pub mod shield;
 pub mod snapshot_rollback;
+pub mod ssh_vps;
 pub mod storage;
 pub mod subagents;
 pub mod telemetry_bridge;

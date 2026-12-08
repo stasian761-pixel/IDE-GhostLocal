@@ -197,13 +197,18 @@ pub fn collect_adaptive_memory_context(
         }
     }
 
-    // 2. Active learned rules from SQLite (project DB if open, or global DB)
-    if let Ok(conn) = db.get_global_conn() {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT title, instruction, priority FROM learned_rules \
-             WHERE deleted_at IS NULL AND is_active = 1 \
-             ORDER BY CASE priority WHEN 'STRICT' THEN 0 ELSE 1 END, updated_at DESC LIMIT 6",
-        ) {
+    // 2. Active learned rules from SQLite (both project DB and global DB, deduplicated)
+    let mut rule_lines = Vec::new();
+    let mut seen_titles = std::collections::HashSet::new();
+    let query_sql = "SELECT title, instruction, priority FROM learned_rules \
+         WHERE deleted_at IS NULL AND is_active = 1 \
+         ORDER BY CASE priority WHEN 'STRICT' THEN 0 ELSE 1 END, updated_at DESC LIMIT 6";
+
+    for conn in [db.get_project_conn(), db.get_global_conn()]
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(mut stmt) = conn.prepare(query_sql) {
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -212,21 +217,22 @@ pub fn collect_adaptive_memory_context(
                 ))
             });
             if let Ok(iter) = rows {
-                let mut rule_lines = Vec::new();
                 for (title, instruction, priority) in iter.flatten() {
-                    rule_lines.push(format!(
-                        "- [{priority}] {title}: {}",
-                        truncate_clean(&instruction, 160)
-                    ));
-                }
-                if !rule_lines.is_empty() {
-                    sections.push(format!(
-                        "Активные правила Базы знаний:\n{}",
-                        rule_lines.join("\n")
-                    ));
+                    if seen_titles.insert(title.to_ascii_lowercase()) && rule_lines.len() < 6 {
+                        rule_lines.push(format!(
+                            "- [{priority}] {title}: {}",
+                            truncate_clean(&instruction, 160)
+                        ));
+                    }
                 }
             }
         }
+    }
+    if !rule_lines.is_empty() {
+        sections.push(format!(
+            "Активные правила Базы знаний:\n{}",
+            rule_lines.join("\n")
+        ));
     }
 
     if sections.is_empty() {

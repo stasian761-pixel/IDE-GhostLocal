@@ -145,9 +145,13 @@ use commands::snapshot_rollback::{
     cmd_checkpoint_create, cmd_checkpoint_get_details, cmd_checkpoint_list,
     cmd_checkpoint_rollback_instant, cmd_checkpoint_rollback_single_file,
 };
+use commands::ssh_vps::{
+    cmd_ssh_delete_profile, cmd_ssh_exec_command, cmd_ssh_list_profiles, cmd_ssh_save_profile,
+    cmd_ssh_test_connection,
+};
 use commands::storage::{cmd_get_db_stats, cmd_init_project_db};
 use commands::subagents::{
-    cmd_pipeline_abort, cmd_pipeline_run_headless_tests, cmd_pipeline_start,
+    cmd_pipeline_abort, cmd_pipeline_run_headless_tests, cmd_pipeline_start, cmd_save_pasted_image,
 };
 use commands::telemetry_bridge::{
     cmd_bridge_delete_learned_rule, cmd_bridge_export_to_git_commit,
@@ -364,6 +368,7 @@ pub fn run() {
             cmd_pipeline_start,
             cmd_pipeline_abort,
             cmd_pipeline_run_headless_tests,
+            cmd_save_pasted_image,
             cmd_checkpoint_create,
             cmd_checkpoint_list,
             cmd_checkpoint_get_details,
@@ -481,6 +486,11 @@ pub fn run() {
             cmd_customizations_list,
             cmd_customization_read_file,
             cmd_customization_save_skill,
+            cmd_ssh_list_profiles,
+            cmd_ssh_save_profile,
+            cmd_ssh_delete_profile,
+            cmd_ssh_test_connection,
+            cmd_ssh_exec_command,
             // Phase 5: TASK-034 Scoped Settings Manager & Keybindings
             cmd_settings_get_effective,
             cmd_settings_save_scoped,
