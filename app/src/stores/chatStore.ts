@@ -615,11 +615,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const existingSkill = customizationsStore.findSkillByCommand(commandName);
 
         if (existingSkill) {
-          // Skill exists -> inject instructions from SKILL.md
-          const fileDetails = await customizationsStore.readFileContent(existingSkill.path);
-          if (fileDetails?.content) {
-            finalPrompt = `[СКИЛЛ: /${commandName}]\n${fileDetails.content}\n\n[ЗАДАЧА ПОЛЬЗОВАТЕЛЯ]:\n${taskBody || 'Выполни инструкции скилла'}`;
-          }
+          // Skill exists -> keep user's concise `/command task` prompt; Rust's
+          // `resolve_invoked_customizations` injects the compact compiled skill profile
+          // safely inside the 8K context budget (avoiding 10K+ token overflow).
+          finalPrompt = taskBody ? `/${commandName} ${taskBody}` : `/${commandName}`;
         } else {
           // Skill does NOT exist -> Do NOT silently create a dummy skill!
           // Alert user and suggest /skill-creator or natural language creation
@@ -921,15 +920,40 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (idx === -1) return null;
     const targetMsg = messages[idx];
     const truncated = messages.slice(0, idx);
+
+    // Extract any embedded quotes (`> [Цитата: ...]`) back into QuoteReference chips
+    const restoredQuotes: QuoteReference[] = [];
+    const quoteRe = />\s*\[Цитата:\s*([\s\S]*?)\]/g;
+    let match = quoteRe.exec(targetMsg.content);
+    while (match !== null) {
+      const snippet = match[1]?.trim();
+      if (snippet) {
+        restoredQuotes.push({
+          messageId: `rewind-${targetMsg.id}-${restoredQuotes.length}`,
+          authorRole: 'assistant',
+          snippetText: snippet,
+        });
+      }
+      match = quoteRe.exec(targetMsg.content);
+    }
+    const cleanPrompt = targetMsg.content
+      .replace(/>\s*\[Цитата:\s*[\s\S]*?\]/g, '')
+      .replace(/^\s+|\s+$/g, '');
+
+    const restoredAttachments = targetMsg.attachments ? [...targetMsg.attachments] : [];
+
     set({
       messages: truncated,
-      draftRewindPrompt: targetMsg.content,
+      draftRewindPrompt: cleanPrompt || targetMsg.content,
+      attachedContext: restoredAttachments,
+      activeQuotes: restoredQuotes,
+      activeQuote: restoredQuotes.length > 0 ? restoredQuotes[restoredQuotes.length - 1] : null,
       pipelineStatus: 'idle',
       isLoading: false,
       error: null,
     });
     get().syncCurrentSession();
-    return targetMsg.content;
+    return cleanPrompt || targetMsg.content;
   },
 
   clearDraftRewindPrompt: () => {

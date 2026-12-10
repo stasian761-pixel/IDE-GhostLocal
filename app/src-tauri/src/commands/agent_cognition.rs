@@ -172,8 +172,13 @@ pub fn build_working_memory_anchor(history: &[ChatHistoryMessage]) -> Option<Str
     }
 }
 
+const DEFAULT_SENIOR_FEW_SHOT_EXEMPLARS: &str = "\
+Эталонные примеры поведения (Few-Shot — следуй этому стилю):\n\
+- Пример 1 (Переименование + правка): Пользователь: «Переименуй README.md в Stack.md и расширь раздел вопросов» -> Агент: сразу выводит `<move_file path=\"README.md\" to_path=\"Stack.md\" />` и `<write_file path=\"Stack.md\">[полный глубокий документ 6+ разделов]</write_file>`, затем кратко пишет итог и предлагает 1 конкретный следующий шаг.\n\
+- Пример 2 (Детальный скилл/ТЗ): Пользователь: «Создай детальный скилл выбора стека» -> Агент: выбирает осмысленное имя (`stack-architect.md`), НЕ использует имя вызванной команды, раскрывает каждый раздел с конкретными чеклистами, критериями и примерами.";
+
 /// Automatically collects active learned rules, `.agents/rules/project-context.md`,
-/// and recent episodic corrections from SQLite so the agent gets smarter over time.
+/// and Few-Shot behavioral exemplars from SQLite so the agent gets smarter over time.
 pub fn collect_adaptive_memory_context(
     db: &DatabaseManager,
     project_path: Option<&str>,
@@ -197,12 +202,13 @@ pub fn collect_adaptive_memory_context(
         }
     }
 
-    // 2. Active learned rules from SQLite (both project DB and global DB, deduplicated)
+    // 2. Active learned rules & user-defined Few-Shot exemplars from SQLite (project + global, deduplicated)
     let mut rule_lines = Vec::new();
+    let mut few_shot_lines = Vec::new();
     let mut seen_titles = std::collections::HashSet::new();
     let query_sql = "SELECT title, instruction, priority FROM learned_rules \
          WHERE deleted_at IS NULL AND is_active = 1 \
-         ORDER BY CASE priority WHEN 'STRICT' THEN 0 ELSE 1 END, updated_at DESC LIMIT 6";
+         ORDER BY CASE priority WHEN 'STRICT' THEN 0 ELSE 1 END, updated_at DESC LIMIT 10";
 
     for conn in [db.get_project_conn(), db.get_global_conn()]
         .into_iter()
@@ -218,7 +224,19 @@ pub fn collect_adaptive_memory_context(
             });
             if let Ok(iter) = rows {
                 for (title, instruction, priority) in iter.flatten() {
-                    if seen_titles.insert(title.to_ascii_lowercase()) && rule_lines.len() < 6 {
+                    if !seen_titles.insert(title.to_ascii_lowercase()) {
+                        continue;
+                    }
+                    let upper_title = title.trim().to_uppercase();
+                    let is_exemplar = upper_title.starts_with("EXAMPLE:")
+                        || upper_title.starts_with("FEW-SHOT:")
+                        || upper_title.starts_with("ПРИМЕР:");
+                    if is_exemplar {
+                        if few_shot_lines.len() < 3 {
+                            few_shot_lines
+                                .push(format!("- {title}: {}", truncate_clean(&instruction, 260)));
+                        }
+                    } else if rule_lines.len() < 6 {
                         rule_lines.push(format!(
                             "- [{priority}] {title}: {}",
                             truncate_clean(&instruction, 160)
@@ -234,15 +252,19 @@ pub fn collect_adaptive_memory_context(
             rule_lines.join("\n")
         ));
     }
-
-    if sections.is_empty() {
-        None
+    if !few_shot_lines.is_empty() {
+        sections.push(format!(
+            "Пользовательские эталоны поведения (Few-Shot):\n{}",
+            few_shot_lines.join("\n")
+        ));
     } else {
-        Some(format!(
-            "[АДАПТИВНАЯ ПАМЯТЬ И ПРАВИЛА ПРОЕКТА]\n{}",
-            truncate_clean(&sections.join("\n\n"), 1600)
-        ))
+        sections.push(DEFAULT_SENIOR_FEW_SHOT_EXEMPLARS.to_string());
     }
+
+    Some(format!(
+        "[АДАПТИВНАЯ ПАМЯТЬ, ПРАВИЛА И FEW-SHOT ЭТАЛОНЫ]\n{}",
+        truncate_clean(&sections.join("\n\n"), 2200)
+    ))
 }
 
 #[cfg(test)]
@@ -286,5 +308,42 @@ mod tests {
         assert!(anchor.contains("skill-creator.md"));
         assert!(anchor.contains("Главная цель диалога"));
         assert!(!anchor.contains("<think>"));
+    }
+
+    #[test]
+    fn test_collect_adaptive_memory_injects_default_and_custom_few_shot_exemplars() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DatabaseManager::init(dir.path().to_path_buf()).expect("db init");
+
+        // Without custom rules, default Senior Few-Shot exemplars are injected
+        let mem_default = collect_adaptive_memory_context(&db, None).expect("default memory");
+        assert!(mem_default.contains("Эталонные примеры поведения (Few-Shot"));
+        assert!(mem_default.contains("<move_file"));
+
+        // With custom EXAMPLE: rule in SQLite, user-defined Few-Shot replaces default
+        if let Ok(conn) = db.get_global_conn() {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS learned_rules (\
+                    id TEXT PRIMARY KEY, \
+                    title TEXT NOT NULL, \
+                    instruction TEXT NOT NULL, \
+                    priority TEXT NOT NULL, \
+                    is_active INTEGER NOT NULL DEFAULT 1, \
+                    created_at TEXT NOT NULL, \
+                    updated_at TEXT NOT NULL, \
+                    deleted_at TEXT\
+                );",
+            )
+            .expect("create learned_rules table");
+            conn.execute(
+                "INSERT INTO learned_rules (id, title, instruction, priority, is_active, created_at, updated_at) \
+                 VALUES ('r1', 'EXAMPLE: Глубокий скилл', 'Всегда добавляй раздел Риски и 3 примера кода', 'STRICT', 1, datetime('now'), datetime('now'))",
+                [],
+            )
+            .expect("insert example");
+        }
+        let mem_custom = collect_adaptive_memory_context(&db, None).expect("custom memory");
+        assert!(mem_custom.contains("Пользовательские эталоны поведения (Few-Shot)"));
+        assert!(mem_custom.contains("Глубокий скилл"));
     }
 }

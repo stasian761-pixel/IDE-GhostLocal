@@ -368,3 +368,28 @@ fn test_calculate_gguf_vram_fit_oom_hazard_and_4k_resolution() {
     assert_eq!(fit_oom.fit_category, "oomHazard");
     assert_eq!(fit_oom.recommended_ngl, 0);
 }
+
+#[test]
+fn test_parse_gguf_v3_qwen35_qwythos_architecture() {
+    let mut buf = Vec::new();
+    buf.write_u32::<LittleEndian>(GGUF_MAGIC).unwrap();
+    buf.write_u32::<LittleEndian>(3).unwrap();
+    buf.write_u64::<LittleEndian>(420).unwrap();
+    buf.write_u64::<LittleEndian>(7).unwrap();
+
+    write_kv_string(&mut buf, "general.architecture", "qwen35");
+    write_kv_string(&mut buf, "general.name", "Qwythos-9B-v2");
+    write_kv_u32(&mut buf, "general.file_type", 15); // Q4_K_M
+    write_kv_u32(&mut buf, "qwen35.block_count", 36);
+    write_kv_u32(&mut buf, "qwen35.context_length", 32768);
+    write_kv_u32(&mut buf, "qwen35.embedding_length", 4096);
+    write_kv_u32(&mut buf, "qwen35.attention.head_count", 32);
+
+    let mut cursor = Cursor::new(&buf);
+    let meta = parse_gguf_reader(&mut cursor, 5_640_000_000).expect("must parse qwen35");
+    assert_eq!(meta.architecture, "qwen35");
+    assert_eq!(meta.model_name, "Qwythos-9B-v2");
+    assert_eq!(meta.quantization_type, "Q4_K_M");
+    assert_eq!(meta.block_count, 36);
+    assert_eq!(meta.context_length, 32768);
+}

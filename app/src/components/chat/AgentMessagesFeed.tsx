@@ -68,11 +68,83 @@ export function sanitizeToolTagsForDisplay(raw: string): string {
   );
   // 6. Other internal tool tags
   out = out.replace(
-    /<(?:create_dir|delete_file|delete_dir|remove_file|remove_dir|read_file|list_dir|ssh_exec|web_search|web_fetch|run_command)\s+[^>]*\/?>/gi,
+    /<(?:create_dir|delete_file|delete_dir|remove_file|remove_dir|move_file|rename_file|read_file|read_file_lines|grep_search|list_dir|ssh_exec|web_search|web_fetch|run_command)\s+[^>]*\/?>/gi,
     '',
   );
 
   return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Renders user prompt content with Antigravity-style inline chips for
+ * slash commands (`/skill-creator` -> `[<>] skill-creator`) and
+ * quotes (`> [Цитата: ...]` -> `[“ ...]`), matching `InlineQuoteCanvas` 1-to-1.
+ */
+export function renderUserPromptWithChips(content: string): React.ReactNode {
+  // Match either `> [Цитата: ...]` / `[Цитата: ...]` OR standalone `/command-name` preceded by start/whitespace
+  const tokenRegex =
+    /(?:>\s*)?\[Цитата:\s*([^\]]+)\]|(^|\s)(\/[a-zA-Z0-9][a-zA-Z0-9_-]{1,40})(?=\s|$|[.,!?;:])/g;
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null = tokenRegex.exec(content);
+
+  while (match !== null) {
+    const matchStart = match.index;
+    const fullMatch = match[0];
+    const quoteText = match[1];
+    const leadingSpace = match[2] ?? '';
+    const slashCommand = match[3];
+
+    if (matchStart > lastIndex) {
+      parts.push(content.slice(lastIndex, matchStart));
+    }
+
+    if (quoteText !== undefined) {
+      const cleanQuote = quoteText.trim();
+      const shortLabel =
+        cleanQuote.length > 28 ? `${cleanQuote.slice(0, 28).trimEnd()}...` : cleanQuote;
+      parts.push(
+        <span
+          key={`quote-${matchStart}`}
+          data-testid="chat-quote-chip"
+          title={cleanQuote}
+          className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-md bg-[#38BDF8]/15 text-[#38BDF8] text-xs font-sans font-medium align-baseline select-none border border-[#38BDF8]/25"
+        >
+          <span className="font-serif text-sm leading-none opacity-85">“</span>
+          <span>{shortLabel}</span>
+        </span>,
+      );
+    } else if (slashCommand) {
+      if (leadingSpace) {
+        parts.push(leadingSpace);
+      }
+      const label = slashCommand.slice(1);
+      parts.push(
+        <span
+          key={`cmd-${matchStart}`}
+          data-testid="chat-command-chip"
+          title={`Команда: ${slashCommand}`}
+          className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-md bg-[#38BDF8]/15 text-[#38BDF8] text-xs font-sans font-medium align-baseline select-none border border-[#38BDF8]/25"
+        >
+          <span className="inline-flex items-center justify-center rounded border border-current/40 px-0.5 text-[9px] font-mono font-bold leading-tight opacity-85">
+            &lt;&gt;
+          </span>
+          <span>{label}</span>
+        </span>,
+      );
+    } else {
+      parts.push(fullMatch);
+    }
+
+    lastIndex = matchStart + fullMatch.length;
+    match = tokenRegex.exec(content);
+  }
+
+  if (lastIndex < content.length) {
+    parts.push(content.slice(lastIndex));
+  }
+
+  return parts.length > 0 ? parts : content;
 }
 
 function formatRelativeTime(ts: number): string {
@@ -538,7 +610,9 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
 
                 {/* User Bubble */}
                 <div className="rounded-2xl px-4 py-2.5 max-w-[85%] bg-[#1E293B] border border-[#334155] text-[#E2E8F0] shadow-sm">
-                  <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
+                  <div className="whitespace-pre-wrap leading-relaxed">
+                    {renderUserPromptWithChips(msg.content)}
+                  </div>
 
                   {/* Attached Context Items */}
                   {msg.attachments && msg.attachments.length > 0 && (

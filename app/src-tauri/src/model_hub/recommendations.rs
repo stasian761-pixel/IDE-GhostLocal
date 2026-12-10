@@ -86,6 +86,21 @@ pub fn build_curated_hardware_recommendations(
     let safe_vram_limit = target_vram_mb.min(7_500);
     let candidates = vec![
         ModelRecommendationDto {
+            id: "rec-qwythos-9b-v2-q4km".to_string(),
+            model_name: "Qwythos-9B-v2 (Qwen3.5 Hybrid Thinking + Code)".to_string(),
+            hf_repo_id: "mradermacher/Qwythos-9B-v2-GGUF".to_string(),
+            file_name: "Qwythos-9B-v2.Q4_K_M.gguf".to_string(),
+            download_url: "https://huggingface.co/mradermacher/Qwythos-9B-v2-GGUF/resolve/main/Qwythos-9B-v2.Q4_K_M.gguf".to_string(),
+            quantization: "Q4_K_M".to_string(),
+            estimated_vram_mb: 5_500,
+            file_size_bytes: 5_640_000_000,
+            benchmark_score: "Qwen3.5 Gated-DeltaNet • Dual-Mode <think> + Instant Ctrl+K".to_string(),
+            reason: "Флагман под AMD RX 580 (8 ГБ VRAM): гибридный KV-кэш, сильное рассуждение на русском и мгновенный inline-код без утечки VRAM.".to_string(),
+            source: "curated_offline".to_string(),
+            is_installed: false,
+            sha256_checksum: None,
+        },
+        ModelRecommendationDto {
             id: "rec-qwen3-8b-q4km".to_string(),
             model_name: "Qwen3-8B (Thinking + Code)".to_string(),
             hf_repo_id: "Qwen/Qwen3-8B-GGUF".to_string(),

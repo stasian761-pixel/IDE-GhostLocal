@@ -405,6 +405,7 @@ impl ModelHotSwapDispatcher {
             threads: 10,
             cache_type_k: "q8_0".into(),
             cache_type_v: "q8_0".into(),
+            lora_path: None,
         };
 
         let resolved_bin = resolve_llama_server_binary(&new_config.binary_path);
@@ -517,6 +518,7 @@ impl ModelHotSwapDispatcher {
             threads: 10,
             cache_type_k: "q8_0".into(),
             cache_type_v: "q8_0".into(),
+            lora_path: None,
         };
 
         self.supervisor.update_config_and_spawn(live_config).await?;

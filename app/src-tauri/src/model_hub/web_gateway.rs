@@ -311,7 +311,115 @@ pub async fn fetch_url_readonly(
     })
 }
 
-/// Performs a strictly Read-Only web search via DuckDuckGo HTML endpoint after `WebSearchReader` consent.
+/// Fallback search via Wikipedia Query API (RU for Cyrillic queries, EN for Latin)
+/// + Hacker News Algolia API when DuckDuckGo blocks datacenter/VPN IPs with HTTP 403.
+async fn search_web_fallback_providers(
+    db: &DatabaseManager,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<WebSearchResultItem>, String> {
+    let mut results: Vec<WebSearchResultItem> = Vec::new();
+    let has_cyrillic = query
+        .chars()
+        .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    let wiki_host = if has_cyrillic {
+        "ru.wikipedia.org"
+    } else {
+        "en.wikipedia.org"
+    };
+
+    // 1. Wikipedia Search API (free, zero-key, reliable over VPN)
+    if let Ok(mut wiki_url) = url::Url::parse(&format!("https://{wiki_host}/w/api.php")) {
+        wiki_url
+            .query_pairs_mut()
+            .append_pair("action", "query")
+            .append_pair("list", "search")
+            .append_pair("srsearch", query)
+            .append_pair("format", "json")
+            .append_pair("utf8", "1")
+            .append_pair("srlimit", &limit.min(5).to_string());
+        if let Ok((body, _)) =
+            execute_readonly_get(db, wiki_host, wiki_url.as_str(), "web_search").await
+        {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(items) = json.pointer("/query/search").and_then(|v| v.as_array()) {
+                    for item in items {
+                        let title = item
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if title.is_empty() {
+                            continue;
+                        }
+                        let raw_snip = item.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
+                        let clean_snip = strip_html_tags(raw_snip).unwrap_or_default();
+                        let slug = title.replace(' ', "_");
+                        results.push(WebSearchResultItem {
+                            title: title.to_string(),
+                            url: format!("https://{wiki_host}/wiki/{slug}"),
+                            snippet: clean_snip,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Hacker News Algolia Search API (great for tech/AI/dev topics, zero-key)
+    if results.len() < limit {
+        let remain = limit - results.len();
+        if let Ok(mut hn_url) = url::Url::parse("https://hn.algolia.com/api/v1/search") {
+            hn_url
+                .query_pairs_mut()
+                .append_pair("query", query)
+                .append_pair("hitsPerPage", &remain.min(5).to_string());
+            if let Ok((body, _)) =
+                execute_readonly_get(db, "hn.algolia.com", hn_url.as_str(), "web_search").await
+            {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                    if let Some(hits) = json.get("hits").and_then(|v| v.as_array()) {
+                        for hit in hits {
+                            let title = hit
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let url = hit
+                                .get("url")
+                                .and_then(|v| v.as_str())
+                                .filter(|u| !u.trim().is_empty())
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    hit.get("objectID").and_then(|id| id.as_str()).map(|id| {
+                                        format!("https://news.ycombinator.com/item?id={id}")
+                                    })
+                                });
+                            if let Some(u) = url {
+                                if !title.is_empty() {
+                                    results.push(WebSearchResultItem {
+                                        title: title.to_string(),
+                                        url: u,
+                                        snippet: format!(
+                                            "Обсуждение/статья Hacker News ({} баллов)",
+                                            hit.get("points").and_then(|p| p.as_u64()).unwrap_or(0)
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    results.truncate(limit);
+    Ok(results)
+}
+
+/// Performs a strictly Read-Only web search via DuckDuckGo HTML with automatic
+/// Wikipedia + Hacker News Algolia fallback when DDG returns HTTP 403.
 pub async fn search_web_readonly(
     shield: &AirGappedNetworkShield,
     db: &DatabaseManager,
@@ -340,20 +448,34 @@ pub async fn search_web_readonly(
         );
     }
 
-    let mut search_url = url::Url::parse("https://html.duckduckgo.com/html/")
-        .map_err(|e| format!("Failed to construct search URL: {e}"))?;
-    search_url.query_pairs_mut().append_pair("q", trimmed);
-
-    let (html, _truncated) =
-        execute_readonly_get(db, DUCKDUCKGO_HOST, search_url.as_str(), "web_search").await?;
     let limit = max_results.clamp(1, 20);
-    let results = parse_duckduckgo_html(&html, limit)?;
+    let mut results = Vec::new();
+
+    if let Ok(mut search_url) = url::Url::parse("https://html.duckduckgo.com/html/") {
+        search_url.query_pairs_mut().append_pair("q", trimmed);
+        if let Ok((html, _truncated)) =
+            execute_readonly_get(db, DUCKDUCKGO_HOST, search_url.as_str(), "web_search").await
+        {
+            if let Ok(ddg_items) = parse_duckduckgo_html(&html, limit) {
+                results = ddg_items;
+            }
+        }
+    }
+
+    if results.is_empty() {
+        results = search_web_fallback_providers(db, trimmed, limit).await?;
+    }
+
     log_audit_with_db(
         db,
         DUCKDUCKGO_HOST,
         "web_search",
-        true,
-        Some("READONLY_SEARCH_OK"),
+        !results.is_empty(),
+        Some(if results.is_empty() {
+            "READONLY_SEARCH_EMPTY"
+        } else {
+            "READONLY_SEARCH_OK"
+        }),
     );
 
     Ok(results)

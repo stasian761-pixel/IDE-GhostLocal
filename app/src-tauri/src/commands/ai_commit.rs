@@ -182,6 +182,23 @@ pub fn extract_staged_diff(repo: &Repository) -> Result<DiffSummary, String> {
     })
 }
 
+/// Builds the OpenAI-compatible payload for fast Reactive commit message generation.
+pub fn build_commit_request_payload(prompt: &str, max_tokens: usize) -> serde_json::Value {
+    serde_json::json!({
+        "messages": [
+            { "role": "system", "content": "You are a concise Conventional Commit generator. Return only the commit message." },
+            { "role": "user", "content": prompt }
+        ],
+        "max_tokens": max_tokens,
+        "temperature": 0.1,
+        "cache_prompt": true,
+        "chat_template_kwargs": {
+            "enable_thinking": false
+        },
+        "stream": false
+    })
+}
+
 /// Sends inference request to local llama-server sidecar (strictly loopback 127.0.0.1).
 pub async fn query_llama_server_commit(
     prompt: &str,
@@ -195,15 +212,7 @@ pub async fn query_llama_server_commit(
         .map_err(|e| format!("Сбой создания HTTP клиента: {e}"))?;
 
     let url = format!("http://{}:{}/v1/chat/completions", host, port);
-    let payload = serde_json::json!({
-        "messages": [
-            { "role": "system", "content": "You are a concise Conventional Commit generator. Return only the commit message." },
-            { "role": "user", "content": prompt }
-        ],
-        "max_tokens": max_tokens,
-        "temperature": 0.2,
-        "stream": false
-    });
+    let payload = build_commit_request_payload(prompt, max_tokens);
 
     let res = client
         .post(&url)
@@ -320,6 +329,7 @@ pub fn execute_git_commit(repo: &Repository, message: &str, amend: bool) -> Resu
 #[tauri::command]
 pub async fn cmd_git_generate_commit_message(
     app: AppHandle,
+    supervisor: tauri::State<'_, std::sync::Arc<crate::inference::sidecar::LlamaSidecarSupervisor>>,
     project_id: Option<String>,
     hint: Option<String>,
 ) -> Result<ParsedConventionalCommit, String> {
@@ -336,9 +346,10 @@ pub async fn cmd_git_generate_commit_message(
     }
 
     let prompt = build_commit_prompt(&diff_summary.truncated_diff, hint.as_deref());
+    let (host, port) = supervisor.resolve_live_host_port().await;
 
-    // Query local llama-server on loopback 127.0.0.1:8080
-    match query_llama_server_commit(&prompt, "127.0.0.1", 8080, 150).await {
+    // Query active local llama-server sidecar via LlamaSidecarSupervisor
+    match query_llama_server_commit(&prompt, &host, port, 150).await {
         Ok(raw_message) => {
             if GENERATION_CANCEL_FLAG.load(Ordering::SeqCst) {
                 return Err("Генерация сообщения коммита отменена пользователем".to_string());
@@ -373,4 +384,18 @@ pub async fn cmd_git_commit(
         Repository::discover(&path).map_err(|e| format!("Репозиторий Git не найден: {e}"))?;
 
     execute_git_commit(&repo, &message, amend.unwrap_or(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_build_commit_request_payload_disables_thinking_and_enables_cache() {
+        let payload = build_commit_request_payload("diff --git a/x b/x", 150);
+        assert_eq!(payload["cache_prompt"], true);
+        assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(payload["stream"], false);
+        assert_eq!(payload["max_tokens"], 150);
+    }
 }

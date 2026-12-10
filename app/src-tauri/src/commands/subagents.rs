@@ -16,7 +16,7 @@ use crate::commands::agent_cognition::{
     build_working_memory_anchor, collect_adaptive_memory_context, recover_layout_typo,
 };
 use crate::commands::agent_tools::{
-    execute_agent_tool_calls_with_approval, execute_read_only_tool_calls,
+    build_compact_repo_map, execute_agent_tool_calls_with_approval, execute_read_only_tool_calls,
     execute_safe_local_command, format_actions_summary_md, parse_agent_tool_calls,
     parse_read_only_tool_calls, summarize_workspace_files, ReadOnlyToolCall,
 };
@@ -958,6 +958,59 @@ fn try_local_offline_ocr(path: &Path) -> Option<String> {
     None
 }
 
+/// Detects when the user explicitly asks to search the internet (e.g. "найди статью из интернета про выхухоля",
+/// "погугли Tauri v2") and returns a clean search query so Rust fetches live DuckDuckGo results immediately.
+pub fn extract_explicit_web_search_query(prompt: &str) -> Option<String> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    const WEB_TRIGGERS: &[&str] = &[
+        "в интернете",
+        "из интернета",
+        "в инете",
+        "из инета",
+        "погугли",
+        "загугли",
+        "в гугле",
+        "поищи в сети",
+        "найди в сети",
+        "search the web",
+        "search online",
+        "google ",
+    ];
+    if !WEB_TRIGGERS.iter().any(|t| lower.contains(t)) {
+        return None;
+    }
+    // Strip filler phrases to form a crisp search query
+    let mut q = lower;
+    for noise in [
+        "найди мне статью из интернета про",
+        "найди статью из интернета про",
+        "найди мне в интернете",
+        "найди в интернете",
+        "из интернета",
+        "в интернете",
+        "и дай на нее ссылку",
+        "и дай на неё ссылку",
+        "и дай ссылку",
+        "пожалуйста",
+        "погугли",
+        "загугли",
+        "поищи в сети",
+        "найди в сети",
+    ] {
+        q = q.replace(noise, " ");
+    }
+    let cleaned = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.len() >= 2 {
+        Some(cleaned)
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 /// Returns true only when the user turn actually relates to the open workspace/code/files,
 /// keeping free-chat / greetings completely natural without forcing folder chatter!
 pub fn should_inject_workspace_snapshot(
@@ -1093,8 +1146,8 @@ pub fn build_attached_context_block(context_files: &[String]) -> Option<String> 
     if context_files.is_empty() {
         return None;
     }
-    const MAX_PER_FILE_CHARS: usize = 3600;
-    const MAX_TOTAL_CHARS: usize = 5600;
+    const MAX_PER_FILE_CHARS: usize = 2800;
+    const MAX_TOTAL_CHARS: usize = 4000;
 
     let mut sections: Vec<String> = Vec::new();
     let mut total_chars = 0usize;
@@ -1295,7 +1348,16 @@ async fn run_conversational_chat(
         !invoked_customizations.is_empty(),
     );
     let workspace_snapshot = if include_workspace_now {
-        build_workspace_context_snapshot(project_path)
+        let base_snap = build_workspace_context_snapshot(project_path);
+        let repo_map = project_path
+            .map(Path::new)
+            .and_then(|p| build_compact_repo_map(p, 1200));
+        match (base_snap, repo_map) {
+            (Some(snap), Some(rm)) => Some(format!("{snap}\n\n{rm}")),
+            (Some(snap), None) => Some(snap),
+            (None, Some(rm)) => Some(rm),
+            (None, None) => None,
+        }
     } else {
         None
     };
@@ -1306,6 +1368,75 @@ async fn run_conversational_chat(
         None
     };
     let ssh_context = crate::commands::ssh_vps::build_ssh_profiles_context_block(db_manager);
+    // If user explicitly asked to search the internet, execute DuckDuckGo search right now
+    // so the local LLM immediately receives live articles & real URLs in 1 turn!
+    let auto_web_context = if let Some(web_q) = extract_explicit_web_search_query(&effective_prompt)
+        .or_else(|| {
+            // Also auto-search when user quotes/picks a topic right after assistant discussed searching the web
+            let last_asst = history
+                .iter()
+                .rev()
+                .find(|m| m.role == "assistant")
+                .map(|m| m.content.to_lowercase())
+                .unwrap_or_default();
+            let prev_was_search = last_asst.contains("поиск")
+                || last_asst.contains("стать")
+                || last_asst.contains("интернет");
+            if prev_was_search && effective_prompt.contains("[Цитата:") {
+                let clean = effective_prompt
+                    .replace("> [Цитата:", "")
+                    .replace("[Цитата:", "")
+                    .replace(']', "")
+                    .trim()
+                    .to_string();
+                if clean.len() >= 3 {
+                    return Some(clean);
+                }
+            }
+            None
+        }) {
+        network_shield
+            .grant_profile_consent(
+                crate::security::network_shield::GatewayProfile::WebSearchReader,
+                "html.duckduckgo.com".to_string(),
+                false,
+            )
+            .await;
+        match crate::model_hub::web_gateway::search_web_readonly(
+            network_shield,
+            db_manager,
+            &web_q,
+            5,
+        )
+        .await
+        {
+            Ok(items) if !items.is_empty() => {
+                let list: Vec<String> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| {
+                        format!(
+                            "{}. **{}** — {}\n   {}",
+                            i + 1,
+                            item.title,
+                            item.url,
+                            item.snippet
+                        )
+                    })
+                    .collect();
+                Some(format!(
+                    "[РЕАЛЬНЫЕ РЕЗУЛЬТАТЫ ПОИСКА В ИНТЕРНЕТЕ ПО ЗАПРОСУ `{web_q}` (УЖЕ ЗАГРУЖЕНЫ — ИСПОЛЬЗУЙ ЭТИ РЕАЛЬНЫЕ ССЫЛКИ И ДАЙ ГОТОВЫЙ ОТВЕТ СРАЗУ, НЕ ПЕРЕСПРАШИВАЙ!)]\n{}",
+                    list.join("\n")
+                ))
+            }
+            Ok(_) => Some(format!(
+                "[ВЕБ-ПОИСК `{web_q}`]: по запросу ничего не найдено."
+            )),
+            Err(e) => Some(format!("[ОШИБКА ВЕБ-ПОИСКА `{web_q}`]: {e}")),
+        }
+    } else {
+        None
+    };
     let working_memory = build_working_memory_anchor(history);
     let adaptive_memory = collect_adaptive_memory_context(db_manager, project_path);
 
@@ -1343,23 +1474,41 @@ async fn run_conversational_chat(
     if let Some(ssh) = &ssh_context {
         context_blocks.push(ssh.clone());
     }
+    if let Some(web_res) = &auto_web_context {
+        context_blocks.push(web_res.clone());
+    }
     if let Some(anchor) = &working_memory {
         context_blocks.push(anchor.clone());
     }
     if let Some(note) = &layout_note {
         context_blocks.push(note.clone());
     }
+    let clean_prompt_for_llm = if !invoked_customizations.is_empty() {
+        let cmd_names: Vec<String> = invoked_customizations
+            .iter()
+            .map(|c| c.command.clone())
+            .collect();
+        context_blocks.push(format!(
+            "[АКТИВИРОВАННЫЕ КОМАНДЫ ПОЛЬЗОВАТЕЛЯ: {}]\n\
+             ВАЖНО: эти slash-команды УЖЕ вызваны и их инструкции загружены в системный промпт! \
+             НЕ называй создаваемый файл или папку именем самой команды (например НЕ создавай папку `skill-creator` или файл `README.md` по умолчанию) — выбери осмысленное имя по сути задачи или точное имя, которое назвал пользователь.",
+            cmd_names.join(", ")
+        ));
+        strip_invoked_commands_from_prompt(&effective_prompt, &invoked_customizations)
+    } else {
+        effective_prompt.clone()
+    };
     let fast_suffix =
-        if should_use_qwen3_fast_reply(active_model_name.as_deref(), &effective_prompt) {
+        if should_use_qwen3_fast_reply(active_model_name.as_deref(), &clean_prompt_for_llm) {
             " /no_think"
         } else {
             ""
         };
     let llm_user_prompt = if context_blocks.is_empty() {
-        format!("{effective_prompt}{fast_suffix}")
+        format!("{clean_prompt_for_llm}{fast_suffix}")
     } else {
         format!(
-            "{}\n\nЗапрос пользователя:\n{effective_prompt}{fast_suffix}",
+            "{}\n\nЗапрос пользователя:\n{clean_prompt_for_llm}{fast_suffix}",
             context_blocks.join("\n\n")
         )
     };
@@ -1387,7 +1536,62 @@ async fn run_conversational_chat(
             ..QwenSamplingParams::default()
         },
     };
-    let sampling = calibrate_sampling_for_model(base_sampling, active_model_name.as_deref());
+    let mut sampling = calibrate_sampling_for_model(base_sampling, active_model_name.as_deref());
+    let use_two_pass_deep =
+        should_use_two_pass_deep_generation(&clean_prompt_for_llm, allow_file_mutations);
+    if allow_file_mutations {
+        let min_tokens = if use_two_pass_deep { 3584 } else { 3072 };
+        if sampling.max_tokens < min_tokens {
+            sampling.max_tokens = min_tokens;
+        }
+    }
+
+    // 2-Pass Deep Agent (Architect -> Writer + Self-Critique):
+    // For detailed skills, specs, architectures, and expansions, run a fast silent blueprint pass
+    // first so a 9B local model produces 32B-grade depth instead of a shallow 20-line stub.
+    if use_two_pass_deep && !cancel_flag.load(Ordering::SeqCst) {
+        let mut architect_msgs = messages.clone();
+        architect_msgs.push(serde_json::json!({
+            "role": "user",
+            "content": "ШАГ 1 (АРХИТЕКТОР — ЧЕРТЁЖ): НЕ пиши сейчас сам файл и НЕ выводи XML-теги. \
+                        За 8–12 сжатых пунктов на русском составь глубокий чертёж результата:\n\
+                        1) Точное осмысленное имя файла и путь (НЕ имя вызванной команды и НЕ README.md по умолчанию);\n\
+                        2) 6–8 обязательных разделов с конкретными подпунктами;\n\
+                        3) Ключевые контрольные вопросы, критерии выбора, краевые случаи, антипаттерны и практические примеры."
+        }));
+        let mut architect_sampling = sampling.clone();
+        architect_sampling.max_tokens = 640;
+        architect_sampling.temperature = 0.25;
+
+        if let Ok(raw_blueprint) = stream_local_llama_chat(
+            &endpoint.0,
+            endpoint.1,
+            architect_msgs,
+            &architect_sampling,
+            cancel_flag,
+            |_| {},
+        )
+        .await
+        {
+            let clean_blueprint = match raw_blueprint.rfind("</think>") {
+                Some(idx) => raw_blueprint[idx + "</think>".len()..].trim(),
+                None => raw_blueprint.trim(),
+            };
+            if !clean_blueprint.is_empty() {
+                let clipped_bp: String = clean_blueprint.chars().take(1600).collect();
+                messages.push(serde_json::json!({
+                    "role": "assistant",
+                    "content": format!("[ЧЕРТЁЖ АРХИТЕКТОРА]\n{clipped_bp}")
+                }));
+                messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": "ШАГ 2 (РЕАЛИЗАЦИЯ + САМОКРИТИКА): теперь разверни КАЖДЫЙ раздел чертежа выше глубоко, детально и на живом русском без сокращений и заглушек. \
+                                Обязательно запиши готовый документ на диск через `<write_file path=\"...\">...</write_file>` (или `<create_skill>`). \
+                                После тега кратко отчитайся по чеклисту чертежа и проактивно предложи 1–2 полезных следующих улучшения."
+                }));
+            }
+        }
+    }
 
     let mut result = stream_local_llama_chat(
         &endpoint.0,
@@ -1429,7 +1633,16 @@ async fn run_conversational_chat(
                 None, // Drop 1126-token static router on emergency retry to guarantee fit
                 None,
             );
-            let compact_user_prompt: String = llm_user_prompt.chars().take(4200).collect();
+            // ALWAYS preserve the user's actual request intact; only trim attached context!
+            let compact_attached = attached_context
+                .as_deref()
+                .map(|a| a.chars().take(2600).collect::<String>())
+                .unwrap_or_default();
+            let compact_user_prompt = if compact_attached.is_empty() {
+                format!("Запрос пользователя:\n{effective_prompt}")
+            } else {
+                format!("{compact_attached}\n\nЗапрос пользователя:\n{effective_prompt}")
+            };
             let compact_messages =
                 build_chat_messages_payload(&compact_system, compact_history, &compact_user_prompt);
             let mut compact_sampling = sampling.clone();
@@ -1595,7 +1808,10 @@ async fn run_conversational_chat(
                                 .unwrap_or_else(|| Path::new("."));
                             obs_parts.push(execute_safe_local_command(cwd, cmd).await);
                         }
-                        ReadOnlyToolCall::ReadFile { .. } | ReadOnlyToolCall::ListDir { .. } => {}
+                        ReadOnlyToolCall::ReadFile { .. }
+                        | ReadOnlyToolCall::ReadFileLines { .. }
+                        | ReadOnlyToolCall::GrepSearch { .. }
+                        | ReadOnlyToolCall::ListDir { .. } => {}
                     }
                 }
 
@@ -1624,7 +1840,7 @@ async fn run_conversational_chat(
                     result = stream_local_llama_chat(
                         &endpoint.0,
                         endpoint.1,
-                        messages,
+                        messages.clone(),
                         &sampling,
                         cancel_flag,
                         |delta| {
@@ -1653,12 +1869,50 @@ async fn run_conversational_chat(
     };
 
     match result {
-        Ok(full_reply) => {
+        Ok(mut full_reply) => {
             if allow_file_mutations && !cancel_flag.load(Ordering::SeqCst) {
                 if let Some(root_str) = project_path {
                     let root = Path::new(root_str);
                     if root.is_dir() {
-                        let calls = parse_agent_tool_calls(&full_reply);
+                        let mut calls = parse_agent_tool_calls(&full_reply);
+                        // Self-Verification Guard: if the model claimed it wrote/expanded/renamed a file
+                        // WITHOUT emitting any actual tool tag, force 1 automatic correction pass!
+                        if calls.is_empty() && claims_file_mutation_without_tool_call(&full_reply) {
+                            let mut retry_msgs = messages.clone();
+                            retry_msgs.push(serde_json::json!({
+                                "role": "assistant",
+                                "content": full_reply,
+                            }));
+                            retry_msgs.push(serde_json::json!({
+                                "role": "user",
+                                "content": "СИСТЕМНАЯ ПРОВЕРКА: на диске НИЧЕГО не изменилось, потому что ты не вывел(а) ни одного XML-тега (<write_file>, <edit_file>, <move_file>, <create_skill>). Выполни действие ПРЯМО СЕЙЧАС, выведя реальный XML-тег с полным, глубоким и детальным содержимым файла (или <move_file path=\"...\" to_path=\"...\" /> для переименования).",
+                            }));
+                            if let Ok(corrected) = stream_local_llama_chat(
+                                &endpoint.0,
+                                endpoint.1,
+                                retry_msgs,
+                                &sampling,
+                                cancel_flag,
+                                |delta| {
+                                    let _ = channel.send(PipelineStepUpdate {
+                                        session_id: session_id.to_string(),
+                                        current_iteration: 0,
+                                        status: PipelineStatus::CoderGenerating,
+                                        active_role: SubagentRole::Assistant,
+                                        stream_delta: Some(delta.to_string()),
+                                        test_report: None,
+                                        patch_diff: None,
+                                        explanation: None,
+                                    });
+                                },
+                            )
+                            .await
+                            {
+                                full_reply = corrected;
+                                calls = parse_agent_tool_calls(&full_reply);
+                            }
+                        }
+
                         if !calls.is_empty() {
                             let (results, snapshot_rel) = execute_agent_tool_calls_with_approval(
                                 root,
@@ -1689,6 +1943,7 @@ async fn run_conversational_chat(
                                     r.success
                                         && (r.action == "write_file"
                                             || r.action == "edit_file"
+                                            || r.action == "move_file"
                                             || r.action == "create_skill"
                                             || r.action == "create_dir"
                                             || r.action == "delete_file")
@@ -1735,12 +1990,102 @@ async fn run_conversational_chat(
     }
 }
 
+/// Returns true when the user asks for a deep/detailed artifact (skill, architecture, spec,
+/// expansion) with file mutations enabled, triggering the 2-pass Architect -> Writer+Critique flow.
+pub fn should_use_two_pass_deep_generation(user_prompt: &str, allow_file_mutations: bool) -> bool {
+    if !allow_file_mutations {
+        return false;
+    }
+    let lower = user_prompt.trim().to_lowercase();
+    if lower.len() < 12 {
+        return false;
+    }
+    // Simple rename/delete commands should stay single-pass and instant
+    let is_simple_fs_op = (lower.contains("переименуй") || lower.contains("удали"))
+        && !lower.contains("расширь")
+        && !lower.contains("детальн")
+        && !lower.contains("подробн");
+    if is_simple_fs_op {
+        return false;
+    }
+    const DEEP_MARKERS: &[&str] = &[
+        "скилл",
+        "skill",
+        "архитектур",
+        "техническ",
+        "спецификац",
+        "детальн",
+        "подробн",
+        "расширь",
+        "углуби",
+        "детализируй",
+        "полноценн",
+        "исчерпывающ",
+        "документац",
+        "гайд",
+        "руководств",
+    ];
+    DEEP_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Strips already-activated `/command` tokens from the user prompt so the local model
+/// does not mistake the command activator (e.g. `/skill-creator`) for a new file/folder name.
+pub fn strip_invoked_commands_from_prompt(
+    prompt: &str,
+    invoked: &[ResolvedCustomization],
+) -> String {
+    let mut out = prompt.to_string();
+    for item in invoked {
+        let cmd = item.command.trim();
+        if cmd.starts_with('/') && cmd.len() > 1 {
+            if let Ok(re) = Regex::new(&format!(r"(?i)(^|\s){}\b", regex::escape(cmd))) {
+                out = re.replace_all(&out, "$1").to_string();
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Detects when the model falsely claims it created/updated/expanded/renamed a file
+/// in prose without emitting any actual `<write_file>`/`<edit_file>`/`<move_file>`/`<create_skill>` tag.
+pub fn claims_file_mutation_without_tool_call(reply: &str) -> bool {
+    let visible = match reply.rfind("</think>") {
+        Some(idx) => &reply[idx + "</think>".len()..],
+        None => reply,
+    };
+    let lower = visible.to_lowercase();
+    let claim_markers = [
+        "обновил файл",
+        "обновлён файл",
+        "расширил файл",
+        "расширил скилл",
+        "переименовал файл",
+        "переименован",
+        "создал файл",
+        "создан файл",
+        "записал в файл",
+        "сохранил файл",
+        "готово! файл",
+        "готово, файл",
+        "я обновил",
+        "я расширил",
+        "я переименовал",
+        "я создал",
+        "добавил в файл",
+        "внёс изменения",
+        "изменения внесены",
+    ];
+    claim_markers.iter().any(|m| lower.contains(m))
+}
+
 /// Extracts the most recently created/modified file or skill path from assistant history
 /// and includes a bounded preview of its current content on disk so follow-ups like
 /// "переведи его на русский" act directly on the file instead of repeating the chat message.
 pub fn extract_last_touched_file_from_history(history: &[ChatHistoryMessage]) -> Option<String> {
-    let re = regex::Regex::new(r"(?:Создан скилл `[^`]+` →|Создан файл|Обновлён файл)\s*`([^`]+)`")
-        .ok()?;
+    let re = regex::Regex::new(
+        r"(?:Создан скилл `[^`]+` →|Переименован файл `[^`]+` →|Создан файл|Обновлён файл)\s*`([^`]+)`",
+    )
+    .ok()?;
     for msg in history.iter().rev() {
         if msg.role != "assistant" {
             continue;
@@ -1847,11 +2192,21 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
         "поправь файл",
         "исправь в файле",
         "запиши в файл",
+        "переименуй",
+        "перемести",
+        "расширь",
+        "детализируй",
+        "распиши подробн",
+        "углуби",
+        "доработай",
         "create file",
         "create skill",
         "write file",
         "edit file",
         "update file",
+        "rename",
+        "move file",
+        "expand",
     ];
     if direct_file_verbs.iter().any(|v| lower.contains(v)) {
         return true;
@@ -1972,7 +2327,7 @@ fn build_assistant_system_prompt(
 ПРИНЦИПЫ РАБОТЫ:\n\
 1. **Свободный диалог без навязывания папки:** если пользователь просто здоровается, шутит или общается на общую тему БЕЗ упоминания файлов/проекта — общайся живо, легко и по-человечески! НЕ навязывай разбор открытой папки и не перечисляй файлы, пока пользователь сам об этом не попросит.\n\
 2. **Твои реальные инструменты (НЕ говори, что у тебя их нет!):**\n\
-   - Чтение файлов и папок (как внутри проекта, так и внешних путей по запросу пользователя): `<read_file path=\"путь\" />`, `<list_dir path=\"путь\" />`\n\
+   - Чтение файлов, диапазонов строк, поиск по коду и просмотр папок: `<read_file path=\"путь\" />`, `<read_file_lines path=\"путь\" start=\"1\" end=\"80\" />`, `<grep_search pattern=\"текст\" glob=\"*.rs\" />`, `<list_dir path=\"путь\" />`\n\
    - Поиск в интернете и чтение веб-страниц (встроенный Web Gateway по запросу пользователя): `<web_search query=\"запрос\" />`, `<web_fetch url=\"https://...\" />`\n\
    - Запуск безопасных локальных команд и тестов (`python`, `pytest`, `cargo test/check`, `npm test`, `git status/log/diff`, `dir`): `<run_command cmd=\"команда\" />`\n\
    - SSH-диагностика настроенных VPS-серверов: `<ssh_exec profile=\"имя\" cmd=\"команда\" />`\n\
@@ -2015,12 +2370,16 @@ fn build_assistant_system_prompt(
          >>>REPLACE\n\
          </edit_file>\n\
          Чтобы создать папку: <create_dir path=\"папка/подпапка\" />\n\
+         Чтобы переименовать или переместить файл/папку: <move_file path=\"старый/путь\" to_path=\"новый/путь\" />\n\
          Чтобы удалить файл или папку (после подтверждения пользователя): <delete_file path=\"путь_к_файлу_или_папке\" />\n\
          Чтобы создать НОВЫЙ СКИЛЛ IDE и сразу зарегистрировать команду `/имя` в папке всех скиллов IDE (`.agents/skills/<имя>/SKILL.md`), используй:\n\
          <create_skill name=\"имя-скилла\" description=\"Краткое описание\" scope=\"global\">\n\
          Полная инструкция скилла в Markdown\n\
          </create_skill>\n\
          (указывай `scope=\"global\"`, когда пользователь просит создать скилл «в папке где лежат все скиллы», и `scope=\"workspace\"`, если нужен скилл только в текущей папке проекта).\n\
+         СТАНДАРТ ГЛУБИНЫ И КАЧЕСТВА (АНТИ-ХАЛТУРА):\n\
+         - Если пользователь просит создать детальный скилл, ТЗ, архитектуру или расширить существующий файл — НЕ пиши поверхностный скелет на 20 строк! Пиши глубокий, исчерпывающий, рабочий документ: назначение и триггеры, структурированные контрольные вопросы по категориям, пошаговый алгоритм действий, матрицу критериев/компромиссов, антипаттерны/краевые случаи и готовые шаблоны/примеры вывода.\n\
+         - При расширении или переписывании файла ВСЕГДА используй `<write_file path=\"...\">` с полным новым содержимым (НИКОГДА не отчитывайся «я расширил файл» без реального XML-тега!).\n\
          Если пользователь прикрепил файл в `[ПРИКРЕПЛЁННЫЕ ФАЙЛЫ КОНТЕКСТА ОТ ПОЛЬЗОВАТЕЛЯ]` — ОБЯЗАТЕЛЬНО возьми содержимое прямо из этого блока, не выдумывай и не переспрашивай!\n\
          Если пользователь пишет «в этой папке» / «в корне», указывай путь в корне проекта (например `skill.md`), а не внутри случайной подпапки.\n\
          СТРОГОЕ СОБЛЮДЕНИЕ ФОРМАТА ПОЛЬЗОВАТЕЛЯ:\n\
@@ -2039,6 +2398,30 @@ fn build_assistant_system_prompt(
              кратко уточни подтверждение пользователя ОДИН раз. Как только пользователь ответит «Да» — IDE автоматически сделает защитный снапшот и выполнит удаление."
         }
     )
+}
+
+/// Composes the Coder prompt for Pipeline mode, injecting attached context files and
+/// (on Self-Heal iteration 2+) the exact test failure stack trace from the Reviewer.
+pub fn build_pipeline_coder_prompt(
+    sanitized_prompt: &str,
+    attached_context: Option<&str>,
+    previous_error_feedback: Option<&str>,
+    iteration: u32,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(ctx) = attached_context.filter(|s| !s.trim().is_empty()) {
+        parts.push(ctx.to_string());
+    }
+    parts.push(format!(
+        "Задача (Итерация {iteration}):\n{sanitized_prompt}"
+    ));
+    if let Some(err) = previous_error_feedback.filter(|s| !s.trim().is_empty()) {
+        parts.push(format!(
+            "[SELF-HEAL: ИСПРАВЬ ОШИБКИ ПРЕДЫДУЩЕЙ ИТЕРАЦИИ]\n{err}\n\
+             Проанализируй причину падения тестов и верни исправленный код."
+        ));
+    }
+    parts.join("\n\n")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2095,6 +2478,16 @@ pub async fn cmd_pipeline_start(
 
     let mut current_iteration = 1u32;
     let max_iterations = if is_pair_mode { 2u32 } else { 1u32 };
+    let mut last_error_feedback: Option<String> = None;
+
+    let attached_context = build_attached_context_block(&context_files);
+    let adaptive_memory = collect_adaptive_memory_context(&db_manager, project_path.as_deref());
+    let coder_system_prompt = match adaptive_memory {
+        Some(ref rules) => format!(
+            "Ты — Senior Desktop & Systems Coder в LocalGhost IDE. Напиши качественный, строго типизированный код без лишней воды.\n\n{rules}"
+        ),
+        None => "Ты — Senior Desktop & Systems Coder в LocalGhost IDE. Напиши качественный, строго типизированный код без лишней воды.".to_string(),
+    };
 
     let check_cancelled = || cancel_flag.load(Ordering::SeqCst);
 
@@ -2127,16 +2520,22 @@ pub async fn cmd_pipeline_start(
             explanation: None,
         });
 
-        let coder_system_prompt = "Ты — Senior Desktop & Systems Coder в LocalGhost IDE. Напиши качественный, строго типизированный код без лишней воды.";
+        let coder_user_prompt = build_pipeline_coder_prompt(
+            &sanitized_prompt,
+            attached_context.as_deref(),
+            last_error_feedback.as_deref(),
+            current_iteration,
+        );
         let llm_res = match resolve_or_autostart_llama_endpoint(&supervisor, &hot_swap).await {
             Ok((host, port)) => {
                 let messages = build_chat_messages_payload(
-                    coder_system_prompt,
+                    &coder_system_prompt,
                     &recent_history,
-                    &sanitized_prompt,
+                    &coder_user_prompt,
                 );
                 let coder_sampling = QwenSamplingParams {
                     temperature: 0.2,
+                    max_tokens: 3072,
                     ..QwenSamplingParams::default()
                 };
                 stream_local_llama_chat(
@@ -2296,7 +2695,20 @@ pub async fn cmd_pipeline_start(
             });
             break;
         } else if current_iteration < max_iterations {
-            // Self-Heal loop: review failed, try next iteration
+            // Self-Heal loop: capture error stack summary & stderr so Iteration 2 actually fixes the failure!
+            let stack_detail = report
+                .error_stack_summary
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    let combined = format!("{}\n{}", report.raw_stderr, report.raw_stdout);
+                    combined.chars().take(1800).collect()
+                });
+            last_error_feedback = Some(format!(
+                "Провалено тестов: {}/{}.\nСтек ошибок:\n{}",
+                report.failed_tests, report.total_tests, stack_detail
+            ));
+
             let _ = channel.send(PipelineStepUpdate {
                 session_id: session_id.clone(),
                 current_iteration,
@@ -2547,5 +2959,73 @@ mod tests {
         let last_file = extract_last_touched_file_from_history(&hist)
             .expect("must extract last created skill path");
         assert!(last_file.contains("SKILL.md"));
+
+        // Explicit web search query extraction
+        let web_q = extract_explicit_web_search_query(
+            "Найди мне статью из интернета про выхухаля и дай на нее ссылку",
+        )
+        .expect("must detect explicit web search request");
+        assert!(web_q.contains("выхухал"));
+        assert!(extract_explicit_web_search_query("Привет, как дела?").is_none());
+
+        // Pipeline Self-Heal prompt builder
+        let iter1 = build_pipeline_coder_prompt("Напиши парсер", Some("[FILE] a.rs"), None, 1);
+        assert!(iter1.contains("Итерация 1"));
+        assert!(iter1.contains("[FILE] a.rs"));
+        assert!(!iter1.contains("SELF-HEAL"));
+
+        let iter2 = build_pipeline_coder_prompt(
+            "Напиши парсер",
+            None,
+            Some("Провалено тестов: 1/3\nassertion failed"),
+            2,
+        );
+        assert!(iter2.contains("Итерация 2"));
+        assert!(iter2.contains("SELF-HEAL"));
+        assert!(iter2.contains("assertion failed"));
+
+        // Command stripping & anti-hallucination mutation guard
+        let custom = vec![ResolvedCustomization {
+            command: "/skill-creator".to_string(),
+            kind: "skill".to_string(),
+            name: "skill-creator".to_string(),
+            content: "rules".to_string(),
+        }];
+        let stripped = strip_invoked_commands_from_prompt(
+            "Давай создадим скилл /skill-creator для выбора стека",
+            &custom,
+        );
+        assert!(!stripped.contains("/skill-creator"));
+        assert!(stripped.contains("выбора стека"));
+
+        assert!(claims_file_mutation_without_tool_call(
+            "<think>думаю</think>Готово! Я расширил скилл и обновил файл Stack.md."
+        ));
+        assert!(!claims_file_mutation_without_tool_call(
+            "<think>обновил файл</think>Привет! Чем помочь?"
+        ));
+        assert!(should_allow_file_mutations(
+            "Переименуй его в Stack.md",
+            &[]
+        ));
+        assert!(should_allow_file_mutations("Расширь скилл подробнее", &[]));
+
+        // 2-Pass Deep Agent trigger
+        assert!(should_use_two_pass_deep_generation(
+            "Создай детальный скилл выбора технического стека",
+            true
+        ));
+        assert!(should_use_two_pass_deep_generation(
+            "Расширь скилл подробнее с примерами",
+            true
+        ));
+        assert!(!should_use_two_pass_deep_generation(
+            "Переименуй его в Stack.md",
+            true
+        ));
+        assert!(!should_use_two_pass_deep_generation(
+            "Создай детальный скилл",
+            false
+        ));
     }
 }

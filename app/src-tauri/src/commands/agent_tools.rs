@@ -25,6 +25,10 @@ pub enum AgentToolCall {
     CreateDir {
         path: String,
     },
+    MoveFile {
+        from: String,
+        to: String,
+    },
     DeleteFile {
         path: String,
     },
@@ -83,6 +87,19 @@ pub fn classify_critical_risk(
                         format!("Создать защитный чекпоинт (снимок) перед изменением `{path}`"),
                         format!("Записать предлагаемый вариант рядом как `{path}.draft` и сравнить в Monaco Split Diff"),
                         "Переключиться в режим «👥 Код + Ревью» для поэтапного ревью и безопасного применения правок".to_string(),
+                    ],
+                });
+            }
+            None
+        }
+        AgentToolCall::MoveFile { from, .. } => {
+            if is_critical_infrastructure_path(from) {
+                return Some(CriticalActionWarning {
+                    reason: format!(
+                        "КРИТИЧЕСКАЯ ИНФРАСТРУКТУРА: перемещение/переименование `{from}` может сломать проект"
+                    ),
+                    safe_alternatives: vec![
+                        format!("Создать защитный чекпоинт перед переименованием `{from}`"),
                     ],
                 });
             }
@@ -160,12 +177,34 @@ pub fn summarize_workspace_files(project_root: &Path, max_entries: usize) -> Str
 /// Read-only inspection tool calls emitted by the local LLM during ReAct reasoning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadOnlyToolCall {
-    ReadFile { path: String },
-    ListDir { path: String },
-    SshExec { profile: String, cmd: String },
-    WebSearch { query: String },
-    WebFetch { url: String },
-    RunCommand { cmd: String },
+    ReadFile {
+        path: String,
+    },
+    ReadFileLines {
+        path: String,
+        start_line: usize,
+        end_line: usize,
+    },
+    GrepSearch {
+        pattern: String,
+        glob: Option<String>,
+    },
+    ListDir {
+        path: String,
+    },
+    SshExec {
+        profile: String,
+        cmd: String,
+    },
+    WebSearch {
+        query: String,
+    },
+    WebFetch {
+        url: String,
+    },
+    RunCommand {
+        cmd: String,
+    },
 }
 
 /// Parses `<read_file>`, `<list_dir>`, `<ssh_exec>`, `<web_search>`, `<web_fetch>`,
@@ -178,6 +217,45 @@ pub fn parse_read_only_tool_calls(response_text: &str) -> Vec<ReadOnlyToolCall> 
                 calls.push(ReadOnlyToolCall::ReadFile {
                     path: p.as_str().trim().to_string(),
                 });
+            }
+        }
+    }
+    if let Ok(re_lines) = Regex::new(r#"(?is)<read_file_lines\s+([^>]+?)\s*/?>"#) {
+        for cap in re_lines.captures_iter(response_text) {
+            if let Some(attrs) = cap.get(1) {
+                let a = attrs.as_str();
+                if let Some(path) =
+                    extract_xml_attr(a, "path").or_else(|| extract_xml_attr(a, "file_path"))
+                {
+                    let start_line = extract_xml_attr(a, "start")
+                        .or_else(|| extract_xml_attr(a, "start_line"))
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .max(1);
+                    let end_line = extract_xml_attr(a, "end")
+                        .or_else(|| extract_xml_attr(a, "end_line"))
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(start_line + 80)
+                        .max(start_line);
+                    calls.push(ReadOnlyToolCall::ReadFileLines {
+                        path,
+                        start_line,
+                        end_line,
+                    });
+                }
+            }
+        }
+    }
+    if let Ok(re_grep) = Regex::new(r#"(?is)<grep_search\s+([^>]+?)\s*/?>"#) {
+        for cap in re_grep.captures_iter(response_text) {
+            if let Some(attrs) = cap.get(1) {
+                let a = attrs.as_str();
+                if let Some(pattern) =
+                    extract_xml_attr(a, "pattern").or_else(|| extract_xml_attr(a, "query"))
+                {
+                    let glob = extract_xml_attr(a, "glob").or_else(|| extract_xml_attr(a, "ext"));
+                    calls.push(ReadOnlyToolCall::GrepSearch { pattern, glob });
+                }
             }
         }
     }
@@ -404,6 +482,45 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
                     Err(e) => blocks.push(format!("[ДОСТУП ЗАПРЕЩЁН `{path}`]: {e}")),
                 }
             }
+            ReadOnlyToolCall::ReadFileLines {
+                path,
+                start_line,
+                end_line,
+            } => match resolve_safe_read_path(project_root, path) {
+                Ok(abs) if abs.is_file() => match fs::read_to_string(&abs) {
+                    Ok(content) => {
+                        let safe = crate::commands::subagents::censor_secrets(&content);
+                        let lines: Vec<&str> = safe.lines().collect();
+                        let total_lines = lines.len();
+                        let s_idx = start_line.saturating_sub(1).min(total_lines);
+                        let capped_end = (*end_line).min(start_line.saturating_add(199));
+                        let e_idx = capped_end.min(total_lines);
+                        let mut numbered = String::new();
+                        for (offset, line) in lines[s_idx..e_idx].iter().enumerate() {
+                            let line_no = s_idx + offset + 1;
+                            let entry = format!("L{line_no}: {line}\n");
+                            if numbered.len() + entry.len() > 3600 {
+                                numbered.push_str("... [достигнут лимит 3600 символов]\n");
+                                break;
+                            }
+                            numbered.push_str(&entry);
+                        }
+                        blocks.push(format!(
+                            "[СТРОКИ {}-{} из {} ФАЙЛА `{path}`]:\n```\n{}\n```",
+                            s_idx + 1,
+                            e_idx,
+                            total_lines,
+                            numbered.trim_end()
+                        ));
+                    }
+                    Err(e) => blocks.push(format!("[ОШИБКА ЧТЕНИЯ `{path}`]: {e}")),
+                },
+                Ok(_) => blocks.push(format!("[ФАЙЛ `{path}` НЕ НАЙДЕН]")),
+                Err(e) => blocks.push(format!("[ДОСТУП ЗАПРЕЩЁН `{path}`]: {e}")),
+            },
+            ReadOnlyToolCall::GrepSearch { pattern, glob } => {
+                blocks.push(execute_grep_search(project_root, pattern, glob.as_deref()));
+            }
             ReadOnlyToolCall::ListDir { path } => {
                 let target_res = if is_project_root_alias(project_root, path) {
                     Ok(project_root.to_path_buf())
@@ -435,6 +552,218 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
         }
     }
     blocks.join("\n\n")
+}
+
+fn should_skip_walk_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | ".next"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | ".localghost_snapshots"
+    )
+}
+
+fn matches_simple_glob(file_name: &str, glob: &str) -> bool {
+    let g = glob.trim().to_ascii_lowercase();
+    if g.is_empty() || g == "*" {
+        return true;
+    }
+    let f = file_name.to_ascii_lowercase();
+    if let Some(ext) = g.strip_prefix("*.") {
+        return f.ends_with(&format!(".{ext}"));
+    }
+    f.contains(g.trim_matches('*'))
+}
+
+fn collect_workspace_files(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    max_files: usize,
+    out: &mut Vec<PathBuf>,
+) {
+    if depth > max_depth || out.len() >= max_files {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
+    paths.sort();
+    for p in paths {
+        if out.len() >= max_files {
+            break;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if p.is_dir() {
+            if !should_skip_walk_dir(name) {
+                collect_workspace_files(&p, depth + 1, max_depth, max_files, out);
+            }
+        } else if p.is_file() {
+            out.push(p);
+        }
+    }
+}
+
+/// Fast bounded grep across `project_root` (up to 25 matches, skipping binary/ignored dirs).
+pub fn execute_grep_search(project_root: &Path, pattern: &str, glob: Option<&str>) -> String {
+    let clean_pat = pattern.trim();
+    if clean_pat.is_empty() {
+        return "[GREP]: пустой поисковый запрос".to_string();
+    }
+    let re = Regex::new(&format!("(?i){}", regex::escape(clean_pat))).ok();
+    let mut files = Vec::new();
+    collect_workspace_files(project_root, 0, 5, 400, &mut files);
+
+    let mut matches: Vec<String> = Vec::new();
+    for file in files {
+        if matches.len() >= 25 {
+            break;
+        }
+        let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if let Some(g) = glob {
+            if !matches_simple_glob(file_name, g) {
+                continue;
+            }
+        }
+        if fs::metadata(&file).map(|m| m.len()).unwrap_or(u64::MAX) > 256 * 1024 {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let rel = file
+            .strip_prefix(project_root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        for (idx, line) in content.lines().enumerate() {
+            let hit = match &re {
+                Some(r) => r.is_match(line),
+                None => line
+                    .to_ascii_lowercase()
+                    .contains(&clean_pat.to_ascii_lowercase()),
+            };
+            if hit {
+                let safe_line = crate::commands::subagents::censor_secrets(line.trim());
+                let clipped: String = safe_line.chars().take(160).collect();
+                matches.push(format!("{rel}:{}: {clipped}", idx + 1));
+                if matches.len() >= 25 {
+                    break;
+                }
+            }
+        }
+    }
+
+    if matches.is_empty() {
+        format!("[GREP `{clean_pat}`]: совпадений не найдено")
+    } else {
+        format!(
+            "[GREP `{clean_pat}` ({} совп.)]:\n```\n{}\n```",
+            matches.len(),
+            matches.join("\n")
+        )
+    }
+}
+
+/// Builds a compact static RepoMap of exported/top-level symbols (`<= max_chars`, ~350-450 tokens)
+/// so the local model sees the codebase skeleton without reading entire files.
+pub fn build_compact_repo_map(project_root: &Path, max_chars: usize) -> Option<String> {
+    if !project_root.is_dir() || max_chars < 120 {
+        return None;
+    }
+    let mut files = Vec::new();
+    collect_workspace_files(project_root, 0, 4, 160, &mut files);
+
+    let mut lines_out: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+
+    for file in files {
+        let ext = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py") {
+            continue;
+        }
+        let fname = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if fname.contains(".test.") || fname.contains(".spec.") {
+            continue;
+        }
+        if fs::metadata(&file).map(|m| m.len()).unwrap_or(u64::MAX) > 128 * 1024 {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&file) else {
+            continue;
+        };
+
+        let mut symbols: Vec<String> = Vec::new();
+        for raw_line in content.lines() {
+            if symbols.len() >= 5 {
+                break;
+            }
+            let t = raw_line.trim();
+            let is_symbol = t.starts_with("pub fn ")
+                || t.starts_with("pub async fn ")
+                || t.starts_with("pub struct ")
+                || t.starts_with("pub enum ")
+                || t.starts_with("export function ")
+                || t.starts_with("export async function ")
+                || t.starts_with("export const ")
+                || t.starts_with("export interface ")
+                || t.starts_with("export type ")
+                || t.starts_with("export class ")
+                || t.starts_with("def ")
+                || t.starts_with("class ");
+            if is_symbol {
+                let sig = t
+                    .split('{')
+                    .next()
+                    .unwrap_or(t)
+                    .split("=>")
+                    .next()
+                    .unwrap_or(t)
+                    .trim();
+                let short_sig: String = sig.chars().take(68).collect();
+                if !short_sig.is_empty() {
+                    symbols.push(short_sig);
+                }
+            }
+        }
+
+        if symbols.is_empty() {
+            continue;
+        }
+        let rel = file
+            .strip_prefix(project_root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let entry = format!("- {rel}: {}", symbols.join("; "));
+        if used_chars + entry.len() + 1 > max_chars {
+            break;
+        }
+        used_chars += entry.len() + 1;
+        lines_out.push(entry);
+    }
+
+    if lines_out.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "[КАРТА СИМВОЛОВ ПРОЕКТА (RepoMap)]:\n{}",
+            lines_out.join("\n")
+        ))
+    }
 }
 
 /// Parses `<write_file ...>`, `<create_dir path="..." />`,
@@ -561,6 +890,27 @@ pub fn parse_agent_tool_calls(response_text: &str) -> Vec<AgentToolCall> {
                         content: strip_leading_trailing_newline(body.as_str()),
                         scope,
                     });
+                }
+            }
+        }
+    }
+
+    if let Ok(re_move) = Regex::new(r#"(?is)<(?:move_file|rename_file)\s+([^>]+?)\s*/?>"#) {
+        for cap in re_move.captures_iter(response_text) {
+            if let Some(attrs) = cap.get(1) {
+                let a = attrs.as_str();
+                let from = extract_xml_attr(a, "from")
+                    .or_else(|| extract_xml_attr(a, "path"))
+                    .or_else(|| extract_xml_attr(a, "src"))
+                    .or_else(|| extract_xml_attr(a, "old_path"))
+                    .unwrap_or_default();
+                let to = extract_xml_attr(a, "to")
+                    .or_else(|| extract_xml_attr(a, "to_path"))
+                    .or_else(|| extract_xml_attr(a, "dest"))
+                    .or_else(|| extract_xml_attr(a, "new_path"))
+                    .unwrap_or_default();
+                if !from.is_empty() && !to.is_empty() {
+                    calls.push(AgentToolCall::MoveFile { from, to });
                 }
             }
         }
@@ -865,6 +1215,7 @@ pub fn execute_agent_tool_calls_with_approval(
                     AgentToolCall::WriteFile { path, .. } => ("write_file", path.as_str()),
                     AgentToolCall::EditFile { path, .. } => ("edit_file", path.as_str()),
                     AgentToolCall::CreateSkill { name, .. } => ("create_skill", name.as_str()),
+                    AgentToolCall::MoveFile { from, .. } => ("move_file", from.as_str()),
                     AgentToolCall::DeleteFile { path } => ("delete_file", path.as_str()),
                     AgentToolCall::CreateDir { path } => ("create_dir", path.as_str()),
                 };
@@ -888,6 +1239,9 @@ pub fn execute_agent_tool_calls_with_approval(
         match call {
             AgentToolCall::CreateDir { path } => {
                 results.push(exec_create_dir(project_root, path));
+            }
+            AgentToolCall::MoveFile { from, to } => {
+                results.push(exec_move_file(project_root, from, to));
             }
             AgentToolCall::WriteFile { path, content } => {
                 results.push(exec_write_file(project_root, path, content));
@@ -1071,6 +1425,60 @@ fn exec_create_skill(
             0,
             false,
             format!("Ошибка сохранения SKILL.md: {e}"),
+        ),
+    }
+}
+
+fn exec_move_file(project_root: &Path, from: &str, to: &str) -> AgentActionResult {
+    let from_abs = match resolve_safe_workspace_path(project_root, from) {
+        Ok(p) => p,
+        Err(e) => return make_result("move_file", from, String::new(), 0, false, e),
+    };
+    let to_abs = match resolve_safe_workspace_path(project_root, to) {
+        Ok(p) => p,
+        Err(e) => return make_result("move_file", to, String::new(), 0, false, e),
+    };
+    if !from_abs.exists() {
+        return make_result(
+            "move_file",
+            from,
+            from_abs.to_string_lossy().to_string(),
+            0,
+            false,
+            format!("Исходный файл/папка `{from}` не найден(а)"),
+        );
+    }
+    if let Some(parent) = to_abs.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            return make_result(
+                "move_file",
+                to,
+                to_abs.to_string_lossy().to_string(),
+                0,
+                false,
+                format!("Не удалось создать папку для `{to}`: {e}"),
+            );
+        }
+    }
+    match fs::rename(&from_abs, &to_abs) {
+        Ok(()) => {
+            let size = fs::metadata(&to_abs).map(|m| m.len() as usize).unwrap_or(0);
+            make_result(
+                "move_file",
+                to,
+                to_abs.to_string_lossy().to_string(),
+                size,
+                true,
+                format!("Переименован файл `{from}` → `{to}`"),
+            )
+        }
+        Err(e) => make_result(
+            "move_file",
+            to,
+            to_abs.to_string_lossy().to_string(),
+            0,
+            false,
+            format!("Ошибка переименования `{from}` → `{to}`: {e}"),
         ),
     }
 }
@@ -1466,5 +1874,55 @@ export const x = 42;
         assert!(resolve_safe_read_path(proj.path(), &ext_file.to_string_lossy()).is_ok());
         assert!(resolve_safe_read_path(proj.path(), r"C:\Windows\System32\cmd.exe").is_err());
         assert!(resolve_safe_read_path(proj.path(), r"C:\Users\Home\.ssh\id_ed25519").is_err());
+    }
+
+    #[test]
+    fn test_read_file_lines_grep_search_and_repo_map() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).expect("mkdir");
+        fs::write(
+            src.join("math.rs"),
+            "pub fn add_numbers(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub struct Calculator {\n    pub total: i32,\n}\n",
+        )
+        .expect("write rs");
+
+        let reply = r#"<read_file_lines path="src/math.rs" start="1" end="3" /> <grep_search pattern="Calculator" glob="*.rs" />"#;
+        let calls = parse_read_only_tool_calls(reply);
+        assert_eq!(calls.len(), 2);
+
+        let obs = execute_read_only_tool_calls(dir.path(), &calls);
+        assert!(obs.contains("L1: pub fn add_numbers"));
+        assert!(obs.contains("L3: }"));
+        assert!(obs.contains("src/math.rs:5: pub struct Calculator"));
+
+        let repo_map = build_compact_repo_map(dir.path(), 1400).expect("repo map");
+        assert!(repo_map.contains("src/math.rs"));
+        assert!(repo_map.contains("pub fn add_numbers"));
+        assert!(repo_map.contains("pub struct Calculator"));
+        assert!(repo_map.len() <= 1500);
+    }
+
+    #[test]
+    fn test_parse_and_execute_move_file_renames_file_safely() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sub = dir.path().join("SKILLS").join("skill-creator");
+        fs::create_dir_all(&sub).expect("mkdir");
+        fs::write(sub.join("README.md"), "# Stack Skill\nDetail").expect("write");
+
+        let reply = r#"<move_file path="SKILLS/skill-creator/README.md" to_path="SKILLS/skill-creator/Stack.md" />"#;
+        let calls = parse_agent_tool_calls(reply);
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(
+            &calls[0],
+            AgentToolCall::MoveFile { from, to }
+                if from == "SKILLS/skill-creator/README.md" && to == "SKILLS/skill-creator/Stack.md"
+        ));
+
+        let (results, _) = execute_agent_tool_calls_with_approval(dir.path(), &calls, false);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].success, "got: {:?}", results);
+        assert!(!sub.join("README.md").exists());
+        assert!(sub.join("Stack.md").is_file());
     }
 }

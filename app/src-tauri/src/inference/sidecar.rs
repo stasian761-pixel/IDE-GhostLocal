@@ -105,6 +105,8 @@ pub struct LlamaServerConfig {
     pub threads: u32,
     pub cache_type_k: String,
     pub cache_type_v: String,
+    #[serde(default)]
+    pub lora_path: Option<String>,
 }
 
 impl Default for LlamaServerConfig {
@@ -120,14 +122,61 @@ impl Default for LlamaServerConfig {
             threads: 10, // 10 physical cores of Xeon E5-2630 v4 (avoids HT penalty)
             cache_type_k: "q8_0".into(),
             cache_type_v: "q8_0".into(),
+            lora_path: None,
         }
     }
 }
 
+/// Runtime capabilities supported by the installed `llama-server` binary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LlamaServerCapabilities {
+    pub supports_cache_ram: bool,
+    pub supports_reasoning_format: bool,
+    pub supports_spec_type: bool,
+}
+
+/// Parses `llama-server --help` output to determine supported optimization flags.
+pub fn parse_capabilities_from_help(help_text: &str) -> LlamaServerCapabilities {
+    LlamaServerCapabilities {
+        supports_cache_ram: help_text.contains("--cache-ram"),
+        supports_reasoning_format: help_text.contains("--reasoning-format"),
+        supports_spec_type: help_text.contains("--spec-type"),
+    }
+}
+
+/// Probes `llama-server --help` to safely detect supported flags without crashing older builds.
+pub async fn detect_binary_capabilities(bin_path: &std::path::Path) -> LlamaServerCapabilities {
+    let mut cmd = Command::new(bin_path);
+    cmd.arg("--help")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+
+    match tokio::time::timeout(Duration::from_secs(3), cmd.output()).await {
+        Ok(Ok(output)) => {
+            let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
+            combined.push('\n');
+            combined.push_str(&String::from_utf8_lossy(&output.stderr));
+            parse_capabilities_from_help(&combined)
+        }
+        _ => LlamaServerCapabilities::default(),
+    }
+}
+
 impl LlamaServerConfig {
-    /// Formats command-line arguments for llama-server.exe
+    /// Formats base command-line arguments for llama-server.exe (safe defaults).
     pub fn build_args(&self) -> Vec<String> {
-        vec![
+        self.build_args_with_capabilities(&LlamaServerCapabilities::default())
+    }
+
+    /// Formats command-line arguments for llama-server.exe with detected binary capabilities.
+    /// Keeps RX 580 8GB safe invariants (`-fa auto`, `-np 1`, `-ub 256`, `q8_0` KV-cache).
+    pub fn build_args_with_capabilities(&self, caps: &LlamaServerCapabilities) -> Vec<String> {
+        let mut args = vec![
             "-m".to_string(),
             self.model_path.clone(),
             "--host".to_string(),
@@ -153,7 +202,29 @@ impl LlamaServerConfig {
             "--cache-type-v".to_string(),
             self.cache_type_v.clone(),
             "--cont-batching".to_string(),
-        ]
+        ];
+
+        if caps.supports_cache_ram {
+            args.push("--cache-ram".to_string());
+            args.push("4096".to_string());
+        }
+        if caps.supports_reasoning_format {
+            args.push("--reasoning-format".to_string());
+            args.push("deepseek".to_string());
+        }
+        if caps.supports_spec_type {
+            args.push("--spec-type".to_string());
+            args.push("ngram-simple".to_string());
+        }
+        if let Some(ref lora) = self.lora_path {
+            let trimmed = lora.trim();
+            if !trimmed.is_empty() {
+                args.push("--lora".to_string());
+                args.push(trimmed.to_string());
+            }
+        }
+
+        args
     }
 }
 
@@ -205,6 +276,23 @@ impl LlamaSidecarSupervisor {
         self.config.lock().await.clone()
     }
 
+    /// Returns the OpenAI-compatible chat completions URL for the active sidecar configuration.
+    pub async fn endpoint_url(&self) -> String {
+        let cfg = self.config.lock().await;
+        format!("http://{}:{}/v1/chat/completions", cfg.host, cfg.port)
+    }
+
+    /// Resolves the live `(host, port)` pair (using active sidecar or probing loopback fallback).
+    pub async fn resolve_live_host_port(&self) -> (String, u16) {
+        let cfg = self.config.lock().await.clone();
+        if self.is_running() {
+            return (cfg.host, cfg.port);
+        }
+        self.probe_live_endpoint()
+            .await
+            .unwrap_or((cfg.host, cfg.port))
+    }
+
     /// Returns current status snapshot.
     pub async fn get_status(&self) -> LlamaSidecarStatus {
         let cfg = self.config.lock().await;
@@ -233,7 +321,8 @@ impl LlamaSidecarSupervisor {
             )
         })?;
 
-        let args = config.build_args();
+        let caps = detect_binary_capabilities(&resolved_bin).await;
+        let args = config.build_args_with_capabilities(&caps);
         let mut cmd = Command::new(&resolved_bin);
         if let Some(bin_dir) = resolved_bin.parent() {
             cmd.current_dir(bin_dir);
@@ -470,5 +559,49 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-np", "1"]));
         assert!(args.windows(2).any(|w| w == ["-ub", "256"]));
         assert!(args.windows(2).any(|w| w == ["-fa", "auto"]));
+        assert!(!args.iter().any(|a| a == "--cache-ram"));
+        assert!(!args.iter().any(|a| a == "--spec-type"));
+    }
+
+    #[test]
+    fn test_parse_capabilities_from_help_detects_all_flags() {
+        let help = "  --cache-ram N\n  --reasoning-format FORMAT\n  --spec-type TYPE\n";
+        let caps = parse_capabilities_from_help(help);
+        assert!(caps.supports_cache_ram);
+        assert!(caps.supports_reasoning_format);
+        assert!(caps.supports_spec_type);
+
+        let old_help = "  --host HOST\n  --port PORT\n";
+        let old_caps = parse_capabilities_from_help(old_help);
+        assert!(!old_caps.supports_cache_ram);
+        assert!(!old_caps.supports_reasoning_format);
+        assert!(!old_caps.supports_spec_type);
+    }
+
+    #[test]
+    fn test_build_args_with_capabilities_appends_supported_flags() {
+        let cfg = LlamaServerConfig::default();
+        let caps = LlamaServerCapabilities {
+            supports_cache_ram: true,
+            supports_reasoning_format: true,
+            supports_spec_type: true,
+        };
+        let args = cfg.build_args_with_capabilities(&caps);
+        assert!(args.windows(2).any(|w| w == ["--cache-ram", "4096"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--reasoning-format", "deepseek"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--spec-type", "ngram-simple"]));
+        assert!(args.windows(2).any(|w| w == ["-fa", "auto"]));
+        assert!(args.windows(2).any(|w| w == ["-np", "1"]));
+
+        let mut cfg_lora = LlamaServerConfig::default();
+        cfg_lora.lora_path = Some("models/qwythos-antigravity-lora.gguf".to_string());
+        let args_lora = cfg_lora.build_args_with_capabilities(&caps);
+        assert!(args_lora
+            .windows(2)
+            .any(|w| w == ["--lora", "models/qwythos-antigravity-lora.gguf"]));
     }
 }

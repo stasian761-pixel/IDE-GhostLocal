@@ -278,8 +278,11 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
         id: 'u2',
         sessionId: 's-cp',
         role: 'user',
-        content: 'Второй запрос',
+        content: '> [Цитата: важный фрагмент] Второй запрос',
         timestamp: now - 10_000,
+        attachments: [
+          { id: 'att-1', type: 'file', path: 'K:\\test-git\\prompt.md', name: 'prompt.md' },
+        ],
       },
       {
         id: 'a2',
@@ -289,7 +292,12 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
         timestamp: now - 5_000,
       },
     ];
-    useChatStore.setState({ currentSessionId: 's-cp', messages });
+    useChatStore.setState({
+      currentSessionId: 's-cp',
+      messages,
+      attachedContext: [],
+      activeQuotes: [],
+    });
 
     render(<AgentMessagesFeed messages={messages} />);
     expect(screen.getByLabelText('Навигация по контрольным точкам диалога')).toBeInTheDocument();
@@ -302,5 +310,45 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
 
     expect(useChatStore.getState().messages).toHaveLength(2);
     expect(useChatStore.getState().draftRewindPrompt).toBe('Второй запрос');
+    expect(useChatStore.getState().attachedContext).toHaveLength(1);
+    expect(useChatStore.getState().attachedContext[0].name).toBe('prompt.md');
+    expect(useChatStore.getState().activeQuotes).toHaveLength(1);
+    expect(useChatStore.getState().activeQuotes[0].snippetText).toBe('важный фрагмент');
+  });
+
+  it('renders slash commands and quotes as styled inline chips and strips <move_file> tags', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'u-chips',
+        sessionId: 's-chips',
+        role: 'user',
+        content:
+          'Давай /skill-creator > [Цитата: Список технологий с версиями под конкретные вводные] сделаем стек',
+        timestamp: Date.now(),
+      },
+      {
+        id: 'a-chips',
+        sessionId: 's-chips',
+        role: 'assistant',
+        content:
+          '<move_file path="SKILLS/README.md" to_path="SKILLS/Stack.md" />\nФайл успешно переименован.',
+        timestamp: Date.now(),
+      },
+    ];
+
+    render(<AgentMessagesFeed messages={messages} />);
+    const cmdChip = screen.getByTestId('chat-command-chip');
+    expect(cmdChip).toHaveTextContent('<>');
+    expect(cmdChip).toHaveTextContent('skill-creator');
+
+    const quoteChip = screen.getByTestId('chat-quote-chip');
+    expect(quoteChip).toHaveTextContent('“');
+    expect(quoteChip).toHaveAttribute(
+      'title',
+      'Список технологий с версиями под конкретные вводные',
+    );
+
+    expect(screen.getByText('Файл успешно переименован.')).toBeInTheDocument();
+    expect(screen.queryByText(/<move_file/)).not.toBeInTheDocument();
   });
 });
