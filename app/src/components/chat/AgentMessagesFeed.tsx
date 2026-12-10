@@ -485,16 +485,17 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
     });
 
   return (
-    <div className="relative flex flex-1 min-h-0">
-      {/* Antigravity-style Vertical Checkpoint Minimap Rail (Screenshots 3 & 4) */}
+    <div className="flex flex-1 min-h-0">
+      {/* Antigravity-style Floating Left-Edge Checkpoint Minimap Rail (no border, docked to canvas left edge) */}
       {checkpoints.length > 0 && (
         <nav
           aria-label="Навигация по контрольным точкам диалога"
-          className="relative z-20 flex w-5 shrink-0 flex-col items-center justify-center gap-1.5 py-4 border-r border-[#1E293B]/30 select-none"
+          className="absolute left-2.5 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center justify-center gap-1.5 py-2 select-none"
         >
           {checkpoints.map((cp, i) => {
             const isActive =
               activeCheckpointId === cp.id || (!activeCheckpointId && i === checkpoints.length - 1);
+            const isOlderCompact = checkpoints.length > 8 && i < checkpoints.length - 8;
             return (
               <div
                 key={cp.id}
@@ -508,24 +509,26 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
                   aria-label={`Перейти к шагу ${cp.stepNumber}: ${cp.prompt.slice(0, 40)}`}
                   className={`rounded-full transition-all cursor-pointer ${
                     isActive
-                      ? 'h-2.5 w-2.5 bg-[#5BF0B8] shadow-xs'
-                      : 'h-1.5 w-1.5 bg-[#64748B]/50 hover:bg-[#94A3B8] hover:scale-125'
+                      ? 'h-2 w-2 bg-[var(--foreground)]/80 shadow-xs scale-110'
+                      : isOlderCompact
+                        ? 'h-2.5 w-1 bg-[var(--muted-foreground)]/30 hover:bg-[var(--foreground)]/60'
+                        : 'h-1.5 w-1.5 bg-[var(--muted-foreground)]/35 hover:bg-[var(--foreground)]/70 hover:scale-125'
                   }`}
                 />
                 {hoveredCheckpointIdx === i && (
                   <div
                     role="tooltip"
-                    className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 z-50 w-64 rounded-xl border border-[#334155] bg-[#0E141C]/95 p-3 shadow-2xl backdrop-blur-md text-left"
+                    className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 z-50 w-64 rounded-xl border border-[var(--border)] bg-[var(--card)]/95 p-3 shadow-xl backdrop-blur-md text-left"
                   >
-                    <div className="text-xs font-semibold text-[#F8FAFC] line-clamp-2 leading-snug">
+                    <div className="text-xs font-semibold text-[var(--foreground)] line-clamp-2 leading-snug">
                       {cp.prompt}
                     </div>
                     {cp.replyPreview && (
-                      <div className="mt-1.5 text-[11px] text-[#94A3B8] line-clamp-3 leading-relaxed">
+                      <div className="mt-1.5 text-[11px] text-[var(--muted-foreground)] line-clamp-3 leading-relaxed">
                         {cp.replyPreview}
                       </div>
                     )}
-                    <div className="mt-2 flex items-center justify-between text-[10px] font-mono text-[#64748B] border-t border-[#1E293B] pt-1.5">
+                    <div className="mt-2 flex items-center justify-between text-[10px] font-mono text-[var(--muted-foreground)]/80 border-t border-[var(--border)]/60 pt-1.5">
                       <span>
                         Шаг {cp.stepNumber} из {checkpoints.length}
                       </span>
