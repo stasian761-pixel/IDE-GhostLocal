@@ -10,8 +10,11 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GatewayProfile {
+    #[serde(alias = "model_hub_hf")]
     ModelHubHf,
+    #[serde(alias = "git_remote")]
     GitRemote,
+    #[serde(alias = "web_search_reader")]
     WebSearchReader,
 }
 

@@ -116,7 +116,7 @@ export const ModelRecommendationsPanel: React.FC<ModelRecommendationsPanelProps>
     try {
       await invoke('cmd_model_hub_request_consent', {
         payload: {
-          gatewayProfile: 'model_hub_hf',
+          gatewayProfile: 'modelHubHf',
           targetUrl: 'https://huggingface.co/api/models',
           purpose: 'Проверка новых высокорейтинговых GGUF-моделей на Hugging Face под ваше железо',
           fileName: null,
