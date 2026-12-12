@@ -187,4 +187,38 @@ describe('WelcomeScreen Component (TASK-011 / SCR-01)', () => {
 
     expect(useAppStore.getState().currentScreen).toBe('wizard');
   });
+
+  it('displays dynamic active model name in footer with fallback when no model is loaded', () => {
+    const { rerender } = render(<WelcomeScreen />);
+    expect(screen.getByText('Модель: Не загружена')).toBeInTheDocument();
+
+    act(() => {
+      useWelcomeStore.setState({
+        hardwareStatus: {
+          ...mockHardware,
+          activeModelName: 'Qwen 2.5 Coder 14B',
+        },
+      });
+    });
+    rerender(<WelcomeScreen />);
+
+    expect(screen.getByText('Модель: Qwen 2.5 Coder 14B')).toBeInTheDocument();
+  });
+
+  it('renders RecentProjectsList inside responsive framed scroll container without clipping and avoids double border on empty state', () => {
+    const { rerender } = render(<WelcomeScreen />);
+
+    const scrollContainer = screen.getByTestId('recent-projects-scroll-container');
+    expect(scrollContainer.className).toContain('max-h-[min(520px,52vh)]');
+    expect(scrollContainer.className).not.toContain('max-h-[380px]');
+    expect(scrollContainer.className).toContain('border');
+
+    act(() => {
+      useWelcomeStore.setState({ recentProjects: [] });
+    });
+    rerender(<WelcomeScreen />);
+
+    expect(screen.queryByTestId('recent-projects-scroll-container')).not.toBeInTheDocument();
+    expect(screen.getByText('Список недавних проектов пуст')).toBeInTheDocument();
+  });
 });

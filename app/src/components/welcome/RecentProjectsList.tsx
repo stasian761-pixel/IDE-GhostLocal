@@ -70,40 +70,45 @@ export const RecentProjectsList: React.FC<RecentProjectsListProps> = ({
       </div>
 
       {/* Projects Container */}
-      <div className="flex flex-col gap-2 max-h-[380px] overflow-y-auto pr-1">
-        {isLoading && projects.length === 0 ? (
+      {isLoading && projects.length === 0 ? (
+        <div className="flex flex-col gap-2">
+          {[1, 2, 3].map((i) => (
+            <div
+              key={i}
+              className="h-16 animate-pulse rounded-lg border border-[var(--border)] bg-[var(--card)]/50"
+            />
+          ))}
+        </div>
+      ) : projects.length === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border)] bg-[var(--card)]/40 p-8 text-center">
+          <Clock className="h-8 w-8 text-[var(--muted-foreground)] opacity-40 mb-2" />
+          <p className="text-xs font-medium text-[var(--foreground)]">
+            {searchQuery ? 'Проекты не найдены' : 'Список недавних проектов пуст'}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--muted-foreground)]">
+            {searchQuery
+              ? 'Попробуйте изменить запрос поиска'
+              : 'Нажмите «Открыть папку с диска», чтобы начать работу над проектом'}
+          </p>
+        </div>
+      ) : (
+        <div
+          data-testid="recent-projects-scroll-container"
+          className="rounded-xl border border-[var(--border)]/60 bg-[var(--card)]/30 p-2 max-h-[min(520px,52vh)] overflow-y-auto"
+        >
           <div className="flex flex-col gap-2">
-            {[1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="h-16 animate-pulse rounded-lg border border-[var(--border)] bg-[var(--card)]/50"
+            {projects.map((project) => (
+              <ProjectCard
+                key={project.id}
+                project={project}
+                onSelect={onSelectProject}
+                onTogglePin={onTogglePin}
+                onRemove={onRemoveProject}
               />
             ))}
           </div>
-        ) : projects.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border)] bg-[var(--card)]/40 p-8 text-center">
-            <Clock className="h-8 w-8 text-[var(--muted-foreground)] opacity-40 mb-2" />
-            <p className="text-xs font-medium text-[var(--foreground)]">
-              {searchQuery ? 'Проекты не найдены' : 'Список недавних проектов пуст'}
-            </p>
-            <p className="mt-1 text-[11px] text-[var(--muted-foreground)]">
-              {searchQuery
-                ? 'Попробуйте изменить запрос поиска'
-                : 'Нажмите «Открыть папку с диска», чтобы начать работу над проектом'}
-            </p>
-          </div>
-        ) : (
-          projects.map((project) => (
-            <ProjectCard
-              key={project.id}
-              project={project}
-              onSelect={onSelectProject}
-              onTogglePin={onTogglePin}
-              onRemove={onRemoveProject}
-            />
-          ))
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };

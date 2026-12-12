@@ -166,4 +166,16 @@ describe('StatusBarModelSwitcher', () => {
 
     expect(onOpenAutoTuner).toHaveBeenCalledTimes(1);
   });
+
+  it('aligns popup menu with right-0 (not left-0) so it never clips off the right edge', () => {
+    render(<StatusBarModelSwitcher />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Переключение активной модели нейросети/i }),
+    );
+
+    const menu = screen.getByRole('menu');
+    expect(menu.className).toContain('right-0');
+    expect(menu.className).not.toContain('left-0');
+  });
 });

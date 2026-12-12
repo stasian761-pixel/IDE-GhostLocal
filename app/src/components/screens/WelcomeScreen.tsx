@@ -105,7 +105,7 @@ export const WelcomeScreen: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--muted)]/50 px-3.5 py-2">
               <Shield className="h-4 w-4 text-[var(--primary)]" />
               <div className="text-xs">
@@ -176,14 +176,14 @@ export const WelcomeScreen: React.FC = () => {
       </div>
 
       {/* Bottom Status Bar */}
-      <footer className="mt-4 flex items-center justify-between border-t border-[var(--border)] pt-2 text-[11px] text-[var(--muted-foreground)]">
-        <div className="flex items-center gap-3">
+      <footer className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-[11px] text-[var(--muted-foreground)]">
+        <div className="flex flex-wrap items-center gap-3">
           <span className="flex items-center gap-1 text-[var(--primary)]">
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--primary)]" />
             {hardwareStatus?.vulkanReady !== false ? 'Vulkan 1.3 Ready' : 'CPU AVX2 Fallback'}
           </span>
           <span>•</span>
-          <span>Модель: Qwen-2.5-7B</span>
+          <span>Модель: {hardwareStatus?.activeModelName || 'Не загружена'}</span>
           <span>•</span>
           <span className="font-mono">127.0.0.1:8080</span>
         </div>

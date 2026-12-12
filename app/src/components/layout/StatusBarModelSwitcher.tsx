@@ -144,7 +144,7 @@ export const StatusBarModelSwitcher: React.FC<StatusBarModelSwitcherProps> = ({
         <div
           role="menu"
           aria-orientation="vertical"
-          className="absolute bottom-9 left-0 w-80 bg-[#101722] border border-[#1E293B] rounded-lg shadow-2xl p-2 flex flex-col gap-1 z-50 animate-in fade-in slide-in-from-bottom-2 duration-150"
+          className="absolute bottom-9 right-0 w-80 bg-[#101722] border border-[#1E293B] rounded-lg shadow-2xl p-2 flex flex-col gap-1 z-50 animate-in fade-in slide-in-from-bottom-2 duration-150"
         >
           <div className="flex items-center justify-between px-2 py-1 border-b border-[#1E293B] mb-1">
             <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
