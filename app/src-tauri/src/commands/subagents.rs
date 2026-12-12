@@ -411,7 +411,160 @@ pub fn classify_should_run_code_pipeline(prompt: &str, mode: AgentChatMode) -> b
     CODE_ACTION_MARKERS.iter().any(|m| lower.contains(m))
 }
 
-/// Builds OpenAI-compatible chat messages payload with bounded recent history (max 12 turns).
+/// Conservative prompt token budget for an 8192-token `llama-server` context window,
+/// reserving ~2000 tokens for `<think>` reasoning and the visible reply.
+pub const DEFAULT_PROMPT_TOKEN_BUDGET: usize = 6200;
+
+/// Emergency prompt token budget used when retrying after `exceed_context_size_error`.
+const EMERGENCY_RETRY_PROMPT_TOKEN_BUDGET: usize = 3800;
+
+/// Estimates LLM token count conservatively for mixed Cyrillic/UTF-8 and ASCII text:
+/// non-ASCII chars (e.g. Russian) cost ~0.55 tokens/char; ASCII chars cost ~0.28 tokens/char.
+pub fn estimate_text_tokens(text: &str) -> usize {
+    let mut hundredths: usize = 0;
+    for ch in text.chars() {
+        hundredths += if ch.is_ascii() { 28 } else { 55 };
+    }
+    hundredths.div_ceil(100)
+}
+
+/// Estimates total prompt tokens for an OpenAI-compatible `messages` array,
+/// including per-message ChatML role framing overhead.
+pub fn estimate_messages_tokens(messages: &[serde_json::Value]) -> usize {
+    let body_tokens: usize = messages
+        .iter()
+        .map(|msg| {
+            let content = msg.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            4 + estimate_text_tokens(content)
+        })
+        .sum();
+    body_tokens + 4
+}
+
+fn truncate_text_to_token_budget(text: &str, max_tokens: usize) -> String {
+    if estimate_text_tokens(text) <= max_tokens {
+        return text.to_string();
+    }
+    const SUFFIX: &str = "\n…[обрезано по лимиту контекста]";
+    let suffix_tokens = estimate_text_tokens(SUFFIX);
+    let keep_tokens = max_tokens.saturating_sub(suffix_tokens);
+    let max_hundredths = keep_tokens * 100;
+    let mut used_hundredths: usize = 0;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let cost = if ch.is_ascii() { 28 } else { 55 };
+        if used_hundredths + cost > max_hundredths {
+            break;
+        }
+        used_hundredths += cost;
+        out.push(ch);
+    }
+    if max_tokens > suffix_tokens {
+        out.push_str(SUFFIX);
+    }
+    out
+}
+
+fn truncate_user_content_preserving_request(content: &str, max_tokens: usize) -> String {
+    if estimate_text_tokens(content) <= max_tokens {
+        return content.to_string();
+    }
+    const MARKER: &str = "\n\nЗапрос пользователя:\n";
+    if let Some(idx) = content.rfind(MARKER) {
+        let request_tail = &content[idx..];
+        let tail_tokens = estimate_text_tokens(request_tail);
+        if tail_tokens + 32 < max_tokens {
+            let prefix_budget = max_tokens.saturating_sub(tail_tokens);
+            let trimmed_prefix = truncate_text_to_token_budget(&content[..idx], prefix_budget);
+            return format!("{trimmed_prefix}{request_tail}");
+        }
+    }
+    truncate_text_to_token_budget(content, max_tokens)
+}
+
+/// Trims a chat `messages` payload to stay within `max_prompt_tokens`:
+/// 1. Drops the oldest history turns first (preserving system prompt and latest user turn).
+/// 2. If still over budget, trims system/workspace context and then attached/RAG prefix
+///    while preserving the user's actual request intact.
+pub fn trim_messages_to_token_budget(
+    messages: &mut Vec<serde_json::Value>,
+    max_prompt_tokens: usize,
+) {
+    while messages.len() > 2 && estimate_messages_tokens(messages) > max_prompt_tokens {
+        messages.remove(1);
+    }
+    if messages.is_empty() || estimate_messages_tokens(messages) <= max_prompt_tokens {
+        return;
+    }
+    if messages.len() == 1 {
+        let content = messages[0]
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let trimmed = truncate_text_to_token_budget(content, max_prompt_tokens.saturating_sub(8));
+        messages[0]["content"] = serde_json::Value::String(trimmed);
+        return;
+    }
+    let last_idx = messages.len() - 1;
+    let user_text = messages[last_idx]
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let user_tokens = estimate_text_tokens(&user_text);
+    let reserved_user = user_tokens.min(max_prompt_tokens / 2);
+    let sys_budget = max_prompt_tokens
+        .saturating_sub(reserved_user)
+        .saturating_sub(12);
+    let sys_text = messages[0]
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if estimate_text_tokens(&sys_text) > sys_budget {
+        let trimmed_sys = truncate_text_to_token_budget(&sys_text, sys_budget);
+        messages[0]["content"] = serde_json::Value::String(trimmed_sys);
+    }
+    if estimate_messages_tokens(messages) > max_prompt_tokens {
+        let new_sys_tokens = estimate_text_tokens(
+            messages[0]
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        );
+        let user_budget = max_prompt_tokens
+            .saturating_sub(new_sys_tokens)
+            .saturating_sub(12);
+        let trimmed_user = truncate_user_content_preserving_request(&user_text, user_budget);
+        messages[last_idx]["content"] = serde_json::Value::String(trimmed_user);
+    }
+}
+
+/// Detects `llama-server` HTTP 400 context-window overflow errors (`exceed_context_size_error`).
+pub fn is_context_size_overflow_error(err_msg: &str) -> bool {
+    let lower = err_msg.to_ascii_lowercase();
+    lower.contains("exceed_context_size_error")
+        || (lower.contains("400")
+            && (lower.contains("context") || lower.contains("exceed") || lower.contains("n_ctx")))
+}
+
+/// Aggressively compacts a `messages` array for a one-shot retry after `exceed_context_size_error`:
+/// drops all intermediate history turns and caps system + user/tool context to `max_prompt_tokens`.
+pub fn compact_messages_for_context_retry(
+    messages: &[serde_json::Value],
+    max_prompt_tokens: usize,
+) -> Vec<serde_json::Value> {
+    let mut compacted = match messages.len() {
+        0 => Vec::new(),
+        1 => vec![messages[0].clone()],
+        _ => vec![messages[0].clone(), messages[messages.len() - 1].clone()],
+    };
+    trim_messages_to_token_budget(&mut compacted, max_prompt_tokens);
+    compacted
+}
+
+/// Builds OpenAI-compatible chat messages payload with bounded recent history (max 12 turns)
+/// and Cyrillic-aware prompt token budget trimming (`<= DEFAULT_PROMPT_TOKEN_BUDGET`).
 pub fn build_chat_messages_payload(
     system_prompt: &str,
     history: &[ChatHistoryMessage],
@@ -461,6 +614,7 @@ pub fn build_chat_messages_payload(
         "role": "user",
         "content": user_prompt,
     }));
+    trim_messages_to_token_budget(&mut messages, DEFAULT_PROMPT_TOKEN_BUDGET);
     messages
 }
 
@@ -746,13 +900,52 @@ fn load_qwen_runtime_bundle(project_path: Option<&str>) -> Option<QwenRuntimeBun
 }
 
 /// Streams a chat completion from a live local OpenAI-compatible `llama-server` endpoint.
+/// Automatically pre-trims messages to the Cyrillic-aware token budget and retries once
+/// with compacted context if `llama-server` still returns `exceed_context_size_error`.
 async fn stream_local_llama_chat<F>(
     host: &str,
     port: u16,
-    messages: Vec<serde_json::Value>,
+    mut messages: Vec<serde_json::Value>,
     sampling: &QwenSamplingParams,
     cancel_flag: &AtomicBool,
     mut on_delta: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str),
+{
+    trim_messages_to_token_budget(&mut messages, DEFAULT_PROMPT_TOKEN_BUDGET);
+    let first =
+        stream_local_llama_chat_once(host, port, &messages, sampling, cancel_flag, &mut on_delta)
+            .await;
+    match first {
+        Err(ref err_msg)
+            if is_context_size_overflow_error(err_msg) && !cancel_flag.load(Ordering::SeqCst) =>
+        {
+            let compacted =
+                compact_messages_for_context_retry(&messages, EMERGENCY_RETRY_PROMPT_TOKEN_BUDGET);
+            let mut retry_sampling = sampling.clone();
+            retry_sampling.max_tokens = retry_sampling.max_tokens.min(1536);
+            stream_local_llama_chat_once(
+                host,
+                port,
+                &compacted,
+                &retry_sampling,
+                cancel_flag,
+                &mut on_delta,
+            )
+            .await
+        }
+        other => other,
+    }
+}
+
+async fn stream_local_llama_chat_once<F>(
+    host: &str,
+    port: u16,
+    messages: &[serde_json::Value],
+    sampling: &QwenSamplingParams,
+    cancel_flag: &AtomicBool,
+    on_delta: &mut F,
 ) -> Result<String, String>
 where
     F: FnMut(&str),
@@ -958,15 +1151,14 @@ fn try_local_offline_ocr(path: &Path) -> Option<String> {
     None
 }
 
-/// Detects when the user explicitly asks to search the internet (e.g. "найди статью из интернета про выхухоля",
-/// "погугли Tauri v2") and returns a clean search query so Rust fetches live DuckDuckGo results immediately.
-pub fn extract_explicit_web_search_query(prompt: &str) -> Option<String> {
-    let trimmed = prompt.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lower = trimmed.to_lowercase();
-    const WEB_TRIGGERS: &[&str] = &[
+fn is_local_code_prompt(lower: &str) -> bool {
+    const LOCAL_CODE_MARKERS: &[&str] =
+        &[".rs", ".ts", ".tsx", "src/", "package.json", "cargo.toml"];
+    LOCAL_CODE_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+fn has_web_search_trigger(lower: &str) -> bool {
+    const STRICT_WEB_TRIGGERS: &[&str] = &[
         "в интернете",
         "из интернета",
         "в инете",
@@ -976,34 +1168,108 @@ pub fn extract_explicit_web_search_query(prompt: &str) -> Option<String> {
         "в гугле",
         "поищи в сети",
         "найди в сети",
+        "tavily",
         "search the web",
         "search online",
         "google ",
     ];
-    if !WEB_TRIGGERS.iter().any(|t| lower.contains(t)) {
-        return None;
+    if STRICT_WEB_TRIGGERS.iter().any(|t| lower.contains(t)) {
+        return true;
     }
-    // Strip filler phrases to form a crisp search query
-    let mut q = lower;
-    for noise in [
+    if is_local_code_prompt(lower) {
+        return false;
+    }
+    const GENERAL_AND_LIVE_TRIGGERS: &[&str] = &[
+        "найди информацию",
+        "найди мне информацию",
+        "поищи информацию",
+        "дай ссылки на источники",
+        "со ссылками на источники",
+        "ссылки на источники",
+        "погода",
+        "погоде",
+        "погоду",
+        "прогноз погоды",
+        "курс доллара",
+        "курс евро",
+        "курс валют",
+        "курс биткоина",
+        "свежие новости",
+        "последние новости",
+        "новости за сегодня",
+        "актуальная версия",
+        "weather in ",
+        "weather today",
+        "latest news",
+    ];
+    GENERAL_AND_LIVE_TRIGGERS.iter().any(|t| lower.contains(t))
+}
+
+fn strip_web_search_filler(lower: &str) -> String {
+    const FILLER_PHRASES: &[&str] = &[
         "найди мне статью из интернета про",
         "найди статью из интернета про",
+        "найди мне информацию по",
+        "найди мне информацию о",
+        "найди информацию по",
+        "найди информацию о",
+        "поищи информацию по",
+        "поищи информацию о",
         "найди мне в интернете",
         "найди в интернете",
-        "из интернета",
-        "в интернете",
+        "и дай ссылки на источники",
+        "дай ссылки на источники",
+        "со ссылками на источники",
+        "ссылки на источники",
         "и дай на нее ссылку",
         "и дай на неё ссылку",
         "и дай ссылку",
+        "из интернета",
+        "в интернете",
+        "из инета",
+        "в инете",
+        "через tavily",
+        "в tavily",
+        "tavily",
         "пожалуйста",
         "погугли",
         "загугли",
+        "в гугле",
         "поищи в сети",
         "найди в сети",
-    ] {
+        "найди мне информацию",
+        "найди информацию",
+        "поищи информацию",
+        "search the web for",
+        "search the web",
+        "search online for",
+        "search online",
+    ];
+    let mut q = lower.to_string();
+    for noise in FILLER_PHRASES {
         q = q.replace(noise, " ");
     }
-    let cleaned = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    q.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?'))
+        .trim()
+        .to_string()
+}
+
+/// Detects when the user asks to search the internet or requests live real-time facts
+/// (e.g. weather, exchange rates, latest news) and returns a clean search query so Rust
+/// fetches live Tavily / DuckDuckGo results immediately instead of letting the LLM hallucinate.
+pub fn extract_explicit_web_search_query(prompt: &str) -> Option<String> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    if !has_web_search_trigger(&lower) {
+        return None;
+    }
+    let cleaned = strip_web_search_filler(&lower);
     if cleaned.len() >= 2 {
         Some(cleaned)
     } else {
@@ -1601,12 +1867,7 @@ async fn run_conversational_chat(
 
     // Auto-recover from HTTP 400 context-size overflow by compacting history + max_tokens and retrying once
     if let Err(ref err_msg) = result {
-        let lower_err = err_msg.to_ascii_lowercase();
-        let is_ctx_overflow = lower_err.contains("400")
-            && (lower_err.contains("context")
-                || lower_err.contains("exceed")
-                || lower_err.contains("n_ctx"));
-        if is_ctx_overflow && !cancel_flag.load(Ordering::SeqCst) {
+        if is_context_size_overflow_error(err_msg) && !cancel_flag.load(Ordering::SeqCst) {
             let compact_history: &[ChatHistoryMessage] = &[];
             let compact_system = build_assistant_system_prompt(
                 project_path,
@@ -2300,7 +2561,7 @@ fn build_assistant_system_prompt(
 1. **Свободный диалог без навязывания папки:** если пользователь просто здоровается, шутит или общается на общую тему БЕЗ упоминания файлов/проекта — общайся живо, легко и по-человечески! НЕ навязывай разбор открытой папки и не перечисляй файлы, пока пользователь сам об этом не попросит.\n\
 2. **Твои реальные инструменты (НЕ говори, что у тебя их нет!):**\n\
    - Чтение файлов, диапазонов строк, поиск по коду и просмотр папок: `<read_file path=\"путь\" />`, `<read_file_lines path=\"путь\" start=\"1\" end=\"80\" />`, `<grep_search pattern=\"текст\" glob=\"*.rs\" />`, `<list_dir path=\"путь\" />`\n\
-   - Поиск в интернете и чтение веб-страниц (встроенный Web Gateway по запросу пользователя): `<web_search query=\"запрос\" />`, `<web_fetch url=\"https://...\" />`\n\
+   - Поиск в интернете и чтение веб-страниц (встроенный Web Gateway по запросу пользователя): `<web_search query=\"запрос\" />`, `<web_fetch url=\"https://...\" />`. ОБЯЗАТЕЛЬНО для любых актуальных фактов в реальном времени (погода, новости, цены, курсы валют, свежие версии библиотек, внешние ссылки): если результаты поиска ещё не переданы в промпте, СНАЧАЛА выведи `<web_search query=\"...\" />` и НИКОГДА не выдумывай температуры, даты или URL!\n\
    - Запуск безопасных локальных команд и тестов (`python`, `pytest`, `cargo test/check`, `npm test`, `git status/log/diff`, `dir`): `<run_command cmd=\"команда\" />`\n\
    - SSH-диагностика настроенных VPS-серверов: `<ssh_exec profile=\"имя\" cmd=\"команда\" />`\n\
    - Создание/правка/удаление файлов (с авто-снапшотом) и скиллов: `<write_file>`, `<edit_file>`, `<delete_file>`, `<create_skill>`.\n\
@@ -3129,5 +3390,110 @@ mod tests {
         assert!(formatted_ddg.contains("DuckDuckGo"));
         assert!(formatted_ddg.contains("УЖЕ ЗАГРУЖЕНЫ"));
         assert!(formatted_ddg.contains("[ПРАВИЛО ФАКТОВ]: Отвечай СТРОГО"));
+    }
+
+    #[test]
+    fn test_extract_explicit_web_search_query_live_facts_and_guards() {
+        let nsk = extract_explicit_web_search_query(
+            "Найди мне информацию по погоде на сегодня в Новосибирске и дай ссылки на источники.",
+        )
+        .expect("weather query with sources must trigger web search");
+        assert!(nsk.contains("погод"), "got: {nsk}");
+        assert!(nsk.contains("новосибирск"), "got: {nsk}");
+        assert!(
+            !nsk.contains("дай ссылки на источники"),
+            "filler must be stripped, got: {nsk}"
+        );
+        assert!(
+            !nsk.contains("найди мне информацию"),
+            "filler must be stripped, got: {nsk}"
+        );
+
+        let moscow = extract_explicit_web_search_query("Какая сегодня погода в Москве?")
+            .expect("direct weather question must trigger web search");
+        assert!(moscow.contains("погода"));
+        assert!(moscow.contains("москве"));
+
+        let usd = extract_explicit_web_search_query("Какой курс доллара сегодня?")
+            .expect("exchange rate question must trigger web search");
+        assert!(usd.contains("курс доллара"));
+
+        assert!(extract_explicit_web_search_query("Привет, как дела?").is_none());
+        assert!(extract_explicit_web_search_query("Исправь баг в файле src/app.tsx").is_none());
+        assert!(
+            extract_explicit_web_search_query("Найди информацию про погоду в src/weather.rs")
+                .is_none()
+        );
+        assert!(extract_explicit_web_search_query("/orchestrator сделай рефакторинг").is_none());
+
+        // Explicit web trigger overrides local code filename mention
+        let explicit_with_file =
+            extract_explicit_web_search_query("Погугли ошибку сборки Cargo.toml в интернете")
+                .expect("explicit web trigger must work even with Cargo.toml");
+        assert!(explicit_with_file.contains("cargo.toml"));
+
+        // System prompt must contain strengthened <web_search> anti-hallucination rule
+        let sys_prompt =
+            build_assistant_system_prompt(None, false, false, false, None, &[], None, None);
+        assert!(sys_prompt.contains("<web_search query="));
+        assert!(sys_prompt.contains("НИКОГДА не выдумывай температуры, даты или URL"));
+    }
+
+    #[test]
+    fn test_cyrillic_token_estimation_and_prompt_budget_trimming() {
+        // Cyrillic text must estimate ~0.55 tokens/char (much higher than ASCII ~0.28 tokens/char)
+        let ascii_sample = "a".repeat(1000);
+        let cyrillic_sample = "я".repeat(1000);
+        let ascii_tokens = estimate_text_tokens(&ascii_sample);
+        let cyrillic_tokens = estimate_text_tokens(&cyrillic_sample);
+        assert_eq!(ascii_tokens, 280);
+        assert_eq!(cyrillic_tokens, 550);
+        assert!(cyrillic_tokens > ascii_tokens);
+
+        // Long Cyrillic system + 12 heavy history turns + huge RAG context MUST be trimmed <= 6200 tokens
+        let big_system = "Системная инструкция и снимок проекта. ".repeat(140);
+        let heavy_history: Vec<ChatHistoryMessage> = (0..12)
+            .map(|i| ChatHistoryMessage {
+                role: if i % 2 == 0 { "user" } else { "assistant" }.to_string(),
+                content: format!(
+                    "Ход {i}: {}",
+                    "подробное обсуждение архитектуры ".repeat(35)
+                ),
+            })
+            .collect();
+        let big_user = format!(
+            "[КОНТЕКСТ RAG]\n{}\n\nЗапрос пользователя:\nНайди погоду в Новосибирске",
+            "фрагмент кода и документации на русском языке ".repeat(160)
+        );
+        let payload = build_chat_messages_payload(&big_system, &heavy_history, &big_user);
+        let total_tokens = estimate_messages_tokens(&payload);
+        assert!(
+            total_tokens <= DEFAULT_PROMPT_TOKEN_BUDGET,
+            "trimmed prompt must fit <= {DEFAULT_PROMPT_TOKEN_BUDGET} tokens, got {total_tokens}"
+        );
+        assert!(total_tokens < 8192);
+        // Oldest history turns were dropped first
+        assert!(payload.len() < 14);
+        // Latest user question tail must still be preserved
+        let last_content = payload
+            .last()
+            .and_then(|m| m.get("content"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            last_content.contains("Найди погоду в Новосибирске"),
+            "user request tail must be preserved, got: {last_content}"
+        );
+
+        // Overflow detection + emergency compaction for automatic retry
+        let exact_llama_err = r#"llama-server вернул HTTP 400 Bad Request: {"error":{"code":400,"message":"request (8624 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":8624,"n_ctx":8192}}"#;
+        assert!(is_context_size_overflow_error(exact_llama_err));
+        assert!(!is_context_size_overflow_error(
+            "llama-server вернул HTTP 500 Internal Server Error"
+        ));
+
+        let compacted = compact_messages_for_context_retry(&payload, 3800);
+        assert_eq!(compacted.len(), 2);
+        assert!(estimate_messages_tokens(&compacted) <= 3800);
     }
 }
