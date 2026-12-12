@@ -316,6 +316,77 @@ export interface RegisteredModel {
 }
 
 /**
+ * Attached LoRA adapter (.gguf) bound to a registered base model (TASK-043).
+ */
+export interface ModelLoraAdapter {
+  id: string;
+  modelId: string;
+  displayName: string;
+  loraGgufPath: string;
+  scale: number;
+  isEnabled: boolean;
+  sortOrder: number;
+  fileSizeMb: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Metadata extracted from a Hugging Face PEFT LoRA adapter directory (TASK-044).
+ */
+export interface PeftLoraMetadata {
+  peftDir: string;
+  weightsFile: string;
+  weightsSizeMb: number;
+  baseModelNameOrPath: string;
+  r: number;
+  loraAlpha: number;
+  peftType: string;
+  targetModules: string[];
+  hasLocalBaseConfig: boolean;
+  localBaseConfigDir: string;
+}
+
+/**
+ * Allowed output quantization/precision types for LoRA GGUF conversion (TASK-044).
+ */
+export type LoraOutType = 'f16' | 'bf16' | 'q8_0';
+
+/**
+ * IPC request payload for converting a PEFT `.safetensors` LoRA adapter into `.gguf` (TASK-044).
+ */
+export interface LoraConvertRequest {
+  peftPath: string;
+  outputGgufPath?: string | null;
+  outtype: LoraOutType;
+  customBaseConfigDir?: string | null;
+  allowHfConfigDownload: boolean;
+  attachToModelId?: string | null;
+  displayName?: string | null;
+  scale?: number | null;
+}
+
+/**
+ * Real-time progress event emitted during LoRA conversion (`lora-convert-progress`) (TASK-044).
+ */
+export interface LoraConvertProgressEvent {
+  stage: string;
+  percent: number;
+  line: string;
+}
+
+/**
+ * Result DTO returned by `cmd_convert_lora_safetensors_to_gguf` (TASK-044).
+ */
+export interface LoraConvertResult {
+  status: 'completed' | 'needs_consent';
+  outputGgufPath: string | null;
+  fileSizeMb: number | null;
+  consentRepoId: string | null;
+  attachedAdapter: ModelLoraAdapter | null;
+}
+
+/**
  * Stages of the 4-step hot-swap pipeline (TASK-010).
  */
 export type HotSwapStage =

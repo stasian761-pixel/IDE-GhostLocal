@@ -43,7 +43,7 @@ fn test_global_database_initialization_and_pragma_wal() {
         .expect("Failed to read busy_timeout");
     assert_eq!(busy_timeout, 5000, "Busy timeout must be 5000ms");
 
-    // 2. Verify all 17 Global Tables exist
+    // 2. Verify all 18 Global Tables exist
     let expected_global_tables = [
         "users",
         "app_settings",
@@ -53,6 +53,7 @@ fn test_global_database_initialization_and_pragma_wal() {
         "projects",
         "hardware_profiles",
         "model_registry",
+        "model_lora_adapters",
         "download_tasks",
         "download_chunks",
         "installed_extensions",

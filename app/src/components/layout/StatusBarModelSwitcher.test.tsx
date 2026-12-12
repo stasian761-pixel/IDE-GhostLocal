@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RegisteredModel } from '../../core/ipc/types';
+import type { ModelLoraAdapter, RegisteredModel } from '../../core/ipc/types';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
 import { StatusBarModelSwitcher } from './StatusBarModelSwitcher';
 
@@ -56,6 +56,7 @@ describe('StatusBarModelSwitcher', () => {
       swapDurationMs: null,
       error: null,
       isInitialized: true,
+      lorasByModel: {},
     });
   });
 
@@ -111,5 +112,58 @@ describe('StatusBarModelSwitcher', () => {
     render(<StatusBarModelSwitcher />);
 
     expect(screen.getByText('[2/4] Выделение пула Vulkan Host Memory (50%)')).toBeDefined();
+  });
+
+  it('displays +N LoRA badge when active model has enabled LoRA adapters and hides when 0', () => {
+    const enabledLora1: ModelLoraAdapter = {
+      id: 'lora-1',
+      modelId: 'qwen2.5-coder-7b',
+      displayName: 'lora_1.gguf',
+      loraGgufPath: 'C:/loras/lora_1.gguf',
+      scale: 0.6,
+      isEnabled: true,
+      sortOrder: 0,
+      fileSizeMb: 120,
+      createdAt: '2026-12-12',
+      updatedAt: '2026-12-12',
+    };
+    const enabledLora2: ModelLoraAdapter = {
+      ...enabledLora1,
+      id: 'lora-2',
+      displayName: 'lora_2.gguf',
+      scale: 0.4,
+    };
+    const disabledLora: ModelLoraAdapter = {
+      ...enabledLora1,
+      id: 'lora-3',
+      displayName: 'lora_3.gguf',
+      isEnabled: false,
+    };
+
+    const { rerender } = render(<StatusBarModelSwitcher />);
+    expect(screen.queryByTestId('status-bar-lora-badge')).toBeNull();
+
+    useModelRegistryStore.setState({
+      lorasByModel: {
+        'qwen2.5-coder-7b': [enabledLora1, enabledLora2, disabledLora],
+      },
+    });
+
+    rerender(<StatusBarModelSwitcher />);
+    const badge = screen.getByTestId('status-bar-lora-badge');
+    expect(badge.textContent).toBe('+2 LoRA');
+  });
+
+  it('renders Менеджер моделей и LoRA footer button when onOpenAutoTuner is provided', () => {
+    const onOpenAutoTuner = vi.fn();
+    render(<StatusBarModelSwitcher onOpenAutoTuner={onOpenAutoTuner} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Переключение активной модели нейросети/i }),
+    );
+    const managerBtn = screen.getByRole('button', { name: /Менеджер моделей и LoRA/i });
+    fireEvent.click(managerBtn);
+
+    expect(onOpenAutoTuner).toHaveBeenCalledTimes(1);
   });
 });

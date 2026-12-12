@@ -2,8 +2,11 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   HardDrive,
+  Layers,
   PowerOff,
   RotateCw,
   Sparkles,
@@ -11,38 +14,77 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type React from 'react';
-import { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { RegisteredModel } from '../../core/ipc/types';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
+import { ModelLoraSection } from './ModelLoraSection';
 
 export interface ModelRegistryManagerProps {
   onClose?: () => void;
 }
 
 export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onClose }) => {
-  const {
-    models,
-    activeModel,
-    isSwapping,
-    currentStep,
-    swapDurationMs,
-    error,
-    isInitialized,
-    fetchModels,
-    switchModel,
-    unloadModel,
-    deleteModel,
-    resetError,
-  } = useModelRegistryStore();
+  const models = useModelRegistryStore((s) => s.models);
+  const activeModel = useModelRegistryStore((s) => s.activeModel);
+  const isSwapping = useModelRegistryStore((s) => s.isSwapping);
+  const currentStep = useModelRegistryStore((s) => s.currentStep);
+  const swapDurationMs = useModelRegistryStore((s) => s.swapDurationMs);
+  const error = useModelRegistryStore((s) => s.error);
+  const isInitialized = useModelRegistryStore((s) => s.isInitialized);
+  const lorasByModel = useModelRegistryStore((s) => s.lorasByModel);
+  const fetchModels = useModelRegistryStore((s) => s.fetchModels);
+  const switchModel = useModelRegistryStore((s) => s.switchModel);
+  const unloadModel = useModelRegistryStore((s) => s.unloadModel);
+  const deleteModel = useModelRegistryStore((s) => s.deleteModel);
+  const resetError = useModelRegistryStore((s) => s.resetError);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [hasUserToggledLora, setHasUserToggledLora] = useState(false);
+  const [expandedLoraModelId, setExpandedLoraModelId] = useState<string | null>(
+    () => activeModel?.id ?? models[0]?.id ?? null,
+  );
+  const [loraAttachRequest, setLoraAttachRequest] = useState<{
+    modelId: string;
+    seq: number;
+  } | null>(null);
+  const attachSeqRef = useRef(0);
 
   useEffect(() => {
     if (!isInitialized) {
       fetchModels();
     }
   }, [isInitialized, fetchModels]);
+
+  useEffect(() => {
+    if (hasUserToggledLora || expandedLoraModelId !== null) {
+      return;
+    }
+    const defaultModelId = activeModel?.id ?? models[0]?.id ?? null;
+    if (defaultModelId !== null) {
+      setExpandedLoraModelId(defaultModelId);
+    }
+  }, [hasUserToggledLora, expandedLoraModelId, activeModel, models]);
+
+  const handleToggleLoraRow = (modelId: string) => {
+    setHasUserToggledLora(true);
+    setLoraAttachRequest(null);
+    setExpandedLoraModelId((prev) => (prev === modelId ? null : modelId));
+  };
+
+  const handleHeaderAttachLora = () => {
+    const targetId = expandedLoraModelId ?? activeModel?.id ?? models[0]?.id ?? null;
+    if (!targetId) {
+      return;
+    }
+    attachSeqRef.current += 1;
+    setHasUserToggledLora(true);
+    setExpandedLoraModelId(targetId);
+    setLoraAttachRequest({ modelId: targetId, seq: attachSeqRef.current });
+  };
+
+  const handleAttachTriggered = useCallback(() => {
+    setLoraAttachRequest(null);
+  }, []);
 
   const handleActivate = async (model: RegisteredModel) => {
     resetError();
@@ -110,7 +152,19 @@ export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onCl
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            data-testid="model-hub-attach-lora-btn"
+            onClick={handleHeaderAttachLora}
+            disabled={models.length === 0 || isSwapping}
+            aria-label="Прикрепить LoRA (.gguf)"
+            className="flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#1E1635] hover:bg-[#2B204C] text-[#E9D5FF] border border-[#9B77F5]/70 hover:border-[#5BF0B8]/70 shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
+          >
+            <Layers className="w-4 h-4 text-[#5BF0B8]" />
+            <span>Прикрепить LoRA (.gguf)</span>
+          </button>
+
           {activeModel && (
             <div className="flex items-center gap-3 bg-[#131E2C] border border-[#5BF0B8]/40 px-3.5 py-1.5 rounded-lg">
               <span className="flex h-2.5 w-2.5 relative">
@@ -270,85 +324,132 @@ export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onCl
             <tbody className="divide-y divide-[#1A2534] font-mono">
               {models.map((m) => {
                 const isActive = activeModel?.id === m.id;
+                const isLoraExpanded = expandedLoraModelId === m.id;
+                const enabledLoraCount = (lorasByModel[m.id] ?? []).filter(
+                  (a) => a.isEnabled,
+                ).length;
                 return (
-                  <tr
-                    key={m.id}
-                    className={`transition-colors ${
-                      isActive ? 'bg-[#152331]/70' : 'hover:bg-[#121A25]'
-                    }`}
-                  >
-                    <td className="py-3 px-3 font-sans font-medium text-white">
-                      <div className="flex items-center gap-2">
-                        {m.isEmbeddingModel ? (
-                          <Sparkles className="w-4 h-4 text-[#9B77F5] shrink-0" />
-                        ) : (
-                          <HardDrive className="w-4 h-4 text-slate-400 shrink-0" />
-                        )}
-                        <div>
-                          <div>{m.modelName}</div>
-                          <div className="text-[10px] text-slate-500 font-mono">{m.ggufPath}</div>
+                  <React.Fragment key={m.id}>
+                    <tr
+                      className={`transition-colors ${
+                        isActive ? 'bg-[#152331]/70' : 'hover:bg-[#121A25]'
+                      }`}
+                    >
+                      <td className="py-3 px-3 font-sans font-medium text-slate-100">
+                        <div className="flex items-center gap-2">
+                          {m.isEmbeddingModel ? (
+                            <Sparkles className="w-4 h-4 text-[#9B77F5] shrink-0" />
+                          ) : (
+                            <HardDrive className="w-4 h-4 text-slate-400 shrink-0" />
+                          )}
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span>{m.modelName}</span>
+                              {enabledLoraCount > 0 && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#1E1635] text-[#C4B5FD] border border-[#9B77F5]/45">
+                                  +{enabledLoraCount} LoRA
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-mono">{m.ggufPath}</div>
+                          </div>
                         </div>
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 text-slate-300">{m.parameterSize}</td>
-                    <td className="py-3 px-3">
-                      <span className="px-1.5 py-0.5 rounded bg-[#1A2534] border border-[#2B394E] text-[11px] text-slate-300">
-                        {m.quantization}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 text-slate-300">
-                      {m.memoryPlacement || `${m.fileSizeMb || 4000} МБ`}
-                    </td>
-                    <td className="py-3 px-3 text-slate-300">
-                      {m.nGpuLayers > 0 ? `${m.nGpuLayers} слоев` : 'CPU Only'}
-                    </td>
-                    <td className="py-3 px-3">
-                      {isActive ? (
-                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-950/70 text-[#5BF0B8] border border-emerald-800/60 text-[10px] font-semibold">
-                          <span className="h-1.5 w-1.5 rounded-full bg-[#5BF0B8]" />
-                          Активна
+                      </td>
+                      <td className="py-3 px-3 text-slate-300">{m.parameterSize}</td>
+                      <td className="py-3 px-3">
+                        <span className="px-1.5 py-0.5 rounded bg-[#1A2534] border border-[#2B394E] text-[11px] text-slate-300">
+                          {m.quantization}
                         </span>
-                      ) : (
-                        <span className="text-[10px] text-slate-400">Доступна</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-3 text-right">
-                      <div className="flex items-center justify-end gap-2">
+                      </td>
+                      <td className="py-3 px-3 text-slate-300">
+                        {m.memoryPlacement || `${m.fileSizeMb || 4000} МБ`}
+                      </td>
+                      <td className="py-3 px-3 text-slate-300">
+                        {m.nGpuLayers > 0 ? `${m.nGpuLayers} слоев` : 'CPU Only'}
+                      </td>
+                      <td className="py-3 px-3">
                         {isActive ? (
-                          <button
-                            type="button"
-                            onClick={handleUnload}
-                            disabled={isSwapping}
-                            className="px-2.5 py-1 rounded text-[11px] font-sans font-medium bg-rose-950/30 hover:bg-rose-950/60 text-rose-300 border border-rose-900/50 transition-colors disabled:opacity-50"
-                          >
-                            Выгрузить
-                          </button>
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-950/70 text-[#5BF0B8] border border-emerald-800/60 text-[10px] font-semibold">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#5BF0B8]" />
+                            Активна
+                          </span>
                         ) : (
+                          <span className="text-[10px] text-slate-400">Доступна</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right">
+                        <div className="flex items-center justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => handleActivate(m)}
-                            disabled={isSwapping}
-                            className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-sans font-medium bg-[#1D3043] hover:bg-[#253D56] text-[#5BF0B8] border border-[#5BF0B8]/40 transition-colors disabled:opacity-50"
+                            onClick={() => handleToggleLoraRow(m.id)}
+                            aria-expanded={isLoraExpanded}
+                            aria-label={`Настроить LoRA-адаптеры для ${m.modelName}`}
+                            className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-sans font-medium border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8] ${
+                              isLoraExpanded
+                                ? 'bg-[#1E1635] text-[#C4B5FD] border-[#9B77F5]/60'
+                                : 'bg-[#141D2B] hover:bg-[#1C283B] text-slate-300 border-[#243449]'
+                            }`}
                           >
-                            <Zap className="w-3 h-3" />
-                            <span>Активировать</span>
+                            <Layers className="w-3 h-3 text-[#9B77F5]" />
+                            <span>LoRA</span>
+                            {isLoraExpanded ? (
+                              <ChevronUp className="w-3 h-3" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3" />
+                            )}
                           </button>
-                        )}
 
-                        {!isActive && (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(m.id)}
-                            disabled={isSwapping}
-                            title="Удалить из реестра"
-                            className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
+                          {isActive ? (
+                            <button
+                              type="button"
+                              onClick={handleUnload}
+                              disabled={isSwapping}
+                              className="px-2.5 py-1 rounded text-[11px] font-sans font-medium bg-rose-950/30 hover:bg-rose-950/60 text-rose-300 border border-rose-900/50 transition-colors disabled:opacity-50"
+                            >
+                              Выгрузить
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleActivate(m)}
+                              disabled={isSwapping}
+                              className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-sans font-medium bg-[#1D3043] hover:bg-[#253D56] text-[#5BF0B8] border border-[#5BF0B8]/40 transition-colors disabled:opacity-50"
+                            >
+                              <Zap className="w-3 h-3" />
+                              <span>Активировать</span>
+                            </button>
+                          )}
+
+                          {!isActive && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(m.id)}
+                              disabled={isSwapping}
+                              title="Удалить из реестра"
+                              className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                    {isLoraExpanded && (
+                      <tr className="bg-[#0D131B]">
+                        <td colSpan={7} className="p-3 font-sans">
+                          <ModelLoraSection
+                            modelId={m.id}
+                            modelName={m.modelName}
+                            isActiveModel={isActive}
+                            triggerAttachCounter={
+                              loraAttachRequest?.modelId === m.id ? loraAttachRequest.seq : 0
+                            }
+                            onAttachTriggered={handleAttachTriggered}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
                 );
               })}
             </tbody>

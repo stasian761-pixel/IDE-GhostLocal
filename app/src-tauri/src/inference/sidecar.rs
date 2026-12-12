@@ -7,6 +7,14 @@ use tokio::sync::Mutex;
 
 use crate::supervisor::job_object::Win32JobSupervisor;
 
+/// Configuration for a single LoRA adapter attached to llama-server.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoraAdapterConfig {
+    pub path: String,
+    pub scale: f32,
+}
+
 /// Configuration for the llama-server.exe Vulkan 1.3 sidecar on AMD Radeon RX 580 (8GB).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +29,8 @@ pub struct LlamaServerConfig {
     pub threads: u32,
     pub cache_type_k: String,
     pub cache_type_v: String,
+    #[serde(default)]
+    pub lora_adapters: Vec<LoraAdapterConfig>,
 }
 
 impl Default for LlamaServerConfig {
@@ -36,6 +46,7 @@ impl Default for LlamaServerConfig {
             threads: 10, // 10 physical cores of Xeon E5-2630 v4 (avoids HT penalty)
             cache_type_k: "q8_0".into(),
             cache_type_v: "q8_0".into(),
+            lora_adapters: Vec::new(),
         }
     }
 }
@@ -43,7 +54,7 @@ impl Default for LlamaServerConfig {
 impl LlamaServerConfig {
     /// Formats command-line arguments for llama-server.exe
     pub fn build_args(&self) -> Vec<String> {
-        vec![
+        let mut args = vec![
             "-m".to_string(),
             self.model_path.clone(),
             "--host".to_string(),
@@ -64,7 +75,14 @@ impl LlamaServerConfig {
             self.cache_type_v.clone(),
             "--cont-batching".to_string(),
             "--no-mmap".to_string(),
-        ]
+        ];
+
+        for adapter in &self.lora_adapters {
+            args.push("--lora-scaled".to_string());
+            args.push(format!("{}:{:.2}", adapter.path, adapter.scale));
+        }
+
+        args
     }
 }
 
@@ -78,6 +96,8 @@ pub struct LlamaSidecarStatus {
     pub model_path: String,
     pub n_gpu_layers: u32,
     pub ctx_size: u32,
+    #[serde(default)]
+    pub active_loras: Vec<LoraAdapterConfig>,
 }
 
 /// Supervisor responsible for lifecycle, health monitoring, and crash recovery of llama-server.
@@ -124,7 +144,14 @@ impl LlamaSidecarSupervisor {
             model_path: cfg.model_path.clone(),
             n_gpu_layers: cfg.n_gpu_layers,
             ctx_size: cfg.ctx_size,
+            active_loras: cfg.lora_adapters.clone(),
         }
+    }
+
+    /// Replaces the stored configuration without spawning the binary (used in simulated/dev mode).
+    pub async fn set_config(&self, new_config: LlamaServerConfig) {
+        let mut cfg_lock = self.config.lock().await;
+        *cfg_lock = new_config;
     }
 
     /// Spawns the llama-server.exe process and attaches it to the Win32 JobObject.
@@ -246,5 +273,83 @@ impl LlamaSidecarSupervisor {
         }
         self.is_running.store(false, Ordering::SeqCst);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_build_args_with_zero_loras() {
+        let cfg = LlamaServerConfig::default();
+        let args = cfg.build_args();
+        assert!(!args.contains(&"--lora-scaled".to_string()));
+    }
+
+    #[test]
+    fn test_build_args_with_single_lora() {
+        let mut cfg = LlamaServerConfig::default();
+        cfg.lora_adapters.push(LoraAdapterConfig {
+            path: "loras/dialogues.gguf".to_string(),
+            scale: 0.75,
+        });
+
+        let args = cfg.build_args();
+        let idx = args
+            .iter()
+            .position(|a| a == "--lora-scaled")
+            .expect("Expected --lora-scaled argument");
+        assert_eq!(args[idx + 1], "loras/dialogues.gguf:0.75");
+    }
+
+    #[test]
+    fn test_build_args_with_multiple_loras() {
+        let cfg = LlamaServerConfig {
+            lora_adapters: vec![
+                LoraAdapterConfig {
+                    path: "loras/dialogues.gguf".to_string(),
+                    scale: 0.6,
+                },
+                LoraAdapterConfig {
+                    path: "loras/tools.gguf".to_string(),
+                    scale: 0.4,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let args = cfg.build_args();
+        let lora_pairs: Vec<(&str, &str)> = args
+            .windows(2)
+            .filter(|w| w[0] == "--lora-scaled")
+            .map(|w| (w[0].as_str(), w[1].as_str()))
+            .collect();
+
+        assert_eq!(
+            lora_pairs,
+            vec![
+                ("--lora-scaled", "loras/dialogues.gguf:0.60"),
+                ("--lora-scaled", "loras/tools.gguf:0.40"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_get_status_returns_active_loras() {
+        let cfg = LlamaServerConfig {
+            lora_adapters: vec![LoraAdapterConfig {
+                path: "loras/custom.gguf".to_string(),
+                scale: 1.2,
+            }],
+            ..Default::default()
+        };
+
+        let supervisor = LlamaSidecarSupervisor::new(cfg, None).expect("Supervisor creation");
+        let status = supervisor.get_status().await;
+
+        assert_eq!(status.active_loras.len(), 1);
+        assert_eq!(status.active_loras[0].path, "loras/custom.gguf");
+        assert!((status.active_loras[0].scale - 1.2).abs() < f32::EPSILON);
     }
 }

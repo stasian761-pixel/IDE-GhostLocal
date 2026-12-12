@@ -17,6 +17,7 @@ pub mod hardware;
 pub mod indexer;
 pub mod inference;
 pub mod inline_agent;
+pub mod lora;
 pub mod models;
 pub mod palette;
 pub mod quick_open;

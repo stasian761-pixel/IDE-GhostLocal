@@ -2,7 +2,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use tracing::info;
 
-use crate::inference::hot_swap::{ModelHotSwapDispatcher, RegisteredModel};
+use crate::inference::hot_swap::{ModelHotSwapDispatcher, ModelLoraAdapter, RegisteredModel};
 
 /// Retrieves the list of all registered models from SQLite.
 #[tauri::command]
@@ -12,21 +12,17 @@ pub async fn cmd_get_registered_models(
     dispatcher.list_models()
 }
 
-/// Executes hot-swap to the specified model with real-time SSE-like step events.
-#[tauri::command]
-pub async fn cmd_switch_active_model(
-    app: AppHandle,
-    dispatcher: State<'_, Arc<ModelHotSwapDispatcher>>,
-    model_id: String,
+async fn run_hot_swap_with_events(
+    app: &AppHandle,
+    dispatcher: &ModelHotSwapDispatcher,
+    model_id: &str,
 ) -> Result<u64, String> {
-    info!("[IPC] cmd_switch_active_model requested for: {model_id}");
-
     let app_handle = app.clone();
     let on_step = move |step_event| {
         let _ = app_handle.emit("sidecar:swap_progress", &step_event);
     };
 
-    let duration_ms = dispatcher.execute_hot_swap(&model_id, on_step).await?;
+    let duration_ms = dispatcher.execute_hot_swap(model_id, on_step).await?;
 
     let _ = app.emit(
         "model-hot-swapped",
@@ -37,6 +33,17 @@ pub async fn cmd_switch_active_model(
     );
 
     Ok(duration_ms)
+}
+
+/// Executes hot-swap to the specified model with real-time SSE-like step events.
+#[tauri::command]
+pub async fn cmd_switch_active_model(
+    app: AppHandle,
+    dispatcher: State<'_, Arc<ModelHotSwapDispatcher>>,
+    model_id: String,
+) -> Result<u64, String> {
+    info!("[IPC] cmd_switch_active_model requested for: {model_id}");
+    run_hot_swap_with_events(&app, &dispatcher, &model_id).await
 }
 
 /// Unloads the currently active model from VRAM without closing the IDE.
@@ -76,4 +83,58 @@ pub async fn cmd_delete_registered_model(
     );
 
     Ok(())
+}
+
+/// Lists all attached (non-deleted) LoRA adapters for a registered model.
+#[tauri::command]
+pub async fn cmd_list_model_loras(
+    dispatcher: State<'_, Arc<ModelHotSwapDispatcher>>,
+    model_id: String,
+) -> Result<Vec<ModelLoraAdapter>, String> {
+    dispatcher.list_model_loras(&model_id)
+}
+
+/// Validates and attaches a `.gguf` LoRA adapter to a registered model.
+#[tauri::command]
+pub async fn cmd_attach_lora_adapter(
+    dispatcher: State<'_, Arc<ModelHotSwapDispatcher>>,
+    model_id: String,
+    display_name: Option<String>,
+    lora_gguf_path: String,
+    scale: f32,
+) -> Result<ModelLoraAdapter, String> {
+    info!("[IPC] cmd_attach_lora_adapter requested for model: {model_id}");
+    dispatcher.attach_lora_adapter(&model_id, display_name, &lora_gguf_path, scale)
+}
+
+/// Updates scale and/or enabled flag of an existing LoRA adapter.
+#[tauri::command]
+pub async fn cmd_update_lora_adapter(
+    dispatcher: State<'_, Arc<ModelHotSwapDispatcher>>,
+    adapter_id: String,
+    scale: Option<f32>,
+    is_enabled: Option<bool>,
+) -> Result<ModelLoraAdapter, String> {
+    dispatcher.update_lora_adapter(&adapter_id, scale, is_enabled)
+}
+
+/// Soft-deletes a LoRA adapter.
+#[tauri::command]
+pub async fn cmd_remove_lora_adapter(
+    dispatcher: State<'_, Arc<ModelHotSwapDispatcher>>,
+    adapter_id: String,
+) -> Result<(), String> {
+    info!("[IPC] cmd_remove_lora_adapter requested for adapter: {adapter_id}");
+    dispatcher.remove_lora_adapter(&adapter_id)
+}
+
+/// Applies current LoRA configuration for the model via full hot-swap with progress events.
+#[tauri::command]
+pub async fn cmd_apply_lora_hot_swap(
+    app: AppHandle,
+    dispatcher: State<'_, Arc<ModelHotSwapDispatcher>>,
+    model_id: String,
+) -> Result<u64, String> {
+    info!("[IPC] cmd_apply_lora_hot_swap requested for: {model_id}");
+    run_hot_swap_with_events(&app, &dispatcher, &model_id).await
 }

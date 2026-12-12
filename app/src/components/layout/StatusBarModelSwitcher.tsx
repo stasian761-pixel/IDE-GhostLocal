@@ -11,18 +11,21 @@ export interface StatusBarModelSwitcherProps {
 export const StatusBarModelSwitcher: React.FC<StatusBarModelSwitcherProps> = ({
   onOpenAutoTuner,
 }) => {
-  const {
-    models,
-    activeModel,
-    isSwapping,
-    currentStep,
-    error,
-    isInitialized,
-    fetchModels,
-    switchModel,
-    unloadModel,
-    initListeners,
-  } = useModelRegistryStore();
+  const models = useModelRegistryStore((s) => s.models);
+  const activeModel = useModelRegistryStore((s) => s.activeModel);
+  const isSwapping = useModelRegistryStore((s) => s.isSwapping);
+  const currentStep = useModelRegistryStore((s) => s.currentStep);
+  const error = useModelRegistryStore((s) => s.error);
+  const isInitialized = useModelRegistryStore((s) => s.isInitialized);
+  const lorasByModel = useModelRegistryStore((s) => s.lorasByModel);
+  const fetchModels = useModelRegistryStore((s) => s.fetchModels);
+  const switchModel = useModelRegistryStore((s) => s.switchModel);
+  const unloadModel = useModelRegistryStore((s) => s.unloadModel);
+  const initListeners = useModelRegistryStore((s) => s.initListeners);
+
+  const enabledLoraCount = activeModel
+    ? (lorasByModel[activeModel.id] ?? []).filter((adapter) => adapter.isEnabled).length
+    : 0;
 
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -122,6 +125,16 @@ export const StatusBarModelSwitcher: React.FC<StatusBarModelSwitcherProps> = ({
           </span>
         )}
 
+        {activeModel && !isSwapping && enabledLoraCount > 0 && (
+          <span
+            data-testid="status-bar-lora-badge"
+            title={`Активно LoRA-адаптеров: ${enabledLoraCount}`}
+            className="text-[10px] px-1.5 py-0.2 rounded bg-[#1E1635] text-[#C4B5FD] border border-[#9B77F5]/50 font-semibold"
+          >
+            +{enabledLoraCount} LoRA
+          </span>
+        )}
+
         <ChevronUp
           className={`w-3 h-3 text-slate-400 transition-transform ${isOpen ? 'rotate-180' : ''}`}
         />
@@ -208,7 +221,7 @@ export const StatusBarModelSwitcher: React.FC<StatusBarModelSwitcherProps> = ({
                 className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-mono text-[#5BF0B8] hover:text-white bg-[#142333] hover:bg-[#1A2E44] border border-[#5BF0B8]/30 transition-colors"
               >
                 <Cpu className="w-3.5 h-3.5 text-[#5BF0B8]" />
-                <span>Менеджер моделей</span>
+                <span>Менеджер моделей и LoRA</span>
               </button>
             </div>
           )}

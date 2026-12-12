@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::io::Read;
+use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
-use crate::inference::sidecar::{LlamaServerConfig, LlamaSidecarSupervisor};
+use crate::inference::sidecar::{LlamaServerConfig, LlamaSidecarSupervisor, LoraAdapterConfig};
 use crate::storage::db_manager::DatabaseManager;
 
 /// Model descriptor in the local model registry.
@@ -25,6 +26,139 @@ pub struct RegisteredModel {
     pub file_size_mb: Option<u64>,
     pub memory_placement: Option<String>,
     pub is_embedding_model: Option<bool>,
+}
+
+/// LoRA adapter record attached to a registered base model.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelLoraAdapter {
+    pub id: String,
+    pub model_id: String,
+    pub display_name: String,
+    pub lora_gguf_path: String,
+    pub scale: f32,
+    pub is_enabled: bool,
+    pub sort_order: i32,
+    pub file_size_mb: Option<u64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Validates that a LoRA adapter scale is finite and within [0.0, 2.0].
+pub fn validate_lora_scale(scale: f32) -> Result<(), String> {
+    if !scale.is_finite() || !(0.0..=2.0).contains(&scale) {
+        return Err(
+            "Вес LoRA-адаптера (scale) должен быть конечным числом в диапазоне от 0.0 до 2.0."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Validates that a LoRA adapter path is safe, exists as a file, is not `.safetensors`,
+/// and begins with the `GGUF` magic header. Returns the file size in bytes.
+pub fn validate_lora_gguf_path(path: &str) -> Result<u64, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Путь к файлу LoRA-адаптера не может быть пустым.".to_string());
+    }
+
+    let file_path = Path::new(trimmed);
+    if file_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(
+            "Недопустимый путь к LoRA-адаптеру: обнаружен выход за пределы каталога ('..')."
+                .to_string(),
+        );
+    }
+
+    let is_safetensors = file_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("safetensors"))
+        .unwrap_or(false);
+
+    let metadata = match std::fs::metadata(file_path) {
+        Ok(meta) => meta,
+        Err(_) if is_safetensors => return Err(safetensors_hint_message()),
+        Err(_) => {
+            return Err(format!("Файл LoRA-адаптера не найден: '{trimmed}'."));
+        }
+    };
+
+    if metadata.is_dir() {
+        return Err(format!(
+            "Указанный путь является директорией, а не файлом .gguf: '{trimmed}'."
+        ));
+    }
+
+    if is_safetensors {
+        return Err(safetensors_hint_message());
+    }
+
+    verify_gguf_magic(file_path)?;
+    Ok(metadata.len())
+}
+
+fn safetensors_hint_message() -> String {
+    "Формат .safetensors не поддерживается напрямую движком llama-server: требуется файл .gguf. Сконвертируйте адаптер с помощью convert_lora_to_gguf.py или встроенного конвертера.".to_string()
+}
+
+fn verify_gguf_magic(file_path: &Path) -> Result<(), String> {
+    let mut file = std::fs::File::open(file_path)
+        .map_err(|e| format!("Не удалось открыть файл LoRA-адаптера: {e}"))?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).map_err(|_| {
+        "Файл слишком мал и не является валидным GGUF-адаптером (ожидается заголовок 'GGUF')."
+            .to_string()
+    })?;
+    if &magic != b"GGUF" {
+        return Err(
+            "Файл не является валидным GGUF-адаптером (сигнатура заголовка не равна 'GGUF')."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn derive_lora_display_name(display_name: Option<String>, path: &str) -> String {
+    if let Some(name) = display_name {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("LoRA адаптер")
+        .to_string()
+}
+
+fn file_size_mb_from_path(path: &str) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|meta| meta.len() / (1024 * 1024))
+}
+
+fn map_lora_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelLoraAdapter> {
+    let lora_gguf_path: String = row.get(3)?;
+    let file_size_mb = file_size_mb_from_path(&lora_gguf_path);
+    Ok(ModelLoraAdapter {
+        id: row.get(0)?,
+        model_id: row.get(1)?,
+        display_name: row.get(2)?,
+        lora_gguf_path,
+        scale: row.get::<_, f64>(4)? as f32,
+        is_enabled: row.get::<_, i64>(5)? == 1,
+        sort_order: row.get::<_, i64>(6)? as i32,
+        file_size_mb,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
 }
 
 /// Stages of the hot-swap process.
@@ -350,6 +484,9 @@ impl ModelHotSwapDispatcher {
             .find(|m| m.id == target_model_id)
             .ok_or_else(|| format!("Модель '{target_model_id}' не найдена в реестре"))?;
 
+        // Load and validate active LoRA adapters before terminating the current sidecar
+        let active_loras = self.load_active_lora_configs(&target.id)?;
+
         // Phase 1 (25%): Terminate previous session and drain requests
         on_step(SwapStepEvent {
             step: 1,
@@ -388,18 +525,7 @@ impl ModelHotSwapDispatcher {
             message: format!("Загрузка весов '{}' в память GPU", target.model_name),
         });
 
-        let new_config = LlamaServerConfig {
-            binary_path: "bin/llama-server.exe".into(),
-            model_path: target.gguf_path.clone(),
-            host: "127.0.0.1".into(),
-            port: 11434,
-            n_gpu_layers: target.n_gpu_layers,
-            ctx_size: target.context_length,
-            batch_size: 512,
-            threads: 10,
-            cache_type_k: "q8_0".into(),
-            cache_type_v: "q8_0".into(),
-        };
+        let new_config = Self::build_sidecar_config(&target, active_loras);
 
         if Path::new(&new_config.binary_path).exists() {
             if let Err(e) = self.supervisor.update_config_and_spawn(new_config).await {
@@ -407,6 +533,7 @@ impl ModelHotSwapDispatcher {
                 return Err(format!("Ошибка запуска процесса инференса: {e}"));
             }
         } else {
+            self.supervisor.set_config(new_config).await;
             // Simulated sidecar delay for tests/dev without live binary
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
@@ -461,5 +588,355 @@ impl ModelHotSwapDispatcher {
             .map_err(|e| format!("Commit active model failed: {e}"))?;
 
         Ok(())
+    }
+
+    fn build_sidecar_config(
+        target: &RegisteredModel,
+        lora_adapters: Vec<LoraAdapterConfig>,
+    ) -> LlamaServerConfig {
+        LlamaServerConfig {
+            binary_path: "bin/llama-server.exe".into(),
+            model_path: target.gguf_path.clone(),
+            host: "127.0.0.1".into(),
+            port: 11434,
+            n_gpu_layers: target.n_gpu_layers,
+            ctx_size: target.context_length,
+            batch_size: 512,
+            threads: 10,
+            cache_type_k: "q8_0".into(),
+            cache_type_v: "q8_0".into(),
+            lora_adapters,
+        }
+    }
+
+    /// Lists all non-deleted LoRA adapters attached to a specific model.
+    pub fn list_model_loras(&self, model_id: &str) -> Result<Vec<ModelLoraAdapter>, String> {
+        let conn = self
+            .db_manager
+            .get_global_conn()
+            .map_err(|e| format!("Database connection error: {e}"))?;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, model_id, display_name, lora_gguf_path, scale, is_enabled,
+                        sort_order, created_at, updated_at
+                 FROM model_lora_adapters
+                 WHERE model_id = ?1 AND deleted_at IS NULL
+                 ORDER BY sort_order ASC, created_at ASC",
+            )
+            .map_err(|e| format!("Failed to prepare LoRA list query: {e}"))?;
+
+        let rows = stmt
+            .query_map([model_id], map_lora_row)
+            .map_err(|e| format!("Failed to query LoRA adapters: {e}"))?;
+
+        let mut adapters = Vec::new();
+        for row in rows {
+            adapters.push(row.map_err(|e| format!("LoRA row mapping error: {e}"))?);
+        }
+        Ok(adapters)
+    }
+
+    /// Attaches a validated `.gguf` LoRA adapter to an existing registered model.
+    pub fn attach_lora_adapter(
+        &self,
+        model_id: &str,
+        display_name: Option<String>,
+        lora_gguf_path: &str,
+        scale: f32,
+    ) -> Result<ModelLoraAdapter, String> {
+        validate_lora_scale(scale)?;
+        let _size_bytes = validate_lora_gguf_path(lora_gguf_path)?;
+        let _ = self.seed_default_models_if_empty();
+
+        let conn = self
+            .db_manager
+            .get_global_conn()
+            .map_err(|e| format!("Database connection error: {e}"))?;
+
+        let model_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM model_registry WHERE id = ?1 AND deleted_at IS NULL",
+                [model_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Ошибка проверки модели в реестре: {e}"))?;
+
+        if model_exists == 0 {
+            return Err(format!("Модель '{model_id}' не найдена в реестре."));
+        }
+
+        let next_sort_order: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0)
+                 FROM model_lora_adapters
+                 WHERE model_id = ?1 AND deleted_at IS NULL",
+                [model_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let resolved_name = derive_lora_display_name(display_name, lora_gguf_path);
+
+        conn.execute(
+            "INSERT INTO model_lora_adapters (
+                id, model_id, display_name, lora_gguf_path, scale, is_enabled, sort_order,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, datetime('now'), datetime('now'))",
+            rusqlite::params![
+                id,
+                model_id,
+                resolved_name,
+                lora_gguf_path.trim(),
+                f64::from(scale),
+                next_sort_order
+            ],
+        )
+        .map_err(|e| format!("Не удалось прикрепить LoRA-адаптер: {e}"))?;
+
+        self.get_lora_adapter_by_id(&conn, &id)
+    }
+
+    /// Updates scale and/or enabled status of an attached LoRA adapter.
+    pub fn update_lora_adapter(
+        &self,
+        adapter_id: &str,
+        scale: Option<f32>,
+        is_enabled: Option<bool>,
+    ) -> Result<ModelLoraAdapter, String> {
+        if let Some(new_scale) = scale {
+            validate_lora_scale(new_scale)?;
+        }
+
+        let conn = self
+            .db_manager
+            .get_global_conn()
+            .map_err(|e| format!("Database connection error: {e}"))?;
+
+        let existing = self.get_lora_adapter_by_id(&conn, adapter_id)?;
+        let next_scale = scale.unwrap_or(existing.scale);
+        let next_enabled = is_enabled.unwrap_or(existing.is_enabled);
+
+        conn.execute(
+            "UPDATE model_lora_adapters
+             SET scale = ?1, is_enabled = ?2, updated_at = datetime('now')
+             WHERE id = ?3 AND deleted_at IS NULL",
+            rusqlite::params![
+                f64::from(next_scale),
+                if next_enabled { 1i64 } else { 0i64 },
+                adapter_id
+            ],
+        )
+        .map_err(|e| format!("Не удалось обновить LoRA-адаптер: {e}"))?;
+
+        self.get_lora_adapter_by_id(&conn, adapter_id)
+    }
+
+    /// Soft-deletes a LoRA adapter by setting `deleted_at`.
+    pub fn remove_lora_adapter(&self, adapter_id: &str) -> Result<(), String> {
+        let conn = self
+            .db_manager
+            .get_global_conn()
+            .map_err(|e| format!("Database connection error: {e}"))?;
+
+        let affected = conn
+            .execute(
+                "UPDATE model_lora_adapters
+                 SET deleted_at = datetime('now'), updated_at = datetime('now')
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                [adapter_id],
+            )
+            .map_err(|e| format!("Не удалось удалить LoRA-адаптер: {e}"))?;
+
+        if affected == 0 {
+            return Err(format!("LoRA-адаптер '{adapter_id}' не найден."));
+        }
+        Ok(())
+    }
+
+    fn get_lora_adapter_by_id(
+        &self,
+        conn: &rusqlite::Connection,
+        adapter_id: &str,
+    ) -> Result<ModelLoraAdapter, String> {
+        conn.query_row(
+            "SELECT id, model_id, display_name, lora_gguf_path, scale, is_enabled,
+                    sort_order, created_at, updated_at
+             FROM model_lora_adapters
+             WHERE id = ?1 AND deleted_at IS NULL",
+            [adapter_id],
+            map_lora_row,
+        )
+        .map_err(|_| format!("LoRA-адаптер '{adapter_id}' не найден."))
+    }
+
+    fn load_active_lora_configs(&self, model_id: &str) -> Result<Vec<LoraAdapterConfig>, String> {
+        let adapters = self.list_model_loras(model_id)?;
+        let mut configs = Vec::new();
+        for adapter in adapters {
+            if !adapter.is_enabled {
+                continue;
+            }
+            validate_lora_scale(adapter.scale)?;
+            validate_lora_gguf_path(&adapter.lora_gguf_path)?;
+            configs.push(LoraAdapterConfig {
+                path: adapter.lora_gguf_path,
+                scale: adapter.scale,
+            });
+        }
+        Ok(configs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    fn create_test_file(dir: &Path, name: &str, contents: &[u8]) -> String {
+        let file_path = dir.join(name);
+        let mut file = std::fs::File::create(&file_path).expect("create test file");
+        file.write_all(contents).expect("write test file");
+        file_path.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn test_validate_lora_scale_bounds_and_special_floats() {
+        assert!(validate_lora_scale(0.0).is_ok());
+        assert!(validate_lora_scale(1.0).is_ok());
+        assert!(validate_lora_scale(2.0).is_ok());
+
+        assert!(validate_lora_scale(-0.1).is_err());
+        assert!(validate_lora_scale(2.1).is_err());
+        assert!(validate_lora_scale(f32::NAN).is_err());
+        assert!(validate_lora_scale(f32::INFINITY).is_err());
+        assert!(validate_lora_scale(f32::NEG_INFINITY).is_err());
+    }
+
+    #[test]
+    fn test_validate_lora_gguf_path_rejects_invalid_and_accepts_valid() {
+        let tmp = tempdir().expect("tempdir");
+
+        // Empty path
+        assert!(validate_lora_gguf_path("").is_err());
+        assert!(validate_lora_gguf_path("   ").is_err());
+
+        // Path traversal
+        let traversal = tmp.path().join("..").join("evil.gguf");
+        assert!(validate_lora_gguf_path(&traversal.to_string_lossy()).is_err());
+
+        // Missing file
+        let missing = tmp.path().join("missing.gguf");
+        assert!(validate_lora_gguf_path(&missing.to_string_lossy()).is_err());
+
+        // Directory
+        assert!(validate_lora_gguf_path(&tmp.path().to_string_lossy()).is_err());
+
+        // .safetensors file returns helpful conversion hint
+        let st_path = create_test_file(tmp.path(), "adapter.safetensors", b"SAFETENSORS_DATA");
+        let st_err = validate_lora_gguf_path(&st_path).expect_err("must reject .safetensors");
+        assert!(
+            st_err.contains("convert_lora_to_gguf.py") && st_err.contains(".gguf"),
+            "Expected helpful safetensors conversion hint, got: {st_err}"
+        );
+
+        // Non-GGUF file
+        let txt_path = create_test_file(tmp.path(), "notes.gguf", b"NOT_A_GGUF_HEADER");
+        assert!(validate_lora_gguf_path(&txt_path).is_err());
+
+        // Valid GGUF file
+        let valid_path = create_test_file(tmp.path(), "valid_lora.gguf", b"GGUF\x03\x00\x00\x00");
+        let size = validate_lora_gguf_path(&valid_path).expect("must accept valid GGUF");
+        assert_eq!(size, 8);
+    }
+
+    #[tokio::test]
+    async fn test_lora_crud_lifecycle_and_hot_swap_loading() {
+        let db_dir = tempdir().expect("db tempdir");
+        let lora_dir = tempdir().expect("lora tempdir");
+
+        let db = Arc::new(DatabaseManager::init(db_dir.path().to_path_buf()).expect("db init"));
+        let supervisor = Arc::new(
+            LlamaSidecarSupervisor::new(LlamaServerConfig::default(), None)
+                .expect("supervisor init"),
+        );
+        let dispatcher = ModelHotSwapDispatcher::new(supervisor.clone(), db);
+
+        let lora1_path =
+            create_test_file(lora_dir.path(), "dialogues.gguf", b"GGUF\x03\x00\x00\x00");
+        let lora2_path = create_test_file(lora_dir.path(), "tools.gguf", b"GGUF\x03\x00\x00\x00");
+        let lora3_path = create_test_file(lora_dir.path(), "removed.gguf", b"GGUF\x03\x00\x00\x00");
+
+        // Attach to non-existent model fails
+        assert!(dispatcher
+            .attach_lora_adapter("non-existent-model", None, &lora1_path, 1.0)
+            .is_err());
+
+        // Attach 3 adapters to default seeded model
+        let a1 = dispatcher
+            .attach_lora_adapter(
+                "qwen2.5-coder-7b",
+                Some("Диалоги".to_string()),
+                &lora1_path,
+                0.6,
+            )
+            .expect("attach lora1");
+        let a2 = dispatcher
+            .attach_lora_adapter("qwen2.5-coder-7b", None, &lora2_path, 0.4)
+            .expect("attach lora2");
+        let a3 = dispatcher
+            .attach_lora_adapter("qwen2.5-coder-7b", None, &lora3_path, 1.0)
+            .expect("attach lora3");
+
+        assert_eq!(a1.display_name, "Диалоги");
+        assert_eq!(a2.display_name, "tools");
+        assert_eq!(a1.sort_order, 0);
+        assert_eq!(a2.sort_order, 1);
+        assert_eq!(a3.sort_order, 2);
+
+        // List returns all 3 in sort order
+        let list = dispatcher
+            .list_model_loras("qwen2.5-coder-7b")
+            .expect("list loras");
+        assert_eq!(list.len(), 3);
+
+        // Update a1 scale and disable a2
+        let updated_a1 = dispatcher
+            .update_lora_adapter(&a1.id, Some(0.85), None)
+            .expect("update a1 scale");
+        assert!((updated_a1.scale - 0.85).abs() < 1e-6);
+        assert!(updated_a1.is_enabled);
+
+        let updated_a2 = dispatcher
+            .update_lora_adapter(&a2.id, None, Some(false))
+            .expect("disable a2");
+        assert!(!updated_a2.is_enabled);
+
+        // Soft-delete a3
+        dispatcher
+            .remove_lora_adapter(&a3.id)
+            .expect("soft delete a3");
+        assert!(
+            dispatcher.remove_lora_adapter(&a3.id).is_err(),
+            "Double remove must fail"
+        );
+
+        let after_delete = dispatcher
+            .list_model_loras("qwen2.5-coder-7b")
+            .expect("list after delete");
+        assert_eq!(after_delete.len(), 2);
+
+        // Execute hot-swap: only enabled & non-deleted adapter (a1) must be loaded
+        dispatcher
+            .execute_hot_swap("qwen2.5-coder-7b", |_| {})
+            .await
+            .expect("hot swap with lora");
+
+        let status = supervisor.get_status().await;
+        assert_eq!(status.active_loras.len(), 1);
+        assert_eq!(status.active_loras[0].path, lora1_path);
+        assert!((status.active_loras[0].scale - 0.85).abs() < 1e-6);
     }
 }

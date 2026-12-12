@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RegisteredModel } from '../../core/ipc/types';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
@@ -56,6 +57,8 @@ describe('ModelRegistryManager', () => {
       swapDurationMs: null,
       error: null,
       isInitialized: true,
+      lorasByModel: {},
+      fetchModelLoras: vi.fn().mockResolvedValue(undefined),
     });
   });
 
@@ -112,5 +115,128 @@ describe('ModelRegistryManager', () => {
 
     fireEvent.click(backBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('expands ModelLoraSection for active model and toggles LoRA section for other models', () => {
+    render(<ModelRegistryManager />);
+
+    expect(screen.getByText('Подключённые LoRA-адаптеры (.gguf)')).toBeDefined();
+
+    const loraToggle14b = screen.getByRole('button', {
+      name: 'Настроить LoRA-адаптеры для Qwen 2.5 Coder 14B Instruct',
+    });
+    fireEvent.click(loraToggle14b);
+
+    expect(
+      screen.getByRole('region', {
+        name: 'LoRA-адаптеры для модели Qwen 2.5 Coder 14B Instruct',
+      }),
+    ).toBeDefined();
+  });
+
+  it('renders prominent Прикрепить LoRA (.gguf) button in header and disables when empty or swapping', () => {
+    const { rerender } = render(<ModelRegistryManager />);
+
+    const headerAttachBtn = screen.getByTestId('model-hub-attach-lora-btn') as HTMLButtonElement;
+    expect(headerAttachBtn.textContent).toContain('Прикрепить LoRA (.gguf)');
+    expect(headerAttachBtn.disabled).toBe(false);
+
+    act(() => {
+      useModelRegistryStore.setState({ models: [], activeModel: null });
+    });
+    rerender(<ModelRegistryManager />);
+    expect((screen.getByTestId('model-hub-attach-lora-btn') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    act(() => {
+      useModelRegistryStore.setState({
+        models: mockModels,
+        activeModel: mockModels[0],
+        isSwapping: true,
+      });
+    });
+    rerender(<ModelRegistryManager />);
+    expect((screen.getByTestId('model-hub-attach-lora-btn') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it('expands active model LoRA section and triggers file picker when clicking header Прикрепить LoRA (.gguf) while collapsed', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(['C:/models/loras/qwythos_adapter.gguf']);
+    const attachSpy = vi.fn().mockResolvedValue(null);
+    useModelRegistryStore.setState({ attachLoraAdapter: attachSpy });
+
+    render(<ModelRegistryManager />);
+
+    // Collapse the auto-expanded active model row first
+    const activeToggle = screen.getByRole('button', {
+      name: 'Настроить LoRA-адаптеры для Qwen 2.5 Coder 7B Instruct',
+    });
+    fireEvent.click(activeToggle);
+    expect(
+      screen.queryByRole('region', {
+        name: 'LoRA-адаптеры для модели Qwen 2.5 Coder 7B Instruct',
+      }),
+    ).toBeNull();
+
+    // Click prominent header button
+    fireEvent.click(screen.getByTestId('model-hub-attach-lora-btn'));
+
+    expect(
+      screen.getByRole('region', {
+        name: 'LoRA-адаптеры для модели Qwen 2.5 Coder 7B Instruct',
+      }),
+    ).toBeDefined();
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_files');
+    });
+    await waitFor(() => {
+      expect(attachSpy).toHaveBeenCalledWith({
+        modelId: 'qwen2.5-coder-7b',
+        loraGgufPath: 'C:/models/loras/qwythos_adapter.gguf',
+        scale: 1.0,
+      });
+    });
+  });
+
+  it('auto-expands ModelLoraSection after async fetchModels populates models and respects manual collapse', async () => {
+    const fetchModelsMock = vi.fn().mockImplementation(async () => {
+      useModelRegistryStore.setState({
+        models: mockModels,
+        activeModel: mockModels[0],
+        isInitialized: true,
+      });
+    });
+
+    useModelRegistryStore.setState({
+      models: [],
+      activeModel: null,
+      isInitialized: false,
+      fetchModels: fetchModelsMock,
+    });
+
+    render(<ModelRegistryManager />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('region', {
+          name: 'LoRA-адаптеры для модели Qwen 2.5 Coder 7B Instruct',
+        }),
+      ).toBeDefined();
+    });
+
+    // Manually collapse and verify it stays collapsed
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Настроить LoRA-адаптеры для Qwen 2.5 Coder 7B Instruct',
+      }),
+    );
+    expect(
+      screen.queryByRole('region', {
+        name: 'LoRA-адаптеры для модели Qwen 2.5 Coder 7B Instruct',
+      }),
+    ).toBeNull();
   });
 });

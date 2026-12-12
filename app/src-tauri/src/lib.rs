@@ -77,9 +77,11 @@ use commands::inference::{
 use commands::inline_agent::{
     cmd_inline_abort_generation, cmd_inline_resolve_context_files, cmd_inline_start_generation,
 };
+use commands::lora::{cmd_convert_lora_safetensors_to_gguf, cmd_inspect_peft_lora};
 use commands::models::{
-    cmd_delete_registered_model, cmd_get_registered_models, cmd_switch_active_model,
-    cmd_unload_active_model,
+    cmd_apply_lora_hot_swap, cmd_attach_lora_adapter, cmd_delete_registered_model,
+    cmd_get_registered_models, cmd_list_model_loras, cmd_remove_lora_adapter,
+    cmd_switch_active_model, cmd_unload_active_model, cmd_update_lora_adapter,
 };
 use commands::palette::{
     cmd_palette_get_available_commands, cmd_palette_get_symbols, cmd_palette_search_checkpoints,
@@ -266,6 +268,13 @@ pub fn run() {
             cmd_switch_active_model,
             cmd_unload_active_model,
             cmd_delete_registered_model,
+            cmd_list_model_loras,
+            cmd_attach_lora_adapter,
+            cmd_update_lora_adapter,
+            cmd_remove_lora_adapter,
+            cmd_apply_lora_hot_swap,
+            cmd_inspect_peft_lora,
+            cmd_convert_lora_safetensors_to_gguf,
             cmd_welcome_get_recent_projects,
             cmd_welcome_toggle_pin,
             cmd_welcome_remove_recent,
