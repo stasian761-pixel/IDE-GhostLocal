@@ -77,6 +77,8 @@ flowchart LR
 24. **`perf-profiler`**: Профилирование производительности UI и системного ядра: 60 FPS, задержка IPC $\le 16$ мс, VRAM $\le 7500$ МБ, RAM $\le 450$ МБ. Команды: `/perf-check`, `/profile`.
 25. **`dead-code-detector`**: Обнаружение мертвого кода, неиспользуемых экспортов, типов и зависимостей (`knip`, cargo clippy). Команды: `/dead-code`, `/knip`.
 26. **`reviewer`**: Независимый аудит качества кода: запуск субагента-ревьюера (или декомпозиция на подзадачи для больших объемов), проверка безопасности (NFR Security), оптимизация DRY (Правило 07), 100% покрытие тестами (Zero Untested Code) и синхронизация с документацией. Команды: `/reviewer`, `/review`.
+27. **`qwen-agent-sync`**: Адаптация и компиляция скиллов проекта под локальную модель Qwen 2.5 Coder (7B/14B/32B, KV-cache-safe Kernel Prompt, 1-строчный роутер, GBNF-грамматика и токен-бюджет RX 580). Команды: `/qwen-agent-sync`, `/qwen-sync`.
+28. **`deploy-qwen-sync`**: Единая slash-команда внедрения под ключ `qwen-agent-sync` и сборки runtime-бандла `.agents/qwen-runtime/` для `llama-server`. Команды: `/deploy-qwen-sync`.
 
 ---
 

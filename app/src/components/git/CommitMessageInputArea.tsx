@@ -147,7 +147,7 @@ export const CommitMessageInputArea: React.FC<CommitMessageInputAreaProps> = ({ 
             type="text"
             value={commitHint}
             onChange={(e) => setCommitHint(e.target.value)}
-            placeholder="Контекст или задача (например, #SCR-09 login fix)..."
+            placeholder="Контекст или задача (например, #123 login fix)..."
             aria-label="Подсказка контекста для AI коммита"
             disabled={isLoading || isGeneratingCommit}
             className="w-full bg-[#0e141c] border border-[#222f3e] rounded px-2 py-1 text-xs text-[#e2e8f0] placeholder-[#64748b] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#5bf0b8]"

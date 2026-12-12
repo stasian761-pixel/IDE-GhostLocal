@@ -1,6 +1,6 @@
 # TASK-040: Каталог автономных оффлайн-шаблонов проектов (tar.zst), конфигуратор параметров проекта, валидатор файловой системы и резолвер коллизий путей Win32
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 5)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 5 — `TASK-040.1..2` REVIEW PASSED)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-13: Project Wizard](file:///k:/New%20project%20IDE/docs/Screens/SCR-13-project-wizard.md), [SCR-01: Welcome Screen](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md), [SCR-02: Main Workspace](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-04: Checkpoint History](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md)  
 > **Связанные фичи:**  
@@ -258,12 +258,12 @@ fn test_offline_template_unpacking_speed() {
 - `test_full_template_deployment_offline()`: Проверка распаковки шаблона без доступа к внешним серверам и создание стартовых файлов.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Отрисовка каталога 8 автономных шаблонов занимает $\le 50$ мс.
-- [ ] **AC-2:** Распаковка выбранного шаблона на SSD занимает $\le 200$ мс без сетевых запросов (100% Offline-First).
-- [ ] **AC-3:** Зарезервированные имена Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`) строго блокируются валидатором.
-- [ ] **AC-4:** Обнаружение существующей непустой папки активирует предупреждение коллизии и предлагает автоматический суффикс `-2`.
-- [ ] **AC-5:** Каждый шаблон содержит преднастроенные тесты (Vitest / pytest / cargo test) и smoke-тест по принципу Zero Untested Code.
-- [ ] **AC-6:** В распакованном проекте автоматически создаются флаги интеграций Road Map 3.0 (Git, адаптивная память, чекпоинт).
+- [x] **AC-1:** Отрисовка каталога 8 автономных шаблонов занимает $\le 50$ мс.
+- [x] **AC-2:** Распаковка выбранного шаблона на SSD занимает $\le 200$ мс без сетевых запросов (100% Offline-First).
+- [x] **AC-3:** Зарезервированные имена Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`) строго блокируются валидатором.
+- [x] **AC-4:** Обнаружение существующей непустой папки активирует предупреждение коллизии и предлагает автоматический суффикс `-2`.
+- [x] **AC-5:** Каждый шаблон содержит преднастроенные тесты (Vitest / pytest / cargo test) и smoke-тест по принципу Zero Untested Code.
+- [x] **AC-6:** В распакованном проекте автоматически создаются флаги интеграций Road Map 3.0 (Git, адаптивная память, чекпоинт).
 
 ### 5.4. Требования к Evidence Ledger
 - **Команды запуска тестов:**
@@ -277,8 +277,8 @@ fn test_offline_template_unpacking_speed() {
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Фичи [FEAT-SCR13-023](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR13-023-offline-project-templates-engine/README.md) и [FEAT-SCR13-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR13-024-project-configurator-path-collision-resolver/README.md) полностью закрыты.
-- [ ] В дистрибутив интегрированы 8 оффлайн-шаблонов `tar.zst` с настроенными средами тестирования.
-- [ ] Реализован нативный Win32 валидатор путей с детектором коллизий и авто-суффиксом.
-- [ ] Реализован потоковый распаковщик с защитой от Zip-бомб и Path Traversal.
-- [ ] Все модульные и интеграционные тесты пройдены успешно.
+- [x] Фичи [FEAT-SCR13-023](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR13-023-offline-project-templates-engine/README.md) и [FEAT-SCR13-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR13-024-project-configurator-path-collision-resolver/README.md) полностью закрыты.
+- [x] В дистрибутив интегрированы 8 оффлайн-шаблонов `tar.zst` с настроенными средами тестирования.
+- [x] Реализован нативный Win32 валидатор путей с детектором коллизий и авто-суффиксом.
+- [x] Реализован потоковый распаковщик с защитой от Zip-бомб и Path Traversal.
+- [x] Все модульные и интеграционные тесты пройдены успешно.

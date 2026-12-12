@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AirGappedStatusDto, HardwareStatusDto, RecentProjectDto } from '../../core/ipc/types';
 import { useAppStore } from '../../stores/appStore';
+import { useProjectWizardStore } from '../../stores/projectWizardStore';
 import { useWelcomeStore } from '../../stores/welcomeStore';
 import { WelcomeScreen } from './WelcomeScreen';
 
@@ -165,14 +166,23 @@ describe('WelcomeScreen Component (TASK-011 / SCR-01)', () => {
     expect(useAppStore.getState().currentScreen).toBe('workspace');
   });
 
-  it('switches to wizard screen on create template button click', () => {
+  it('opens Project Wizard modal on new project button click and switches to hardware wizard on settings click', () => {
+    useProjectWizardStore.getState().reset();
     render(<WelcomeScreen />);
 
-    const wizardButton = screen.getByRole('button', {
-      name: /мастер настройки оборудования и создание проекта/i,
+    const newProjectButton = screen.getByRole('button', {
+      name: /новый проект \(ctrl\+shift\+n\)/i,
     });
     act(() => {
-      fireEvent.click(wizardButton);
+      fireEvent.click(newProjectButton);
+    });
+    expect(useProjectWizardStore.getState().isOpen).toBe(true);
+
+    const hardwareWizardButton = screen.getByRole('button', {
+      name: /настройки среды и оборудования/i,
+    });
+    act(() => {
+      fireEvent.click(hardwareWizardButton);
     });
 
     expect(useAppStore.getState().currentScreen).toBe('wizard');

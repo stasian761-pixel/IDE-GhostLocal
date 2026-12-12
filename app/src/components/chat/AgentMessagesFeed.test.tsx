@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentMessage } from '../../core/ipc/types';
 import { useChatStore } from '../../stores/chatStore';
-import { AgentMessagesFeed } from './AgentMessagesFeed';
+import { AgentMessagesFeed, sanitizeToolTagsForDisplay } from './AgentMessagesFeed';
 
 describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
   beforeEach(() => {
@@ -14,7 +14,7 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
   it('renders empty feed placeholder when messages array is empty', () => {
     render(<AgentMessagesFeed messages={[]} />);
 
-    expect(screen.getByText(/Автономный конвейер субагентов/i)).toBeInTheDocument();
+    expect(screen.getByText(/Локальный AI-ассистент/i)).toBeInTheDocument();
     expect(screen.getByText(/@file — контекст файла/i)).toBeInTheDocument();
   });
 
@@ -193,5 +193,162 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     const sideTab = openTabs.find((t) => t.tabType === 'side-question');
     expect(sideTab).toBeDefined();
     expect(sideTab?.initialQuote).toBe('cargo test --test customizations_test');
+  });
+
+  it('sanitizeToolTagsForDisplay strips raw <write_file> tags (standard, attribute, and unclosed) from chat', () => {
+    const rawWithBackendSummary = [
+      'Принято. Скилл готов.',
+      '<write_file path="K:\\test-git\\skill-creator.md" content="# Skill\nOnly markdown',
+      '\n---\n**Выполненные действия в проекте:**\n- ✅ Создан файл `skill-creator.md` (120 байт)',
+    ].join('\n');
+
+    const cleaned = sanitizeToolTagsForDisplay(rawWithBackendSummary);
+    expect(cleaned).not.toContain('<write_file');
+    expect(cleaned).not.toContain('content="# Skill');
+    expect(cleaned).toContain('Принято. Скилл готов.');
+    expect(cleaned).toContain('Создан файл `skill-creator.md`');
+
+    const streamingRaw = 'Создаю файл:\n<write_file path="skill.md">\n# Заголовок';
+    const cleanedStreaming = sanitizeToolTagsForDisplay(streamingRaw);
+    expect(cleanedStreaming).not.toContain('<write_file');
+    expect(cleanedStreaming).toContain('skill.md');
+
+    const editRaw =
+      'Обновляю код:\n<edit_file path="src/app.ts">\n<<<SEARCH\nconst a = 1;\n===\nconst a = 2;\n>>>REPLACE\n</edit_file>';
+    const cleanedEdit = sanitizeToolTagsForDisplay(editRaw);
+    expect(cleanedEdit).not.toContain('<edit_file');
+    expect(cleanedEdit).not.toContain('<<<SEARCH');
+    expect(cleanedEdit).toContain('app.ts');
+  });
+
+  it('collapses orphan </think> prefix thoughts into Размышления агента spoiler', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'msg-orphan-think',
+        sessionId: 's-6',
+        role: 'assistant',
+        content: 'Скрытые размышления без открывающего тега.\n</think>\nГотово, файл создан!',
+        timestamp: 8000,
+      },
+    ];
+
+    render(<AgentMessagesFeed messages={messages} />);
+    expect(screen.getByText('Размышления агента')).toBeInTheDocument();
+    expect(screen.getByText('Готово, файл создан!')).toBeInTheDocument();
+    expect(screen.queryByText(/<\/think>/)).not.toBeInTheDocument();
+  });
+
+  it('splits on the LAST </think> even when model quotes <think>...</think> inside thoughts', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'msg-nested-think',
+        sessionId: 's-7',
+        role: 'assistant',
+        content:
+          '<think>Следую правилу `<think>...</think>` на русском.\nТеперь даю чистый ответ.\n</think>\nПривет! С чего начнём?',
+        timestamp: 9000,
+      },
+    ];
+
+    render(<AgentMessagesFeed messages={messages} />);
+    expect(screen.getByText('Размышления агента')).toBeInTheDocument();
+    expect(screen.getByText('Привет! С чего начнём?')).toBeInTheDocument();
+    expect(screen.queryByText(/Теперь даю чистый ответ/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/<\/think>/)).not.toBeInTheDocument();
+  });
+
+  it('renders user prompt Copy, Rewind, timestamp, and checkpoint navigation rail', () => {
+    const now = Date.now();
+    const messages: AgentMessage[] = [
+      {
+        id: 'u1',
+        sessionId: 's-cp',
+        role: 'user',
+        content: 'Первый запрос',
+        timestamp: now - 120_000,
+      },
+      {
+        id: 'a1',
+        sessionId: 's-cp',
+        role: 'assistant',
+        content: 'Первый ответ',
+        timestamp: now - 115_000,
+      },
+      {
+        id: 'u2',
+        sessionId: 's-cp',
+        role: 'user',
+        content: '> [Цитата: важный фрагмент] Второй запрос',
+        timestamp: now - 10_000,
+        attachments: [
+          { id: 'att-1', type: 'file', path: 'K:\\test-git\\prompt.md', name: 'prompt.md' },
+        ],
+      },
+      {
+        id: 'a2',
+        sessionId: 's-cp',
+        role: 'assistant',
+        content: 'Второй ответ',
+        timestamp: now - 5_000,
+      },
+    ];
+    useChatStore.setState({
+      currentSessionId: 's-cp',
+      messages,
+      attachedContext: [],
+      activeQuotes: [],
+    });
+
+    render(<AgentMessagesFeed messages={messages} />);
+    expect(screen.getByLabelText('Навигация по контрольным точкам диалога')).toBeInTheDocument();
+    expect(screen.getByText('2м назад')).toBeInTheDocument();
+    expect(screen.getAllByLabelText('Копировать промпт')).toHaveLength(2);
+
+    const rewindButtons = screen.getAllByLabelText('Откатить до этого шага');
+    expect(rewindButtons).toHaveLength(2);
+    fireEvent.click(rewindButtons[1]);
+
+    expect(useChatStore.getState().messages).toHaveLength(2);
+    expect(useChatStore.getState().draftRewindPrompt).toBe('Второй запрос');
+    expect(useChatStore.getState().attachedContext).toHaveLength(1);
+    expect(useChatStore.getState().attachedContext[0].name).toBe('prompt.md');
+    expect(useChatStore.getState().activeQuotes).toHaveLength(1);
+    expect(useChatStore.getState().activeQuotes[0].snippetText).toBe('важный фрагмент');
+  });
+
+  it('renders slash commands and quotes as styled inline chips and strips <move_file> tags', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'u-chips',
+        sessionId: 's-chips',
+        role: 'user',
+        content:
+          'Давай /skill-creator > [Цитата: Список технологий с версиями под конкретные вводные] сделаем стек',
+        timestamp: Date.now(),
+      },
+      {
+        id: 'a-chips',
+        sessionId: 's-chips',
+        role: 'assistant',
+        content:
+          '<move_file path="SKILLS/README.md" to_path="SKILLS/Stack.md" />\nФайл успешно переименован.',
+        timestamp: Date.now(),
+      },
+    ];
+
+    render(<AgentMessagesFeed messages={messages} />);
+    const cmdChip = screen.getByTestId('chat-command-chip');
+    expect(cmdChip).toHaveTextContent('<>');
+    expect(cmdChip).toHaveTextContent('skill-creator');
+
+    const quoteChip = screen.getByTestId('chat-quote-chip');
+    expect(quoteChip).toHaveTextContent('“');
+    expect(quoteChip).toHaveAttribute(
+      'title',
+      'Список технологий с версиями под конкретные вводные',
+    );
+
+    expect(screen.getByText('Файл успешно переименован.')).toBeInTheDocument();
+    expect(screen.queryByText(/<move_file/)).not.toBeInTheDocument();
   });
 });

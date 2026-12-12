@@ -2,6 +2,7 @@ import { AlertTriangle, Shield, X, Zap } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useMemo, useRef } from 'react';
 import { useAppStore } from '../../stores/appStore';
+import { useProjectWizardStore } from '../../stores/projectWizardStore';
 import { selectFilteredProjects, useWelcomeStore } from '../../stores/welcomeStore';
 import { HardwareStatusWidget } from '../welcome/HardwareStatusWidget';
 import { QuickActionsPanel } from '../welcome/QuickActionsPanel';
@@ -23,6 +24,7 @@ export const WelcomeScreen: React.FC = () => {
   const resetError = useWelcomeStore((state) => state.resetError);
 
   const loadInitialData = useWelcomeStore((state) => state.loadInitialData);
+  const refreshHardwareStatus = useWelcomeStore((state) => state.refreshHardwareStatus);
   const togglePin = useWelcomeStore((state) => state.togglePin);
   const removeRecent = useWelcomeStore((state) => state.removeRecent);
   const openFolderDialog = useWelcomeStore((state) => state.openFolderDialog);
@@ -37,7 +39,11 @@ export const WelcomeScreen: React.FC = () => {
 
   useEffect(() => {
     void loadInitialData();
-  }, [loadInitialData]);
+    const timer = window.setInterval(() => {
+      void refreshHardwareStatus();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [loadInitialData, refreshHardwareStatus]);
 
   // Global hotkeys: Ctrl+O to open folder, Ctrl+F to focus search input
   useEffect(() => {
@@ -150,6 +156,7 @@ export const WelcomeScreen: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
           <QuickActionsPanel
             onOpenFolder={() => void handleOpenFolder()}
+            onCreateProject={() => void useProjectWizardStore.getState().openWizard()}
             onOpenWizard={() => setCurrentScreen('wizard')}
           />
           <RecentProjectsList

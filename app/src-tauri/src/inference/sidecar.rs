@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -13,6 +16,87 @@ use crate::supervisor::job_object::Win32JobSupervisor;
 pub struct LoraAdapterConfig {
     pub path: String,
     pub scale: f32,
+}
+
+/// Returns the expected default folder path where the user can place `llama-server.exe`.
+pub fn default_expected_binary_hint() -> String {
+    let bin_name = if cfg!(target_os = "windows") {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            return PathBuf::from(appdata)
+                .join("LocalGhost")
+                .join("bin")
+                .join(bin_name)
+                .to_string_lossy()
+                .to_string();
+        }
+    }
+    format!("bin/{bin_name}")
+}
+
+/// Resolves the `llama-server` executable across configured, app-local, dev, and PATH locations.
+pub fn resolve_llama_server_binary(configured_path: &str) -> Option<PathBuf> {
+    let trimmed = configured_path.trim();
+    if !trimmed.is_empty() {
+        let direct = PathBuf::from(trimmed);
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+
+    let bin_name = if cfg!(target_os = "windows") {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for _ in 0..5 {
+            let Some(dir) = cur else {
+                break;
+            };
+            candidates.push(dir.join("bin").join(bin_name));
+            candidates.push(dir.join(bin_name));
+            cur = dir.parent();
+        }
+    }
+
+    for env_key in ["APPDATA", "LOCALAPPDATA"] {
+        if let Ok(base) = std::env::var(env_key) {
+            if !base.trim().is_empty() {
+                candidates.push(
+                    PathBuf::from(base)
+                        .join("LocalGhost")
+                        .join("bin")
+                        .join(bin_name),
+                );
+            }
+        }
+    }
+
+    candidates.push(PathBuf::from("bin").join(bin_name));
+    candidates.push(PathBuf::from("src-tauri").join("bin").join(bin_name));
+
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
 }
 
 /// Configuration for the llama-server.exe Vulkan 1.3 sidecar on AMD Radeon RX 580 (8GB).
@@ -31,6 +115,8 @@ pub struct LlamaServerConfig {
     pub cache_type_v: String,
     #[serde(default)]
     pub lora_adapters: Vec<LoraAdapterConfig>,
+    #[serde(default)]
+    pub lora_path: Option<String>,
 }
 
 impl Default for LlamaServerConfig {
@@ -47,13 +133,60 @@ impl Default for LlamaServerConfig {
             cache_type_k: "q8_0".into(),
             cache_type_v: "q8_0".into(),
             lora_adapters: Vec::new(),
+            lora_path: None,
         }
     }
 }
 
+/// Runtime capabilities supported by the installed `llama-server` binary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LlamaServerCapabilities {
+    pub supports_cache_ram: bool,
+    pub supports_reasoning_format: bool,
+    pub supports_spec_type: bool,
+}
+
+/// Parses `llama-server --help` output to determine supported optimization flags.
+pub fn parse_capabilities_from_help(help_text: &str) -> LlamaServerCapabilities {
+    LlamaServerCapabilities {
+        supports_cache_ram: help_text.contains("--cache-ram"),
+        supports_reasoning_format: help_text.contains("--reasoning-format"),
+        supports_spec_type: help_text.contains("--spec-type"),
+    }
+}
+
+/// Probes `llama-server --help` to safely detect supported flags without crashing older builds.
+pub async fn detect_binary_capabilities(bin_path: &std::path::Path) -> LlamaServerCapabilities {
+    let mut cmd = Command::new(bin_path);
+    cmd.arg("--help")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+
+    match tokio::time::timeout(Duration::from_secs(3), cmd.output()).await {
+        Ok(Ok(output)) => {
+            let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
+            combined.push('\n');
+            combined.push_str(&String::from_utf8_lossy(&output.stderr));
+            parse_capabilities_from_help(&combined)
+        }
+        _ => LlamaServerCapabilities::default(),
+    }
+}
+
 impl LlamaServerConfig {
-    /// Formats command-line arguments for llama-server.exe
+    /// Formats base command-line arguments for llama-server.exe (safe defaults).
     pub fn build_args(&self) -> Vec<String> {
+        self.build_args_with_capabilities(&LlamaServerCapabilities::default())
+    }
+
+    /// Formats command-line arguments for llama-server.exe with detected binary capabilities.
+    /// Keeps RX 580 8GB safe invariants (`-fa auto`, `-np 1`, `-ub 256`, `q8_0` KV-cache).
+    pub fn build_args_with_capabilities(&self, caps: &LlamaServerCapabilities) -> Vec<String> {
         let mut args = vec![
             "-m".to_string(),
             self.model_path.clone(),
@@ -65,8 +198,14 @@ impl LlamaServerConfig {
             self.n_gpu_layers.to_string(),
             "-c".to_string(),
             self.ctx_size.to_string(),
+            "-np".to_string(),
+            "1".to_string(),
             "-b".to_string(),
             self.batch_size.to_string(),
+            "-ub".to_string(),
+            "256".to_string(),
+            "-fa".to_string(),
+            "auto".to_string(),
             "-t".to_string(),
             self.threads.to_string(),
             "--cache-type-k".to_string(),
@@ -74,12 +213,30 @@ impl LlamaServerConfig {
             "--cache-type-v".to_string(),
             self.cache_type_v.clone(),
             "--cont-batching".to_string(),
-            "--no-mmap".to_string(),
         ];
 
+        if caps.supports_cache_ram {
+            args.push("--cache-ram".to_string());
+            args.push("4096".to_string());
+        }
+        if caps.supports_reasoning_format {
+            args.push("--reasoning-format".to_string());
+            args.push("deepseek".to_string());
+        }
+        if caps.supports_spec_type {
+            args.push("--spec-type".to_string());
+            args.push("ngram-simple".to_string());
+        }
         for adapter in &self.lora_adapters {
             args.push("--lora-scaled".to_string());
             args.push(format!("{}:{:.2}", adapter.path, adapter.scale));
+        }
+        if let Some(ref lora) = self.lora_path {
+            let trimmed = lora.trim();
+            if !trimmed.is_empty() && !self.lora_adapters.iter().any(|a| a.path == trimmed) {
+                args.push("--lora".to_string());
+                args.push(trimmed.to_string());
+            }
         }
 
         args
@@ -104,6 +261,7 @@ pub struct LlamaSidecarStatus {
 pub struct LlamaSidecarSupervisor {
     config: Mutex<LlamaServerConfig>,
     child_process: Arc<Mutex<Option<Child>>>,
+    last_stderr: Arc<Mutex<VecDeque<String>>>,
     is_running: Arc<AtomicBool>,
     job_supervisor: Option<Arc<Win32JobSupervisor>>,
     client: reqwest::Client,
@@ -116,13 +274,14 @@ impl LlamaSidecarSupervisor {
         job_supervisor: Option<Arc<Win32JobSupervisor>>,
     ) -> Result<Self, String> {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(2))
             .build()
             .map_err(|e| format!("Failed to create reqwest client: {e}"))?;
 
         Ok(Self {
             config: Mutex::new(config),
             child_process: Arc::new(Mutex::new(None)),
+            last_stderr: Arc::new(Mutex::new(VecDeque::with_capacity(25))),
             is_running: Arc::new(AtomicBool::new(false)),
             job_supervisor,
             client,
@@ -132,6 +291,23 @@ impl LlamaSidecarSupervisor {
     /// Returns current configuration.
     pub async fn get_config(&self) -> LlamaServerConfig {
         self.config.lock().await.clone()
+    }
+
+    /// Returns the OpenAI-compatible chat completions URL for the active sidecar configuration.
+    pub async fn endpoint_url(&self) -> String {
+        let cfg = self.config.lock().await;
+        format!("http://{}:{}/v1/chat/completions", cfg.host, cfg.port)
+    }
+
+    /// Resolves the live `(host, port)` pair (using active sidecar or probing loopback fallback).
+    pub async fn resolve_live_host_port(&self) -> (String, u16) {
+        let cfg = self.config.lock().await.clone();
+        if self.is_running() {
+            return (cfg.host, cfg.port);
+        }
+        self.probe_live_endpoint()
+            .await
+            .unwrap_or((cfg.host, cfg.port))
     }
 
     /// Returns current status snapshot.
@@ -161,10 +337,22 @@ impl LlamaSidecarSupervisor {
         // Terminate any existing instance first
         self.terminate_sidecar().await?;
 
-        let args = config.build_args();
-        let mut cmd = Command::new(&config.binary_path);
+        let resolved_bin = resolve_llama_server_binary(&config.binary_path).ok_or_else(|| {
+            format!(
+                "Бинарник llama-server не найден ('{}'). Поместите его в {}",
+                config.binary_path,
+                default_expected_binary_hint()
+            )
+        })?;
+
+        let caps = detect_binary_capabilities(&resolved_bin).await;
+        let args = config.build_args_with_capabilities(&caps);
+        let mut cmd = Command::new(&resolved_bin);
+        if let Some(bin_dir) = resolved_bin.parent() {
+            cmd.current_dir(bin_dir);
+        }
         cmd.args(&args)
-            .stdout(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
 
         #[cfg(target_os = "windows")]
@@ -173,12 +361,36 @@ impl LlamaSidecarSupervisor {
             cmd.creation_flags(0x08000000);
         }
 
-        let child = cmd.spawn().map_err(|e| {
+        let mut child = cmd.spawn().map_err(|e| {
             format!(
                 "Failed to execute sidecar binary '{}': {e}",
-                config.binary_path
+                resolved_bin.display()
             )
         })?;
+
+        // Drain stderr in background to prevent Windows 4KB pipe buffer deadlock
+        // and retain the tail for instant crash diagnostics.
+        {
+            let mut log_buf = self.last_stderr.lock().await;
+            log_buf.clear();
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let log_buf = Arc::clone(&self.last_stderr);
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim().to_string();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let mut guard = log_buf.lock().await;
+                    if guard.len() >= 25 {
+                        guard.pop_front();
+                    }
+                    guard.push_back(trimmed);
+                }
+            });
+        }
 
         // Assign child process handle to Win32 JobObject
         if let Some(ref supervisor) = self.job_supervisor {
@@ -194,8 +406,9 @@ impl LlamaSidecarSupervisor {
         }
         self.is_running.store(true, Ordering::SeqCst);
 
-        // Await server readiness
-        if let Err(e) = self.wait_for_health(Duration::from_secs(15)).await {
+        // Await server readiness (cold 8GB+ GGUF read from HDD/SSD can take up to 90s;
+        // premature process exits fail immediately via try_wait() inside wait_for_health).
+        if let Err(e) = self.wait_for_health(Duration::from_secs(90)).await {
             self.terminate_sidecar().await?;
             return Err(e);
         }
@@ -203,13 +416,48 @@ impl LlamaSidecarSupervisor {
         Ok(())
     }
 
-    /// Polls `/health` endpoint until success or timeout.
+    /// Formats the recent stderr tail for concise error reporting.
+    async fn format_stderr_tail(&self, max_lines: usize) -> String {
+        let guard = self.last_stderr.lock().await;
+        let skip = guard.len().saturating_sub(max_lines);
+        guard
+            .iter()
+            .skip(skip)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    /// Polls `/health` endpoint until success, premature process exit, or timeout.
     pub async fn wait_for_health(&self, timeout: Duration) -> Result<(), String> {
         let config = self.config.lock().await.clone();
         let url = format!("http://{}:{}/health", config.host, config.port);
         let start = std::time::Instant::now();
 
         while start.elapsed() < timeout {
+            // Fail fast if llama-server exited prematurely (e.g. Vulkan OOM or invalid flag)
+            let exited_status = {
+                let mut lock = self.child_process.lock().await;
+                if let Some(child) = lock.as_mut() {
+                    child.try_wait().ok().flatten()
+                } else {
+                    None
+                }
+            };
+            if let Some(status) = exited_status {
+                // Give stderr drainer a moment to flush final error lines
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let tail = self.format_stderr_tail(5).await;
+                let detail = if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {tail}")
+                };
+                return Err(format!(
+                    "Процесс llama-server завершился аварийно (код: {status}){detail}"
+                ));
+            }
+
             if let Ok(res) = self.client.get(&url).send().await {
                 if res.status().is_success() {
                     if let Ok(body) = res.text().await {
@@ -222,8 +470,14 @@ impl LlamaSidecarSupervisor {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
 
+        let tail = self.format_stderr_tail(3).await;
+        let detail = if tail.is_empty() {
+            String::new()
+        } else {
+            format!(" (последний лог: {tail})")
+        };
         Err(format!(
-            "Health check timeout ({:.1}s) for {url}",
+            "Health check timeout ({:.1}s) for {url}{detail}",
             timeout.as_secs_f64()
         ))
     }
@@ -263,6 +517,32 @@ impl LlamaSidecarSupervisor {
             *cfg_lock = new_config;
         }
         self.spawn_sidecar().await
+    }
+
+    /// Probes whether an OpenAI-compatible local inference server is responding on the configured
+    /// port (default 11434) or standard `llama-server` fallback port (8080).
+    pub async fn probe_live_endpoint(&self) -> Option<(String, u16)> {
+        let cfg = self.config.lock().await.clone();
+        let mut endpoints = vec![(cfg.host.clone(), cfg.port)];
+        if cfg.port != 8080 {
+            endpoints.push(("127.0.0.1".to_string(), 8080));
+        }
+        let probe_client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(800))
+            .build()
+            .ok()?;
+
+        for (host, port) in endpoints {
+            for path in ["/health", "/v1/models"] {
+                let url = format!("http://{host}:{port}{path}");
+                if let Ok(resp) = probe_client.get(&url).send().await {
+                    if resp.status().is_success() {
+                        return Some((host, port));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Safely terminates the running sidecar process.
@@ -351,5 +631,76 @@ mod tests {
         assert_eq!(status.active_loras.len(), 1);
         assert_eq!(status.active_loras[0].path, "loras/custom.gguf");
         assert!((status.active_loras[0].scale - 1.2).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_resolve_llama_server_binary_finds_existing_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake_bin = dir.path().join("llama-server.exe");
+        std::fs::write(&fake_bin, b"stub").expect("write stub bin");
+
+        let resolved = resolve_llama_server_binary(&fake_bin.to_string_lossy());
+        assert_eq!(resolved, Some(fake_bin));
+    }
+
+    #[test]
+    fn test_default_expected_binary_hint_is_non_empty() {
+        let hint = default_expected_binary_hint();
+        assert!(hint.contains("llama-server"));
+    }
+
+    #[test]
+    fn test_build_args_includes_single_slot_and_flash_attention() {
+        let cfg = LlamaServerConfig::default();
+        let args = cfg.build_args();
+        assert!(args.windows(2).any(|w| w == ["-np", "1"]));
+        assert!(args.windows(2).any(|w| w == ["-ub", "256"]));
+        assert!(args.windows(2).any(|w| w == ["-fa", "auto"]));
+        assert!(!args.iter().any(|a| a == "--cache-ram"));
+        assert!(!args.iter().any(|a| a == "--spec-type"));
+    }
+
+    #[test]
+    fn test_parse_capabilities_from_help_detects_all_flags() {
+        let help = "  --cache-ram N\n  --reasoning-format FORMAT\n  --spec-type TYPE\n";
+        let caps = parse_capabilities_from_help(help);
+        assert!(caps.supports_cache_ram);
+        assert!(caps.supports_reasoning_format);
+        assert!(caps.supports_spec_type);
+
+        let old_help = "  --host HOST\n  --port PORT\n";
+        let old_caps = parse_capabilities_from_help(old_help);
+        assert!(!old_caps.supports_cache_ram);
+        assert!(!old_caps.supports_reasoning_format);
+        assert!(!old_caps.supports_spec_type);
+    }
+
+    #[test]
+    fn test_build_args_with_capabilities_appends_supported_flags() {
+        let cfg = LlamaServerConfig::default();
+        let caps = LlamaServerCapabilities {
+            supports_cache_ram: true,
+            supports_reasoning_format: true,
+            supports_spec_type: true,
+        };
+        let args = cfg.build_args_with_capabilities(&caps);
+        assert!(args.windows(2).any(|w| w == ["--cache-ram", "4096"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--reasoning-format", "deepseek"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--spec-type", "ngram-simple"]));
+        assert!(args.windows(2).any(|w| w == ["-fa", "auto"]));
+        assert!(args.windows(2).any(|w| w == ["-np", "1"]));
+
+        let cfg_lora = LlamaServerConfig {
+            lora_path: Some("models/qwythos-antigravity-lora.gguf".to_string()),
+            ..Default::default()
+        };
+        let args_lora = cfg_lora.build_args_with_capabilities(&caps);
+        assert!(args_lora
+            .windows(2)
+            .any(|w| w == ["--lora", "models/qwythos-antigravity-lora.gguf"]));
     }
 }

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  CloudDownload,
   Cpu,
   HardDrive,
   Layers,
@@ -16,8 +17,10 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { RegisteredModel } from '../../core/ipc/types';
+import { useModelHubStore } from '../../stores/modelHubStore';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
 import { ModelLoraSection } from './ModelLoraSection';
+import { ModelRecommendationsPanel } from './ModelRecommendationsPanel';
 
 export interface ModelRegistryManagerProps {
   onClose?: () => void;
@@ -102,6 +105,11 @@ export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onCl
     await deleteModel(modelId);
   };
 
+  const handleOpenModelHubLocal = () => {
+    onClose?.();
+    void useModelHubStore.getState().openModelHub('local');
+  };
+
   const steps = [
     { step: 1, label: 'Остановка сессии и сброс VRAM', percent: 25 },
     { step: 2, label: 'Выделение пула Vulkan Host Memory', percent: 50 },
@@ -146,8 +154,8 @@ export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onCl
               </h2>
             </div>
             <p className="text-xs text-slate-400">
-              Горячая смена активной нейросети в видеопамяти AMD Radeon RX 580 (8GB) за $\le 4.0$ с
-              без перезапуска IDE
+              Горячая смена активной нейросети в видеопамяти AMD Radeon RX 580 (8GB) за ≤ 4.0 с без
+              перезапуска IDE
             </p>
           </div>
         </div>
@@ -165,6 +173,16 @@ export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onCl
             <span>Прикрепить LoRA (.gguf)</span>
           </button>
 
+          <button
+            type="button"
+            onClick={handleOpenModelHubLocal}
+            aria-label="Model Hub / Загрузить .gguf с диска"
+            title="Model Hub / Загрузить .gguf с диска"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--primary)]/40 bg-[var(--muted)] text-[var(--primary)] hover:bg-[var(--primary)]/15 hover:text-[var(--foreground)] active:scale-95 transition-all cursor-pointer text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+          >
+            <CloudDownload className="h-4 w-4 shrink-0" />
+            <span>Model Hub / Загрузить .gguf с диска</span>
+          </button>
           {activeModel && (
             <div className="flex items-center gap-3 bg-[#131E2C] border border-[#5BF0B8]/40 px-3.5 py-1.5 rounded-lg">
               <span className="flex h-2.5 w-2.5 relative">
@@ -456,6 +474,9 @@ export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onCl
           </table>
         </div>
       </div>
+
+      {/* Hardware-Aware Hugging Face Model Recommendations */}
+      <ModelRecommendationsPanel onOpenDownloads={onClose} />
 
       {/* Delete Confirmation Modal */}
       {confirmDeleteId && (

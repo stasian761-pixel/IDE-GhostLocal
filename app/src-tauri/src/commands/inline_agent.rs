@@ -11,11 +11,38 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use uuid::Uuid;
 
+use crate::commands::git_staging::resolve_path_buf;
+use crate::inference::sidecar::LlamaSidecarSupervisor;
+
 static INLINE_CANCELLATIONS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const MAX_CONTEXT_CHARS: usize = 1500;
 const MAX_FILE_SNIPPET_BYTES: u64 = 64 * 1024; // 64 KB
+
+pub const INLINE_SYSTEM_PROMPT: &str = "\
+Ты — высокоточный инлайн-ассистент разработчика в LocalGhost IDE.\n\
+Твоя задача — вернуть ИСКЛЮЧИТЕЛЬНО готовый код для замены или вставки строго по инструкции пользователя.\n\
+Запрещено: здороваться, объяснять код, выводить размышления или оборачивать ответ в markdown-блоки, если выделен чистый код. Сохраняй исходные отступы и стиль.";
+
+fn slice_tail_chars(input: &str, max_chars: usize) -> &str {
+    let total = input.chars().count();
+    if total <= max_chars {
+        return input;
+    }
+    let skip = total - max_chars;
+    match input.char_indices().nth(skip) {
+        Some((byte_idx, _)) => &input[byte_idx..],
+        None => input,
+    }
+}
+
+fn slice_head_chars(input: &str, max_chars: usize) -> &str {
+    match input.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &input[..byte_idx],
+        None => input,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,23 +77,13 @@ pub struct ContextFileSnippet {
     pub size_bytes: u64,
 }
 
-/// Formats the prompt in Qwen 2.5 Coder Instruct style with prefix/suffix context.
+/// Formats the clean user prompt with UTF-8 safe prefix/suffix context (no manual ChatML tokens).
 pub fn format_inline_prompt(
     req: &InlinePromptRequest,
     context_snippets: &[ContextFileSnippet],
 ) -> String {
-    let prefix = if req.prefix_context.len() > MAX_CONTEXT_CHARS {
-        let start = req.prefix_context.len() - MAX_CONTEXT_CHARS;
-        &req.prefix_context[start..]
-    } else {
-        &req.prefix_context
-    };
-
-    let suffix = if req.suffix_context.len() > MAX_CONTEXT_CHARS {
-        &req.suffix_context[..MAX_CONTEXT_CHARS]
-    } else {
-        &req.suffix_context
-    };
+    let prefix = slice_tail_chars(&req.prefix_context, MAX_CONTEXT_CHARS);
+    let suffix = slice_head_chars(&req.suffix_context, MAX_CONTEXT_CHARS);
 
     let mut files_context = String::new();
     for snip in context_snippets {
@@ -83,13 +100,7 @@ pub fn format_inline_prompt(
     };
 
     format!(
-        "<|im_start|>system\n\
-Ты — высокоточный инлайн-ассистент разработчика в LocalGhost IDE.\n\
-Твоя задача — вернуть ИСКЛЮЧИТЕЛЬНО готовый код для замены или вставки строго по инструкции пользователя.\n\
-Запрещено: здороваться, объяснять код, вставлять приветствия или оборачивать ответ в markdown-блоки, если выделен чистый код. Сохраняй исходные отступы и стиль.\n\
-<|im_end|>\n\
-<|im_start|>user\n\
-[Окружающий контекст файла ({})]:\n\
+        "[Окружающий контекст файла ({})]:\n\
 --- PREFIX ---\n\
 {}\n\
 --- END PREFIX ---\n\
@@ -101,11 +112,29 @@ pub fn format_inline_prompt(
 {}\n\
 Инструкция: {}\n\
 Код для изменения:\n\
-{}\n\
-<|im_end|>\n\
-<|im_start|>assistant\n",
+{}",
         req.file_path, prefix, suffix, files_context, req.user_prompt, code_block
     )
+}
+
+/// Builds the OpenAI-compatible payload for Reactive Mode (`Ctrl+K`) with thinking disabled.
+pub fn build_inline_request_body(
+    formatted_user_prompt: &str,
+    payload: &InlinePromptRequest,
+) -> serde_json::Value {
+    serde_json::json!({
+        "messages": [
+            {"role": "system", "content": INLINE_SYSTEM_PROMPT},
+            {"role": "user", "content": formatted_user_prompt}
+        ],
+        "max_tokens": payload.max_tokens.unwrap_or(2048),
+        "temperature": payload.temperature.unwrap_or(0.1),
+        "cache_prompt": true,
+        "chat_template_kwargs": {
+            "enable_thinking": false
+        },
+        "stream": true
+    })
 }
 
 /// Resolves a single context file safely with Path Traversal protection.
@@ -195,7 +224,8 @@ pub async fn cmd_inline_abort_generation(session_id: String) -> Result<bool, Str
 
 #[tauri::command]
 pub async fn cmd_inline_start_generation(
-    _app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle,
+    supervisor: tauri::State<'_, Arc<LlamaSidecarSupervisor>>,
     payload: InlinePromptRequest,
     channel: Channel<InlineStreamChunk>,
 ) -> Result<String, String> {
@@ -207,10 +237,22 @@ pub async fn cmd_inline_start_generation(
         map.insert(session_id.clone(), cancel_flag.clone());
     }
 
+    let (host, port) = supervisor.resolve_live_host_port().await;
+    let endpoint_url = format!("http://{host}:{port}/v1/chat/completions");
+    let project_root = resolve_path_buf(payload.project_id.clone(), Some(&app_handle));
+
     let sid = session_id.clone();
 
     tokio::spawn(async move {
-        run_generation_loop(sid.clone(), payload, cancel_flag, channel).await;
+        run_generation_loop(
+            sid.clone(),
+            endpoint_url,
+            project_root,
+            payload,
+            cancel_flag,
+            channel,
+        )
+        .await;
         INLINE_CANCELLATIONS.lock().remove(&sid);
     });
 
@@ -219,24 +261,24 @@ pub async fn cmd_inline_start_generation(
 
 async fn run_generation_loop(
     _session_id: String,
+    endpoint_url: String,
+    project_root: PathBuf,
     payload: InlinePromptRequest,
     cancel_flag: Arc<AtomicBool>,
     channel: Channel<InlineStreamChunk>,
 ) {
-    let formatted_prompt = format_inline_prompt(&payload, &[]);
+    let mut context_snippets = Vec::new();
+    for mention in &payload.mentioned_files {
+        if let Ok(Some(snippet)) = resolve_single_context_file(&project_root, mention) {
+            context_snippets.push(snippet);
+        }
+    }
+
+    let formatted_prompt = format_inline_prompt(&payload, &context_snippets);
     let client = reqwest::Client::new();
-    let url = "http://127.0.0.1:8080/v1/chat/completions";
+    let body = build_inline_request_body(&formatted_prompt, &payload);
 
-    let body = serde_json::json!({
-        "messages": [
-            {"role": "user", "content": formatted_prompt}
-        ],
-        "max_tokens": payload.max_tokens.unwrap_or(2048),
-        "temperature": payload.temperature.unwrap_or(0.2),
-        "stream": true
-    });
-
-    let resp_res = client.post(url).json(&body).send().await;
+    let resp_res = client.post(&endpoint_url).json(&body).send().await;
 
     match resp_res {
         Ok(resp) if resp.status().is_success() => {
@@ -457,5 +499,49 @@ pub fn generate_fallback_code(req: &InlinePromptRequest) -> Vec<String> {
             "  return true;".to_string(),
             "}".to_string(),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_request() -> InlinePromptRequest {
+        InlinePromptRequest {
+            project_id: None,
+            file_path: "src/app.ts".to_string(),
+            user_prompt: "добавь валидацию".to_string(),
+            selected_code: "const x = 1;".to_string(),
+            prefix_context: "привет ".repeat(400),
+            suffix_context: "мир ".repeat(500),
+            mentioned_files: vec!["src/utils.ts".to_string()],
+            max_tokens: Some(512),
+            temperature: None,
+        }
+    }
+
+    #[test]
+    fn test_format_inline_prompt_has_no_raw_chatml_tokens_and_handles_cyrillic() {
+        let req = sample_request();
+        let prompt = format_inline_prompt(&req, &[]);
+        assert!(!prompt.contains("<|im_start|>"));
+        assert!(!prompt.contains("<|im_end|>"));
+        assert!(prompt.contains("добавь валидацию"));
+        assert!(prompt.contains("const x = 1;"));
+    }
+
+    #[test]
+    fn test_build_inline_request_body_uses_reactive_dual_mode() {
+        let req = sample_request();
+        let formatted = format_inline_prompt(&req, &[]);
+        let body = build_inline_request_body(&formatted, &req);
+
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][1]["role"], "user");
+        assert_eq!(body["cache_prompt"], true);
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(body["stream"], true);
+        let temp = body["temperature"].as_f64().unwrap_or(1.0);
+        assert!((temp - 0.1).abs() < 0.01);
     }
 }

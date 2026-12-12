@@ -27,6 +27,182 @@ pub struct CustomizationsRegistry {
     pub plugins_count: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct ResolvedCustomization {
+    pub command: String,
+    pub name: String,
+    pub kind: String,
+    pub content: String,
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}\n... [обрезано для экономии контекста]")
+    } else {
+        head
+    }
+}
+
+/// Locates a compiled `.agents/qwen-runtime/profiles/<skill>.qwen.md` profile if deployed.
+pub fn find_compiled_qwen_profile(skill_name: &str, project_path: Option<&str>) -> Option<PathBuf> {
+    let file_name = format!("{skill_name}.qwen.md");
+    if let Some(proj) = project_path {
+        let candidate = Path::new(proj)
+            .join(".agents")
+            .join("qwen-runtime")
+            .join("profiles")
+            .join(&file_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(ide_root) = find_ide_root() {
+        let candidate = ide_root
+            .join(".agents")
+            .join("qwen-runtime")
+            .join("profiles")
+            .join(&file_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Resolves any `/skill`, `/subagent`, or `@rules` invoked in a user prompt
+/// by loading the real `.md` / `SKILL.md` instructions from disk.
+pub async fn resolve_invoked_customizations(
+    prompt: &str,
+    project_path: Option<&str>,
+) -> Vec<ResolvedCustomization> {
+    let mut slash_tokens: Vec<String> = Vec::new();
+    for word in prompt.split_whitespace() {
+        let trimmed = word.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | '.' | '!' | '?' | ':' | ';' | '(' | ')' | '"' | '\''
+            )
+        });
+        if let Some(cmd) = trimmed.strip_prefix('/') {
+            if !cmd.is_empty()
+                && cmd
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                slash_tokens.push(cmd.to_ascii_lowercase());
+            }
+        }
+    }
+    let lower_prompt = prompt.to_ascii_lowercase();
+    let wants_rules = lower_prompt.contains("@rules");
+    let mut specific_rule_queries: Vec<String> = Vec::new();
+    for word in lower_prompt.split_whitespace() {
+        if let Some(rest) = word.strip_prefix("@rules:") {
+            let cleaned =
+                rest.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+            if !cleaned.is_empty() {
+                specific_rule_queries.push(cleaned.to_string());
+            }
+        }
+    }
+    if slash_tokens.is_empty() && !wants_rules {
+        return Vec::new();
+    }
+
+    let Ok(registry) = cmd_customizations_list(project_path.map(ToString::to_string)).await else {
+        return Vec::new();
+    };
+
+    const MAX_TOTAL_CUSTOMIZATION_CHARS: usize = 3600;
+    const MAX_PER_SKILL_CHARS: usize = 2200;
+    const MAX_PER_RULE_CHARS: usize = 800;
+
+    let mut resolved = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+    let mut total_chars = 0usize;
+
+    let all_items = registry
+        .skills_and_rules
+        .iter()
+        .chain(registry.custom_agents.iter());
+
+    for token in &slash_tokens {
+        if total_chars >= MAX_TOTAL_CUSTOMIZATION_CHARS {
+            break;
+        }
+        let cmd_with_slash = format!("/{token}");
+        for item in all_items.clone() {
+            let item_cmd = item.command.to_ascii_lowercase();
+            let item_name = item.name.to_ascii_lowercase();
+            if item_cmd == cmd_with_slash || item_name == *token {
+                if seen_paths.insert(item.path.clone()) {
+                    // Prefer compiled token-budget-safe Qwen profile if available
+                    let compiled_profile = find_compiled_qwen_profile(&item.name, project_path);
+                    let content_opt = compiled_profile
+                        .and_then(|p| fs::read_to_string(p).ok())
+                        .or_else(|| fs::read_to_string(&item.path).ok());
+                    if let Some(raw) = content_opt {
+                        let remaining = MAX_TOTAL_CUSTOMIZATION_CHARS.saturating_sub(total_chars);
+                        let cap = MAX_PER_SKILL_CHARS.min(remaining);
+                        if cap >= 200 {
+                            let content = truncate_chars(&raw, cap);
+                            total_chars += content.chars().count();
+                            resolved.push(ResolvedCustomization {
+                                command: item.command.clone(),
+                                name: item.name.clone(),
+                                kind: item.kind.clone(),
+                                content,
+                            });
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    if wants_rules {
+        let mut added_rules = 0usize;
+        for item in registry
+            .skills_and_rules
+            .iter()
+            .filter(|i| i.kind == "rule")
+        {
+            if added_rules >= 3 || total_chars >= MAX_TOTAL_CUSTOMIZATION_CHARS {
+                break;
+            }
+            let matches_specific = specific_rule_queries.is_empty()
+                || specific_rule_queries
+                    .iter()
+                    .any(|q| item.name.to_ascii_lowercase().contains(q));
+            if !matches_specific {
+                continue;
+            }
+            if seen_paths.insert(item.path.clone()) {
+                if let Ok(raw) = fs::read_to_string(&item.path) {
+                    let remaining = MAX_TOTAL_CUSTOMIZATION_CHARS.saturating_sub(total_chars);
+                    let cap = MAX_PER_RULE_CHARS.min(remaining);
+                    if cap >= 200 {
+                        let content = truncate_chars(&raw, cap);
+                        total_chars += content.chars().count();
+                        resolved.push(ResolvedCustomization {
+                            command: "@rules:".to_string(),
+                            name: item.name.clone(),
+                            kind: "rule".to_string(),
+                            content,
+                        });
+                        added_rules += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    resolved
+}
+
 /// Helper to parse YAML frontmatter from a markdown string
 fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>) {
     let mut name = None;
@@ -241,7 +417,7 @@ fn scan_agents_dir(agents_dir: &Path, items: &mut Vec<CustomizationItem>) {
 }
 
 /// Locates the base LocalGhost IDE root containing core Rules and Subagents
-fn find_ide_root() -> Option<PathBuf> {
+pub fn find_ide_root() -> Option<PathBuf> {
     // 1. Direct path in development
     let dev_root = PathBuf::from(r"k:\New project IDE");
     if dev_root.exists() && dev_root.join("Rules").exists() {

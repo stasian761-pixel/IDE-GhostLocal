@@ -173,8 +173,12 @@ impl HardwareAuditEngine {
             || name_lower.contains("rx 590")
             || name_lower.contains("polaris");
 
-        // Reserve 450 MB for DWM/desktop compositor overhead
-        let vram_free_mb = vram_total_mb.saturating_sub(450);
+        // Query real live GPU dedicated VRAM usage via Windows PDH (`\GPU Adapter Memory(*)\Dedicated Usage`).
+        // Fallback to 450 MB DWM baseline only when PDH is unavailable (non-Windows / headless CI).
+        let vram_used_mb = Self::query_windows_gpu_vram_used_mb()
+            .unwrap_or(450)
+            .min(vram_total_mb);
+        let vram_free_mb = vram_total_mb.saturating_sub(vram_used_mb);
 
         GpuAuditInfo {
             name,
@@ -185,6 +189,101 @@ impl HardwareAuditEngine {
             has_vulkan,
             vulkan_api_version,
             is_target_polaris,
+        }
+    }
+
+    /// Queries real-time dedicated GPU VRAM usage (in MB) via Windows PDH Performance Counters.
+    /// Reads `\GPU Adapter Memory(*)\Dedicated Usage` in-process (< 1 ms, zero child processes).
+    pub fn query_windows_gpu_vram_used_mb() -> Option<u64> {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::System::Performance::{
+                PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+                PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W,
+                PDH_FMT_LARGE, PDH_MORE_DATA,
+            };
+
+            let mut query: isize = 0;
+            let status = unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) };
+            if status != 0 || query == 0 {
+                return None;
+            }
+
+            let counter_path: Vec<u16> = "\\GPU Adapter Memory(*)\\Dedicated Usage\0"
+                .encode_utf16()
+                .collect();
+            let mut counter: isize = 0;
+            let add_status =
+                unsafe { PdhAddEnglishCounterW(query, counter_path.as_ptr(), 0, &mut counter) };
+            if add_status != 0 || counter == 0 {
+                unsafe {
+                    PdhCloseQuery(query);
+                }
+                return None;
+            }
+
+            let collect_status = unsafe { PdhCollectQueryData(query) };
+            if collect_status != 0 {
+                unsafe {
+                    PdhCloseQuery(query);
+                }
+                return None;
+            }
+
+            let mut buf_size: u32 = 0;
+            let mut item_count: u32 = 0;
+            let size_status = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    counter,
+                    PDH_FMT_LARGE,
+                    &mut buf_size,
+                    &mut item_count,
+                    std::ptr::null_mut(),
+                )
+            };
+
+            let mut max_bytes: u64 = 0;
+            if (size_status == PDH_MORE_DATA || size_status == 0) && buf_size > 0 {
+                let item_size = std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+                let vec_len = (buf_size as usize).div_ceil(item_size).max(1);
+                let mut buffer: Vec<PDH_FMT_COUNTERVALUE_ITEM_W> =
+                    vec![unsafe { std::mem::zeroed() }; vec_len];
+
+                let read_status = unsafe {
+                    PdhGetFormattedCounterArrayW(
+                        counter,
+                        PDH_FMT_LARGE,
+                        &mut buf_size,
+                        &mut item_count,
+                        buffer.as_mut_ptr(),
+                    )
+                };
+                if read_status == 0 {
+                    let count = (item_count as usize).min(buffer.len());
+                    for item in &buffer[..count] {
+                        if item.FmtValue.CStatus == 0 {
+                            let val = unsafe { item.FmtValue.Anonymous.largeValue };
+                            if val > 0 {
+                                max_bytes = max_bytes.max(val as u64);
+                            }
+                        }
+                    }
+                }
+            }
+
+            unsafe {
+                PdhCloseQuery(query);
+            }
+
+            if max_bytes > 0 {
+                Some(max_bytes / (1024 * 1024))
+            } else {
+                None
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            None
         }
     }
 

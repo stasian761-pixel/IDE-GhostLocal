@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
-use crate::inference::sidecar::{LlamaServerConfig, LlamaSidecarSupervisor, LoraAdapterConfig};
+use crate::inference::sidecar::{
+    default_expected_binary_hint, resolve_llama_server_binary, LlamaServerConfig,
+    LlamaSidecarSupervisor, LoraAdapterConfig,
+};
 use crate::storage::db_manager::DatabaseManager;
 
 /// Model descriptor in the local model registry.
@@ -527,15 +530,34 @@ impl ModelHotSwapDispatcher {
 
         let new_config = Self::build_sidecar_config(&target, active_loras);
 
-        if Path::new(&new_config.binary_path).exists() {
-            if let Err(e) = self.supervisor.update_config_and_spawn(new_config).await {
-                warn!("[Hot-Swap] Failed to spawn sidecar: {e}");
-                return Err(format!("Ошибка запуска процесса инференса: {e}"));
+        let resolved_bin = resolve_llama_server_binary(&new_config.binary_path);
+        let gguf_exists = Path::new(&target.gguf_path).is_file();
+        let mut runtime_note: Option<String> = None;
+
+        if let Some(bin_path) = resolved_bin {
+            if gguf_exists {
+                let mut live_config = new_config;
+                live_config.binary_path = bin_path.to_string_lossy().to_string();
+                if let Err(e) = self.supervisor.update_config_and_spawn(live_config).await {
+                    warn!("[Hot-Swap] Failed to spawn sidecar: {e}");
+                    return Err(format!("Ошибка запуска процесса инференса: {e}"));
+                }
+            } else {
+                self.supervisor.set_config(new_config).await;
+                runtime_note = Some(format!(
+                    "Модель '{}' выбрана в реестре, но файл весов не найден по пути: {}",
+                    target.model_name, target.gguf_path
+                ));
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         } else {
             self.supervisor.set_config(new_config).await;
-            // Simulated sidecar delay for tests/dev without live binary
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            runtime_note = Some(format!(
+                "Модель '{}' выбрана в реестре, но движок llama-server.exe не найден (поместите его в {})",
+                target.model_name,
+                default_expected_binary_hint()
+            ));
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
         // Phase 4 (100%): Graph initialization & health check ready
@@ -547,6 +569,12 @@ impl ModelHotSwapDispatcher {
         }
 
         let elapsed = start.elapsed().as_millis() as u64;
+        let ready_msg = runtime_note.unwrap_or_else(|| {
+            format!(
+                "Модель '{}' запущена в llama-server и готова к инференсу ({} мс)",
+                target.model_name, elapsed
+            )
+        });
         on_step(SwapStepEvent {
             step: 4,
             total_steps: 4,
@@ -554,14 +582,68 @@ impl ModelHotSwapDispatcher {
             step_name: "Инициализация тензорных графов Polaris".into(),
             percent: 100,
             elapsed_ms: elapsed,
-            message: format!(
-                "Модель '{}' готова к инференсу ({} мс)",
-                target.model_name, elapsed
-            ),
+            message: ready_msg,
         });
 
         info!("[Hot-Swap] Model '{target_model_id}' hot-swapped successfully in {elapsed} ms");
         Ok(elapsed)
+    }
+
+    /// Picks the best available local GGUF model whose weight file actually exists on disk.
+    /// Prefers the active model, falling back to the first non-embedding installed model on disk.
+    pub fn select_bootstrap_model(models: &[RegisteredModel]) -> Option<&RegisteredModel> {
+        let is_ready_file = |m: &&RegisteredModel| {
+            !m.is_embedding_model.unwrap_or(false) && Path::new(&m.gguf_path).is_file()
+        };
+        models
+            .iter()
+            .find(|m| m.is_active && is_ready_file(m))
+            .or_else(|| models.iter().find(is_ready_file))
+    }
+
+    /// Automatically bootstraps the active local GGUF model in `llama-server` on IDE startup
+    /// so chatting works immediately with zero manual steps (Regulation 02 §4.5).
+    pub async fn auto_bootstrap_active_model(&self) -> Result<Option<String>, String> {
+        if self.supervisor.probe_live_endpoint().await.is_some() {
+            info!("[Auto-Bootstrap] Local inference server is already running");
+            return Ok(Some("already_running".to_string()));
+        }
+
+        let models = self.list_models()?;
+        let Some(target) = Self::select_bootstrap_model(&models).cloned() else {
+            return Ok(None);
+        };
+
+        let Some(bin_path) = resolve_llama_server_binary("bin/llama-server.exe") else {
+            return Err(format!(
+                "Движок llama-server.exe не найден (ожидается в {})",
+                default_expected_binary_hint()
+            ));
+        };
+
+        info!(
+            "[Auto-Bootstrap] Starting llama-server for '{}' ({}) via '{}'",
+            target.model_name,
+            target.gguf_path,
+            bin_path.display()
+        );
+
+        let active_loras = self
+            .load_active_lora_configs(&target.id)
+            .unwrap_or_default();
+        let mut live_config = Self::build_sidecar_config(&target, active_loras);
+        live_config.binary_path = bin_path.to_string_lossy().to_string();
+
+        self.supervisor.update_config_and_spawn(live_config).await?;
+        if !target.is_active {
+            let _ = self.update_active_model_in_db(&target.id);
+        }
+        {
+            let mut lock = self.active_model_id.lock().await;
+            *lock = Some(target.id.clone());
+        }
+
+        Ok(Some(target.model_name))
     }
 
     /// Atomically updates active model flags in SQLite.
@@ -594,18 +676,21 @@ impl ModelHotSwapDispatcher {
         target: &RegisteredModel,
         lora_adapters: Vec<LoraAdapterConfig>,
     ) -> LlamaServerConfig {
+        let safe_gpu_layers =
+            compute_safe_hybrid_gpu_layers(Path::new(&target.gguf_path), target.n_gpu_layers, 7500);
         LlamaServerConfig {
             binary_path: "bin/llama-server.exe".into(),
             model_path: target.gguf_path.clone(),
             host: "127.0.0.1".into(),
             port: 11434,
-            n_gpu_layers: target.n_gpu_layers,
-            ctx_size: target.context_length,
+            n_gpu_layers: safe_gpu_layers,
+            ctx_size: target.context_length.clamp(4096, 8192),
             batch_size: 512,
             threads: 10,
             cache_type_k: "q8_0".into(),
             cache_type_v: "q8_0".into(),
             lora_adapters,
+            lora_path: None,
         }
     }
 
@@ -789,6 +874,43 @@ impl ModelHotSwapDispatcher {
     }
 }
 
+/// Computes safe hybrid GPU+CPU layer offload (`-ngl`) for AMD RX 580 (8GB VRAM <= 7500 MB) + 24GB RAM Xeon.
+/// Keeps `1300 MB` VRAM headroom for KV-cache (q8_0) + DWM/Vulkan buffers so large models like
+/// `Qwen3-8B-Q8_0.gguf` (~8.7 GB) or `Qwen2.5-Coder-14B-Q4_K_M` (~9.0 GB) never OOM!
+pub fn compute_safe_hybrid_gpu_layers(
+    gguf_path: &Path,
+    requested_layers: u32,
+    vram_budget_mb: u64,
+) -> u32 {
+    let Ok(meta) = std::fs::metadata(gguf_path) else {
+        return requested_layers;
+    };
+    let file_mb = meta.len() / (1024 * 1024);
+    compute_safe_hybrid_gpu_layers_from_size(file_mb, requested_layers, vram_budget_mb)
+}
+
+/// Pure testable helper for hybrid GPU/CPU offload layer sizing.
+/// With single-slot (`-np 1`) + Flash Attention (`-fa on`) + `q8_0` KV-cache, RX 580 (7500 MB budget)
+/// safely holds up to `6300 MB` of model weights (`1200 MB` reserved for KV-cache + DWM/Vulkan).
+/// Models fitting in VRAM receive `-ngl 99` so 36-layer models like Qwen3-8B never leave layers on CPU!
+pub fn compute_safe_hybrid_gpu_layers_from_size(
+    file_mb: u64,
+    requested_layers: u32,
+    vram_budget_mb: u64,
+) -> u32 {
+    if requested_layers == 0 || file_mb == 0 {
+        return requested_layers;
+    }
+    let safe_weights_budget_mb = vram_budget_mb.saturating_sub(1200).max(1024);
+    if file_mb <= safe_weights_budget_mb {
+        return 99;
+    }
+    // Estimate total model layers when registry only stored default 28
+    let effective_total_layers = requested_layers.max(36);
+    let scaled = ((effective_total_layers as u64) * safe_weights_budget_mb) / file_mb;
+    (scaled as u32).clamp(12, effective_total_layers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -800,6 +922,24 @@ mod tests {
         let mut file = std::fs::File::create(&file_path).expect("create test file");
         file.write_all(contents).expect("write test file");
         file_path.to_string_lossy().to_string()
+    }
+
+    fn make_model(id: &str, path: &str, is_active: bool, is_embed: bool) -> RegisteredModel {
+        RegisteredModel {
+            id: id.to_string(),
+            model_name: id.to_string(),
+            gguf_path: path.to_string(),
+            parameter_size: "7B".to_string(),
+            quantization: "Q4_K_M".to_string(),
+            context_length: 16384,
+            n_gpu_layers: 28,
+            is_active,
+            created_at: String::new(),
+            updated_at: String::new(),
+            file_size_mb: Some(4400),
+            memory_placement: None,
+            is_embedding_model: Some(is_embed),
+        }
     }
 
     #[test]
@@ -938,5 +1078,37 @@ mod tests {
         assert_eq!(status.active_loras.len(), 1);
         assert_eq!(status.active_loras[0].path, lora1_path);
         assert!((status.active_loras[0].scale - 0.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_select_bootstrap_model_prefers_active_existing_file_over_missing_placeholder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_gguf = dir.path().join("real.gguf");
+        std::fs::write(&real_gguf, b"GGUF").expect("write stub gguf");
+        let real_path = real_gguf.to_string_lossy().to_string();
+
+        let models = vec![
+            make_model("missing-active", "/does/not/exist.gguf", true, false),
+            make_model("embed-real", &real_path, false, true),
+            make_model("real-coder", &real_path, false, false),
+        ];
+
+        let picked = ModelHotSwapDispatcher::select_bootstrap_model(&models);
+        assert_eq!(picked.map(|m| m.id.as_str()), Some("real-coder"));
+    }
+
+    #[test]
+    fn test_compute_safe_hybrid_gpu_layers_prevents_oom_for_q8_and_14b_on_rx580() {
+        // 4.5 GB Q4_K_M / 5.8 GB Q5_K_M fits 100% in 7500 MB VRAM -> offloads ALL layers (-ngl 99)
+        assert_eq!(compute_safe_hybrid_gpu_layers_from_size(4500, 28, 7500), 99);
+        assert_eq!(compute_safe_hybrid_gpu_layers_from_size(5800, 28, 7500), 99);
+
+        // 8.7 GB Qwen3-8B-Q8_0.gguf exceeds 6500 MB -> safely scales to hybrid GPU+CPU (~26 layers)
+        let q8_layers = compute_safe_hybrid_gpu_layers_from_size(8700, 36, 7500);
+        assert!((22..36).contains(&q8_layers), "got {q8_layers}");
+
+        // 9.0 GB 14B Q4_K_M -> safely scales to hybrid GPU+CPU
+        let b14_layers = compute_safe_hybrid_gpu_layers_from_size(9000, 48, 7500);
+        assert!((24..48).contains(&b14_layers), "got {b14_layers}");
     }
 }

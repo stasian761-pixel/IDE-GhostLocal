@@ -260,8 +260,197 @@ pub fn apply_global_migrations(conn: &mut Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("Error applying global migrations: {e}"))?;
 
+    apply_global_v2_migration(&tx)?;
+    apply_global_v3_migration(&tx)?;
+    apply_global_v4_migration(&tx)?;
+    apply_global_v5_migration(&tx)?;
+
     tx.commit()
         .map_err(|e| format!("Failed to commit global migration transaction: {e}"))?;
+    Ok(())
+}
+
+/// Safely executes an ALTER TABLE ADD COLUMN statement, ignoring only duplicate column errors.
+fn add_column_if_missing(tx: &rusqlite::Transaction<'_>, sql: &str) -> Result<(), String> {
+    match tx.execute(sql, []) {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            let msg = err.to_string().to_lowercase();
+            if msg.contains("duplicate column name") {
+                Ok(())
+            } else {
+                Err(format!("Failed executing migration SQL '{sql}': {err}"))
+            }
+        }
+    }
+}
+
+/// Applies incremental v2 schema migration for the global database (app_state.db).
+/// Idempotent: safe to re-run on already migrated databases.
+fn apply_global_v2_migration(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    let alter_statements = [
+        "ALTER TABLE custom_keybindings ADD COLUMN when_clause TEXT",
+        "ALTER TABLE model_registry ADD COLUMN file_size_bytes INTEGER",
+        "ALTER TABLE model_registry ADD COLUMN architecture TEXT",
+        "ALTER TABLE model_registry ADD COLUMN block_count INTEGER",
+        "ALTER TABLE model_registry ADD COLUMN sha256 TEXT",
+        "ALTER TABLE model_registry ADD COLUMN vram_usage_mb INTEGER",
+    ];
+
+    for sql in alter_statements {
+        add_column_if_missing(tx, sql)?;
+    }
+
+    tx.execute_batch(
+        "
+        -- 18. network_audit_log (v2)
+        CREATE TABLE IF NOT EXISTS network_audit_log (
+            id TEXT PRIMARY KEY,
+            domain TEXT NOT NULL,
+            profile TEXT NOT NULL,
+            action TEXT NOT NULL,
+            allowed INTEGER NOT NULL DEFAULT 0,
+            reason TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- 19. app_credentials (v2)
+        CREATE TABLE IF NOT EXISTS app_credentials (
+            id TEXT PRIMARY KEY,
+            service_name TEXT NOT NULL,
+            account_key TEXT NOT NULL,
+            encrypted_blob BLOB NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        INSERT OR IGNORE INTO schema_migrations (version) VALUES (2);
+        ",
+    )
+    .map_err(|e| format!("Error applying global v2 migration: {e}"))?;
+
+    Ok(())
+}
+
+/// Applies incremental v3 schema migration for the global database (app_state.db).
+/// Safely rebuilds `download_tasks` with extended status CHECK constraint and metadata columns,
+/// adds `downloaded_bytes` to `download_chunks`, and creates the task lookup index.
+fn apply_global_v3_migration(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    let already_applied: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 3)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("Failed to check schema_migrations v3: {e}"))?;
+
+    if already_applied {
+        return Ok(());
+    }
+
+    tx.execute_batch(
+        "
+        CREATE TABLE download_tasks_v3 (
+            id TEXT PRIMARY KEY,
+            model_name TEXT NOT NULL,
+            source_url TEXT NOT NULL,
+            destination_path TEXT NOT NULL,
+            total_bytes INTEGER NOT NULL,
+            downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL CHECK (status IN (
+                'pending', 'processing', 'allocating_disk', 'downloading',
+                'paused', 'verifying_hash', 'done', 'completed', 'failed', 'cancelled'
+            )),
+            sha256_expected TEXT,
+            sha256_actual TEXT,
+            model_id TEXT NOT NULL DEFAULT '',
+            file_name TEXT NOT NULL DEFAULT '',
+            error_message TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        INSERT INTO download_tasks_v3 (
+            id, model_name, source_url, destination_path, total_bytes, downloaded_bytes,
+            status, sha256_expected, sha256_actual, created_at, updated_at
+        )
+        SELECT
+            id, model_name, source_url, destination_path, total_bytes, downloaded_bytes,
+            status, sha256_expected, sha256_actual, created_at, updated_at
+        FROM download_tasks;
+
+        DROP TABLE download_tasks;
+        ALTER TABLE download_tasks_v3 RENAME TO download_tasks;
+        ",
+    )
+    .map_err(|e| format!("Error rebuilding download_tasks in v3 migration: {e}"))?;
+
+    add_column_if_missing(
+        tx,
+        "ALTER TABLE download_chunks ADD COLUMN downloaded_bytes INTEGER NOT NULL DEFAULT 0",
+    )?;
+
+    tx.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_download_chunks_task ON download_chunks(task_id);
+        INSERT OR IGNORE INTO schema_migrations (version) VALUES (3);
+        ",
+    )
+    .map_err(|e| format!("Error finalizing global v3 migration: {e}"))?;
+
+    Ok(())
+}
+
+/// Applies incremental v4 schema migration for the global database (app_state.db).
+/// Extends `installed_extensions` and `extension_audit_logs` for TASK-038 VSIX Shield Audit & Sentinel.
+/// Idempotent: safe to re-run on already migrated databases without breaking v1/v2/v3 columns.
+fn apply_global_v4_migration(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    let alter_statements = [
+        "ALTER TABLE installed_extensions ADD COLUMN display_name TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE installed_extensions ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE installed_extensions ADD COLUMN author TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE installed_extensions ADD COLUMN category TEXT NOT NULL DEFAULT 'tools'",
+        "ALTER TABLE installed_extensions ADD COLUMN status TEXT NOT NULL DEFAULT 'installed'",
+        "ALTER TABLE installed_extensions ADD COLUMN package_sha256 TEXT",
+        "ALTER TABLE installed_extensions ADD COLUMN pre_install_checkpoint_id TEXT",
+        "ALTER TABLE installed_extensions ADD COLUMN manifest_json TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE installed_extensions ADD COLUMN file_size_bytes INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE extension_audit_logs ADD COLUMN verdict TEXT NOT NULL DEFAULT 'clean'",
+        "ALTER TABLE extension_audit_logs ADD COLUMN findings_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE extension_audit_logs ADD COLUMN sha256_checksum TEXT NOT NULL DEFAULT ''",
+    ];
+
+    for sql in alter_statements {
+        add_column_if_missing(tx, sql)?;
+    }
+
+    tx.execute_batch("INSERT OR IGNORE INTO schema_migrations (version) VALUES (4);")
+        .map_err(|e| format!("Error recording global v4 migration: {e}"))?;
+
+    Ok(())
+}
+
+/// Applies incremental v5 schema migration for the global database (app_state.db).
+/// Extends `ai_skills` and `mcp_servers` for TASK-039 AI Skills Registry, Stdio MCP & Process Supervisor.
+/// Idempotent: safe to re-run on already migrated databases without breaking v1..v4 columns.
+fn apply_global_v5_migration(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    let alter_statements = [
+        "ALTER TABLE ai_skills ADD COLUMN target_agent TEXT NOT NULL DEFAULT 'both'",
+        "ALTER TABLE ai_skills ADD COLUMN max_tokens_budget INTEGER NOT NULL DEFAULT 2000",
+        "ALTER TABLE ai_skills ADD COLUMN rules_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE mcp_servers ADD COLUMN transport_type TEXT NOT NULL DEFAULT 'stdio'",
+        "ALTER TABLE mcp_servers ADD COLUMN pid INTEGER",
+    ];
+
+    for sql in alter_statements {
+        add_column_if_missing(tx, sql)?;
+    }
+
+    tx.execute_batch("INSERT OR IGNORE INTO schema_migrations (version) VALUES (5);")
+        .map_err(|e| format!("Error recording global v5 migration: {e}"))?;
+
     Ok(())
 }
 

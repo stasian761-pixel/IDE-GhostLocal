@@ -3,7 +3,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 
 /// Win32 Job Object supervisor ensuring that any registered child process
@@ -11,14 +11,30 @@ use windows_sys::Win32::System::JobObjects::{
 /// the parent process exits or crashes.
 pub struct Win32JobSupervisor {
     job_handle: HANDLE,
+    memory_limit_mb: Option<u64>,
 }
 
 unsafe impl Send for Win32JobSupervisor {}
 unsafe impl Sync for Win32JobSupervisor {}
 
 impl Win32JobSupervisor {
-    /// Creates a new Win32 JobObject configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    /// Creates a new Win32 JobObject configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+    /// and NO memory limit (`Job_Core_Inference` pool for `llama-server.exe` and ConPTY).
     pub fn new() -> Result<Self, String> {
+        Self::create_internal(None)
+    }
+
+    /// Creates a new Win32 JobObject configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+    /// and `JOB_OBJECT_LIMIT_PROCESS_MEMORY` (`limit_mb` in megabytes) for worker pools
+    /// (`Job_Workers_LSP` <= 2048 MB, `Job_Workers_Aux` <= 1024 MB).
+    pub fn with_memory_limit_mb(limit_mb: u64) -> Result<Self, String> {
+        if limit_mb == 0 {
+            return Err("Win32 JobObject memory limit must be greater than 0 MB".to_string());
+        }
+        Self::create_internal(Some(limit_mb))
+    }
+
+    fn create_internal(memory_limit_mb: Option<u64>) -> Result<Self, String> {
         unsafe {
             let handle = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
             if handle.is_null() || handle == INVALID_HANDLE_VALUE {
@@ -27,6 +43,11 @@ impl Win32JobSupervisor {
 
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+            if let Some(limit_mb) = memory_limit_mb {
+                info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+                info.ProcessMemoryLimit = (limit_mb as usize).saturating_mul(1024 * 1024);
+            }
 
             let res = SetInformationJobObject(
                 handle,
@@ -37,11 +58,19 @@ impl Win32JobSupervisor {
 
             if res == 0 {
                 CloseHandle(handle);
-                return Err("Failed to configure JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE".to_string());
+                return Err("Failed to configure Win32 JobObject limits".to_string());
             }
 
-            Ok(Self { job_handle: handle })
+            Ok(Self {
+                job_handle: handle,
+                memory_limit_mb,
+            })
         }
+    }
+
+    /// Returns the configured per-process memory limit in megabytes, if any.
+    pub fn memory_limit_mb(&self) -> Option<u64> {
+        self.memory_limit_mb
     }
 
     /// Assigns a child process handle to this JobObject.

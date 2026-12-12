@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RegisteredModel } from '../../core/ipc/types';
+import { useModelHubStore } from '../../stores/modelHubStore';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
 import { ModelRegistryManager } from './ModelRegistryManager';
 
@@ -163,7 +164,12 @@ describe('ModelRegistryManager', () => {
   });
 
   it('expands active model LoRA section and triggers file picker when clicking header Прикрепить LoRA (.gguf) while collapsed', async () => {
-    vi.mocked(invoke).mockResolvedValueOnce(['C:/models/loras/qwythos_adapter.gguf']);
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'cmd_dialog_pick_files') {
+        return ['C:/models/loras/qwythos_adapter.gguf'];
+      }
+      return [];
+    });
     const attachSpy = vi.fn().mockResolvedValue(null);
     useModelRegistryStore.setState({ attachLoraAdapter: attachSpy });
 
@@ -238,5 +244,29 @@ describe('ModelRegistryManager', () => {
         name: 'LoRA-адаптеры для модели Qwen 2.5 Coder 7B Instruct',
       }),
     ).toBeNull();
+  });
+
+  it('renders Unicode <= 4.0 without raw LaTeX syntax', () => {
+    const { container } = render(<ModelRegistryManager />);
+
+    expect(container.textContent).toContain('≤ 4.0');
+    expect(container.textContent).not.toContain('$\\le');
+  });
+
+  it('opens Model Hub on local tab and closes ModelRegistryManager on clicking Model Hub button', () => {
+    const onClose = vi.fn();
+    const openModelHubSpy = vi.fn().mockResolvedValue(undefined);
+    useModelHubStore.setState({ openModelHub: openModelHubSpy });
+
+    render(<ModelRegistryManager onClose={onClose} />);
+
+    const hubBtn = screen.getByRole('button', {
+      name: /Model Hub \/ Загрузить \.gguf с диска/i,
+    });
+    expect(hubBtn).toBeDefined();
+
+    fireEvent.click(hubBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(openModelHubSpy).toHaveBeenCalledWith('local');
   });
 });

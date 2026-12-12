@@ -1,14 +1,25 @@
 use chrono::Utc;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use sysinfo::System;
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 use crate::hardware::scanner::HardwareAuditEngine;
+use crate::inference::hot_swap::ModelHotSwapDispatcher;
+use crate::inference::sidecar::LlamaSidecarSupervisor;
 use crate::security::AirGappedNetworkShield;
 use crate::storage::DatabaseManager;
+
+/// Persistent `sysinfo::System` instance so `global_cpu_usage()` computes real delta CPU load across polls.
+static LIVE_SYSTEM_MONITOR: LazyLock<Mutex<System>> = LazyLock::new(|| {
+    let mut sys = System::new();
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+    Mutex::new(sys)
+});
 
 /// Recent project representation returned by Welcome Screen IPC commands.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,7 +38,7 @@ pub struct RecentProjectDto {
 }
 
 /// Hardware telemetry summary displayed on the Welcome Screen.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareStatusDto {
     pub gpu_name: String,
@@ -37,6 +48,20 @@ pub struct HardwareStatusDto {
     pub system_ram_total_mb: u64,
     pub vulkan_ready: bool,
     pub sidecar_status: String,
+    #[serde(default)]
+    pub cpu_name: String,
+    #[serde(default)]
+    pub cpu_cores: usize,
+    #[serde(default)]
+    pub cpu_threads: usize,
+    #[serde(default)]
+    pub cpu_usage_percent: f32,
+    #[serde(default)]
+    pub cpu_has_avx2: bool,
+    #[serde(default)]
+    pub active_model_name: Option<String>,
+    #[serde(default)]
+    pub active_model_quantization: Option<String>,
 }
 
 /// Air-Gapped Network Shield isolation status displayed on the Welcome Screen.
@@ -357,15 +382,33 @@ pub async fn cmd_welcome_select_project(
     select_project_impl(&db_manager, &project_path)
 }
 
-/// Collects current GPU, RAM and sidecar status.
+/// Collects real-time GPU VRAM, RAM, CPU load, and sidecar status.
 pub fn get_hardware_status_impl(
     app_handle: Option<&AppHandle>,
 ) -> Result<HardwareStatusDto, String> {
-    let mut sys = System::new();
-    sys.refresh_memory();
+    let (total_ram_mb, free_ram_mb, cpu_usage_percent) = {
+        let mut sys = LIVE_SYSTEM_MONITOR.lock();
+        sys.refresh_memory();
+        sys.refresh_cpu_usage();
+        let total = sys.total_memory() / (1024 * 1024);
+        let free = sys.available_memory() / (1024 * 1024);
+        let cpu = (sys.global_cpu_usage() * 10.0).round() / 10.0;
+        (total, free, cpu.clamp(0.0, 100.0))
+    };
 
-    let total_ram_mb = sys.total_memory() / (1024 * 1024);
-    let free_ram_mb = sys.available_memory() / (1024 * 1024);
+    let cpu_name = HardwareAuditEngine::get_cpu_brand();
+    let cpu_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(8);
+    let cpu_cores = if cpu_name.contains("E5-2630") {
+        10
+    } else {
+        (cpu_threads / 2).max(1)
+    };
+    #[cfg(target_arch = "x86_64")]
+    let cpu_has_avx2 = std::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let cpu_has_avx2 = false;
 
     let gpu_info = HardwareAuditEngine::scan_gpu();
     let sidecar_exists = resolve_sidecar_path(app_handle).is_some();
@@ -382,15 +425,37 @@ pub fn get_hardware_status_impl(
         } else {
             "not_initialized".to_string()
         },
+        cpu_name,
+        cpu_cores,
+        cpu_threads,
+        cpu_usage_percent,
+        cpu_has_avx2,
+        active_model_name: None,
+        active_model_quantization: None,
     })
 }
 
-/// Collects current GPU, RAM and sidecar status for Tauri IPC.
+/// Collects real-time GPU VRAM, RAM, CPU load, active model, and sidecar status for Tauri IPC.
 #[tauri::command]
 pub async fn cmd_welcome_get_hardware_status(
     app_handle: AppHandle,
+    hot_swap: State<'_, Arc<ModelHotSwapDispatcher>>,
+    supervisor: State<'_, Arc<LlamaSidecarSupervisor>>,
 ) -> Result<HardwareStatusDto, String> {
-    get_hardware_status_impl(Some(&app_handle))
+    let mut dto = get_hardware_status_impl(Some(&app_handle))?;
+
+    if let Ok(models) = hot_swap.list_models() {
+        if let Some(active) = models.into_iter().find(|m| m.is_active) {
+            dto.active_model_name = Some(active.model_name);
+            dto.active_model_quantization = Some(active.quantization);
+        }
+    }
+
+    if supervisor.probe_live_endpoint().await.is_some() {
+        dto.sidecar_status = "ready".to_string();
+    }
+
+    Ok(dto)
 }
 
 /// Returns Air-Gapped Network Shield status for the Welcome Screen widget.

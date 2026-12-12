@@ -1,7 +1,9 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import type {
+  AgentChatMode,
   AgentMessage,
+  ChatHistoryMessage,
   PipelineStatus,
   PipelineStepUpdate,
   TestExecutionReport,
@@ -11,11 +13,12 @@ import { useWorkspaceStore } from './workspaceStore';
 
 export interface ContextAttachment {
   id: string;
-  type: 'file' | 'folder' | 'code_snippet';
+  type: 'file' | 'folder' | 'code_snippet' | 'image';
   path: string;
   name: string;
   lineRange?: { start: number; end: number };
   previewText?: string;
+  previewDataUrl?: string;
 }
 
 export interface QuoteReference {
@@ -24,14 +27,70 @@ export interface QuoteReference {
   snippetText: string;
 }
 
+export interface ChatSession {
+  id: string;
+  title: string;
+  projectPath: string | null;
+  projectName: string;
+  messages: AgentMessage[];
+  isPinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+const SESSIONS_STORAGE_KEY = 'localghost_chat_sessions_v1';
+
+function loadPersistedSessions(): ChatSession[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(SESSIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ChatSession[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedSessions(sessions: ChatSession[]): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    // Strip heavy base64 previewDataUrl before persisting to keep localStorage lightweight
+    const compact = sessions.slice(0, 40).map((s) => ({
+      ...s,
+      messages: s.messages.map((m) => ({
+        ...m,
+        attachments: m.attachments?.map(({ previewDataUrl: _drop, ...rest }) => rest),
+      })),
+    }));
+    window.localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(compact));
+  } catch {
+    // Ignore quota or storage errors in restricted environments
+  }
+}
+
+function deriveSessionTitle(messages: AgentMessage[]): string {
+  const firstUser = messages.find((m) => m.role === 'user');
+  if (!firstUser) return 'Новый чат';
+  const clean = firstUser.content
+    .replace(/>\s*\[Цитата:[\s\S]*?\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return 'Новый чат';
+  return clean.length > 46 ? `${clean.slice(0, 46)}…` : clean;
+}
+
 export interface ChatState {
   currentSessionId: string | null;
+  sessions: ChatSession[];
+  draftRewindPrompt: string | null;
   messages: AgentMessage[];
   pipelineStatus: PipelineStatus;
   currentIteration: number;
   sidebarWidth: number;
   isSidebarOpen: boolean;
   isPairMode: boolean;
+  chatMode: AgentChatMode;
   activeTestReport: TestExecutionReport | null;
   lastPassedPatch: string | null;
   activeQuote: QuoteReference | null;
@@ -45,6 +104,7 @@ export interface ChatState {
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
   setIsPairMode: (enabled: boolean) => void;
+  setChatMode: (mode: AgentChatMode) => void;
   setQuote: (quote: QuoteReference | null) => void;
   addQuote: (quote: QuoteReference) => void;
   removeQuote: (index: number) => void;
@@ -55,6 +115,13 @@ export interface ChatState {
   pickFilesFromDisk: () => Promise<void>;
   pickFolderFromDisk: () => Promise<void>;
   openDiffForLastPassedRun: () => void;
+  rewindToMessage: (messageId: string) => string | null;
+  clearDraftRewindPrompt: () => void;
+  createNewSession: (projectPath?: string | null, projectName?: string | null) => string;
+  switchSession: (sessionId: string) => void;
+  togglePinSession: (sessionId: string) => void;
+  deleteSession: (sessionId: string) => void;
+  syncCurrentSession: () => void;
   clearChat: () => void;
   reset: () => void;
 }
@@ -65,12 +132,15 @@ const DEFAULT_SIDEBAR_WIDTH = 380;
 
 const initialState = {
   currentSessionId: null,
+  sessions: loadPersistedSessions(),
+  draftRewindPrompt: null as string | null,
   messages: [],
   pipelineStatus: 'idle' as PipelineStatus,
   currentIteration: 0,
   sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
   isSidebarOpen: true,
   isPairMode: true,
+  chatMode: 'auto' as AgentChatMode,
   activeTestReport: null,
   lastPassedPatch: null,
   activeQuote: null,
@@ -374,10 +444,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   ...initialState,
 
   sendMessage: async (prompt: string, mentions?: string[], overridePairMode?: boolean) => {
-    const trimmed = prompt.trim();
-    if (!trimmed) return;
-
     const { activeQuote, activeQuotes, attachedContext } = get();
+    const rawTrimmed = prompt.trim();
+    if (!rawTrimmed && attachedContext.length === 0) return;
+    const trimmed =
+      rawTrimmed ||
+      (attachedContext.some((a) => a.type === 'image')
+        ? 'Проанализируй прикреплённые скриншоты.'
+        : 'Проанализируй прикреплённые файлы.');
 
     // Combine mentions with attached context file paths
     const attachedPaths = attachedContext.map((c) => c.path);
@@ -403,6 +477,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     const pairMode = overridePairMode ?? get().isPairMode;
+    const effectiveChatMode: AgentChatMode =
+      overridePairMode !== undefined ? (overridePairMode ? 'pipeline' : 'chat') : get().chatMode;
+    const recentHistory: ChatHistoryMessage[] = get()
+      .messages.filter(
+        (m): m is AgentMessage & { role: 'user' | 'assistant' } =>
+          m.role === 'user' || m.role === 'assistant',
+      )
+      .slice(-12)
+      .map((m) => ({ role: m.role, content: m.content }));
     const sessionId = get().currentSessionId || generateId();
     const userMsgId = generateId();
 
@@ -532,11 +615,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const existingSkill = customizationsStore.findSkillByCommand(commandName);
 
         if (existingSkill) {
-          // Skill exists -> inject instructions from SKILL.md
-          const fileDetails = await customizationsStore.readFileContent(existingSkill.path);
-          if (fileDetails?.content) {
-            finalPrompt = `[СКИЛЛ: /${commandName}]\n${fileDetails.content}\n\n[ЗАДАЧА ПОЛЬЗОВАТЕЛЯ]:\n${taskBody || 'Выполни инструкции скилла'}`;
-          }
+          // Skill exists -> keep user's concise `/command task` prompt; Rust's
+          // `resolve_invoked_customizations` injects the compact compiled skill profile
+          // safely inside the 8K context budget (avoiding 10K+ token overflow).
+          finalPrompt = taskBody ? `/${commandName} ${taskBody}` : `/${commandName}`;
         } else {
           // Skill does NOT exist -> Do NOT silently create a dummy skill!
           // Alert user and suggest /skill-creator or natural language creation
@@ -637,7 +719,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
       };
 
-      const projectPath = useWorkspaceStore.getState().projectPath || undefined;
+      const { useAppStore } = await import('./appStore');
+      const projectPath =
+        useWorkspaceStore.getState().projectPath ||
+        useAppStore.getState().activeProjectPath ||
+        undefined;
 
       await invoke<string>('cmd_pipeline_start', {
         sessionId,
@@ -645,8 +731,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         contextFiles: files,
         isPairMode: pairMode,
         projectPath,
+        chatMode: effectiveChatMode,
+        history: recentHistory,
         channel,
       });
+      get().syncCurrentSession();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       set((state) => ({
@@ -693,7 +782,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   setIsPairMode: (enabled: boolean) => {
-    set({ isPairMode: enabled });
+    set({ isPairMode: enabled, chatMode: enabled ? 'pipeline' : 'chat' });
+  },
+
+  setChatMode: (mode: AgentChatMode) => {
+    set({
+      chatMode: mode,
+      isPairMode: mode !== 'chat',
+    });
   },
 
   setQuote: (quote: QuoteReference | null) => {
@@ -818,7 +914,166 @@ export const useChatStore = create<ChatState>((set, get) => ({
     );
   },
 
+  rewindToMessage: (messageId: string) => {
+    const { messages } = get();
+    const idx = messages.findIndex((m) => m.id === messageId);
+    if (idx === -1) return null;
+    const targetMsg = messages[idx];
+    const truncated = messages.slice(0, idx);
+
+    // Extract any embedded quotes (`> [Цитата: ...]`) back into QuoteReference chips
+    const restoredQuotes: QuoteReference[] = [];
+    const quoteRe = />\s*\[Цитата:\s*([\s\S]*?)\]/g;
+    let match = quoteRe.exec(targetMsg.content);
+    while (match !== null) {
+      const snippet = match[1]?.trim();
+      if (snippet) {
+        restoredQuotes.push({
+          messageId: `rewind-${targetMsg.id}-${restoredQuotes.length}`,
+          authorRole: 'assistant',
+          snippetText: snippet,
+        });
+      }
+      match = quoteRe.exec(targetMsg.content);
+    }
+    const cleanPrompt = targetMsg.content
+      .replace(/>\s*\[Цитата:\s*[\s\S]*?\]/g, '')
+      .replace(/^\s+|\s+$/g, '');
+
+    const restoredAttachments = targetMsg.attachments ? [...targetMsg.attachments] : [];
+
+    set({
+      messages: truncated,
+      draftRewindPrompt: cleanPrompt || targetMsg.content,
+      attachedContext: restoredAttachments,
+      activeQuotes: restoredQuotes,
+      activeQuote: restoredQuotes.length > 0 ? restoredQuotes[restoredQuotes.length - 1] : null,
+      pipelineStatus: 'idle',
+      isLoading: false,
+      error: null,
+    });
+    get().syncCurrentSession();
+    return cleanPrompt || targetMsg.content;
+  },
+
+  clearDraftRewindPrompt: () => {
+    set({ draftRewindPrompt: null });
+  },
+
+  syncCurrentSession: () => {
+    const { currentSessionId, messages, sessions } = get();
+    if (!currentSessionId || messages.length === 0) return;
+    const wsPath = useWorkspaceStore.getState().projectPath || null;
+    const wsName = (wsPath ? wsPath.split(/[/\\]/).filter(Boolean).pop() : null) || 'Без проекта';
+    const now = Date.now();
+    const existing = sessions.find((s) => s.id === currentSessionId);
+    const updatedSession: ChatSession = existing
+      ? {
+          ...existing,
+          title: existing.title === 'Новый чат' ? deriveSessionTitle(messages) : existing.title,
+          projectPath: existing.projectPath || wsPath,
+          projectName: existing.projectPath ? existing.projectName : wsName,
+          messages,
+          updatedAt: now,
+        }
+      : {
+          id: currentSessionId,
+          title: deriveSessionTitle(messages),
+          projectPath: wsPath,
+          projectName: wsName,
+          messages,
+          isPinned: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+    const nextSessions = [updatedSession, ...sessions.filter((s) => s.id !== currentSessionId)];
+    savePersistedSessions(nextSessions);
+    set({ sessions: nextSessions });
+  },
+
+  createNewSession: (projectPath?: string | null, projectName?: string | null) => {
+    get().syncCurrentSession();
+    const newId = generateId();
+    const wsPath = projectPath ?? useWorkspaceStore.getState().projectPath ?? null;
+    const wsName =
+      projectName || (wsPath ? wsPath.split(/[/\\]/).filter(Boolean).pop() : null) || 'Без проекта';
+    const now = Date.now();
+    const fresh: ChatSession = {
+      id: newId,
+      title: 'Новый чат',
+      projectPath: wsPath,
+      projectName: wsName,
+      messages: [],
+      isPinned: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextSessions = [fresh, ...get().sessions.filter((s) => s.messages.length > 0)];
+    savePersistedSessions(nextSessions);
+    set({
+      currentSessionId: newId,
+      sessions: nextSessions,
+      messages: [],
+      pipelineStatus: 'idle',
+      currentIteration: 0,
+      activeTestReport: null,
+      lastPassedPatch: null,
+      activeQuote: null,
+      activeQuotes: [],
+      attachedContext: [],
+      error: null,
+      isLoading: false,
+    });
+    return newId;
+  },
+
+  switchSession: (sessionId: string) => {
+    get().syncCurrentSession();
+    const target = get().sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    set({
+      currentSessionId: target.id,
+      messages: [...target.messages],
+      pipelineStatus: 'idle',
+      currentIteration: 0,
+      activeTestReport: null,
+      lastPassedPatch: null,
+      activeQuote: null,
+      activeQuotes: [],
+      attachedContext: [],
+      error: null,
+      isLoading: false,
+    });
+  },
+
+  togglePinSession: (sessionId: string) => {
+    const nextSessions = get().sessions.map((s) =>
+      s.id === sessionId ? { ...s, isPinned: !s.isPinned } : s,
+    );
+    savePersistedSessions(nextSessions);
+    set({ sessions: nextSessions });
+  },
+
+  deleteSession: (sessionId: string) => {
+    const { currentSessionId, sessions } = get();
+    const nextSessions = sessions.filter((s) => s.id !== sessionId);
+    savePersistedSessions(nextSessions);
+    if (currentSessionId === sessionId) {
+      set({
+        sessions: nextSessions,
+        currentSessionId: null,
+        messages: [],
+        pipelineStatus: 'idle',
+        isLoading: false,
+      });
+    } else {
+      set({ sessions: nextSessions });
+    }
+  },
+
   clearChat: () => {
+    get().syncCurrentSession();
     set({
       messages: [],
       currentSessionId: null,

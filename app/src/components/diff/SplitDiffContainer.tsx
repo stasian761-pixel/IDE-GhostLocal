@@ -3,7 +3,9 @@ import { CheckSquare, ChevronDown, ChevronUp, Layers, Square } from 'lucide-reac
 import type * as monaco from 'monaco-editor';
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
+import { MONACO_THEME_MAP, applyMonacoTheme } from '../../features/settings/monacoThemePresets';
 import { useDiffViewerStore } from '../../stores/diffViewerStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { ensureLocalghostTheme, getLanguageFromPath } from '../workspace/monacoConfig';
 import { DiffHeaderToolbar } from './DiffHeaderToolbar';
 
@@ -28,6 +30,13 @@ export const SplitDiffContainer: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneDiffEditor | null>(null);
   const [showHunkBar, setShowHunkBar] = useState(true);
+  const themeId = useSettingsStore(
+    (state) => state.effectiveSettings?.appearance?.themeId ?? 'dark-default',
+  );
+  const customColors = useSettingsStore(
+    (state) => state.effectiveSettings?.appearance?.customColors ?? null,
+  );
+  const monacoThemeName = MONACO_THEME_MAP[themeId] ?? 'localghost-dark';
 
   const currentFile = files[activeFileIndex];
 
@@ -138,14 +147,17 @@ export const SplitDiffContainer: React.FC = () => {
           key={`${currentFile.filePath}-${renderSideBySide}-${sessionVersion}`}
           height="100%"
           width="100%"
-          theme="localghost-dark"
+          theme={monacoThemeName}
           language={language}
           original={currentFile.originalContent}
           modified={currentFile.modifiedContent}
           keepCurrentOriginalModel={false}
           keepCurrentModifiedModel={false}
           onMount={handleDiffMount}
-          beforeMount={ensureLocalghostTheme}
+          beforeMount={(monacoInstance) => {
+            ensureLocalghostTheme(monacoInstance);
+            applyMonacoTheme(themeId, customColors, monacoInstance);
+          }}
           options={{
             readOnly: false,
             originalEditable: false,

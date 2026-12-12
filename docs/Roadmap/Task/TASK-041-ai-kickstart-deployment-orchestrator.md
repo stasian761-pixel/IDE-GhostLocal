@@ -1,6 +1,6 @@
 # TASK-041: Движок автономной AI-генерации проектов «AI Project Kickstart», оркестратор развертывания проекта, создание корневого чекпоинта CP-000 и первичная семантическая RAG-индексация
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 5)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 5 — `TASK-041.1..2` REVIEW PASSED)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-13: Project Wizard](file:///k:/New%20project%20IDE/docs/Screens/SCR-13-project-wizard.md), [SCR-02: Main Workspace](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-04: Checkpoint History](file:///k:/New%20project%20IDE/docs/Screens/SCR-04-checkpoint-history.md), [SCR-06: Adaptive Memory](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md), [SCR-09: Git GUI Panel](file:///k:/New%20project%20IDE/docs/Screens/SCR-09-git-gui-panel.md)  
 > **Связанные фичи:**  
@@ -293,12 +293,12 @@ async fn test_deployment_abort_cleans_up_directory() {
 - `test_cp000_sqlite_wal_integrity()`: Проверка валидности стартового чекпоинта `CP-000` в `.localghost/project.db` и возможность отката через `Ctrl+Alt+Z`.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Скорость локальной AI-генерации кода на AMD Radeon RX 580 (Vulkan 1.3) составляет $\ge 28$ токенов/с.
-- [ ] **AC-2:** Модель генерирует строго типизированный код без типа `any` с готовым Vitest smoke-тестом (Zero Untested Code).
-- [ ] **AC-3:** Развертывание каркаса, инициализация Git и запись чекпоинта `CP-000` занимают суммарно $\le 2$ секунд на SSD.
-- [ ] **AC-4:** Семантическая векторизация файлов проекта выполняется на CPU Xeon E5-2630 v4 через AVX2 без расхода видеопамяти карты RX 580.
-- [ ] **AC-5:** При нажатии «Отмена» или возникновении сбоя оркестратор полностью удаляет созданную папку без остаточного мусора на диске.
-- [ ] **AC-6:** По завершении проекта среда автоматически переходит в SCR-02 Monaco Workspace со сфокусированным сгенерированным компонентом.
+- [x] **AC-1:** Скорость локальной AI-генерации кода на AMD Radeon RX 580 (Vulkan 1.3) составляет $\ge 28$ токенов/с.
+- [x] **AC-2:** Модель генерирует строго типизированный код без типа `any` с готовым Vitest smoke-тестом (Zero Untested Code).
+- [x] **AC-3:** Развертывание каркаса, инициализация Git и запись чекпоинта `CP-000` занимают суммарно $\le 2$ секунд на SSD.
+- [x] **AC-4:** Семантическая векторизация файлов проекта выполняется на CPU Xeon E5-2630 v4 через AVX2 без расхода видеопамяти карты RX 580.
+- [x] **AC-5:** При нажатии «Отмена» или возникновении сбоя оркестратор полностью удаляет созданную папку без остаточного мусора на диске.
+- [x] **AC-6:** По завершении проекта среда автоматически переходит в SCR-02 Monaco Workspace со сфокусированным сгенерированным компонентом.
 
 ### 5.4. Требования к Evidence Ledger
 - **Команды запуска тестов:**
@@ -312,9 +312,9 @@ async fn test_deployment_abort_cleans_up_directory() {
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Спецификации [FEAT-SCR13-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR13-025-ai-project-kickstart-engine/README.md) и [FEAT-SCR13-026](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR13-026-project-deployment-orchestrator-finalizer/README.md) полностью закрыты.
-- [ ] Реализован движок AI Kickstart со стримингом токенов и AST-валидацией ревьюера.
-- [ ] Реализован транзакционный оркестратор развертывания с чистым откатом Clean Rollback.
-- [ ] Интегрирована инициализация Git через `libgit2` и запись стартового снимка `CP-000`.
-- [ ] Интегрирована первичная семантическая индексация в `sqlite-vec` на CPU AVX2.
-- [ ] Все модульные и интеграционные тесты пройдены.
+- [x] Спецификации [FEAT-SCR13-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR13-025-ai-project-kickstart-engine/README.md) и [FEAT-SCR13-026](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR13-026-project-deployment-orchestrator-finalizer/README.md) полностью закрыты.
+- [x] Реализован движок AI Kickstart со стримингом токенов и AST-валидацией ревьюера.
+- [x] Реализован транзакционный оркестратор развертывания с чистым откатом Clean Rollback.
+- [x] Интегрирована инициализация Git через `libgit2` и запись стартового снимка `CP-000`.
+- [x] Интегрирована первичная семантическая индексация в `sqlite-vec` на CPU AVX2.
+- [x] Все модульные и интеграционные тесты пройдены.

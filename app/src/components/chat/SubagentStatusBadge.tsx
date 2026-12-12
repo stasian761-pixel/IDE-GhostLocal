@@ -17,17 +17,8 @@ export const SubagentStatusBadge: React.FC<SubagentStatusBadgeProps> = ({
 
   switch (status) {
     case 'coder_generating':
-      return (
-        <output
-          aria-live="polite"
-          className="flex items-center gap-2 rounded-lg border border-[#F6AD55]/40 bg-[#F6AD55]/10 px-3 py-1.5 text-xs text-[#F6AD55] animate-pulse block"
-        >
-          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-          <span className="font-medium">
-            💻 Кодер генерирует реализацию (Итерация {iteration})...
-          </span>
-        </output>
-      );
+      // Rendered inline in AgentMessagesFeed as a subtle Antigravity-style "Работает..." indicator
+      return null;
 
     case 'reviewer_verifying':
       return (

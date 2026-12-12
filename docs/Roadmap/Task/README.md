@@ -1,7 +1,7 @@
 # Реестр детальных технических задач реализации (TASK-001 .. TASK-042)
 
 > **Статус:** 📋 APPROVED / ACTIVE (Road Map 3.0 / Task Baseline)  
-> **Прогресс:** 33 / 42 задач в статусе `✅ DEV_VERIFIED` (Фазы 0–4 завершены; далее Фаза 5: `TASK-034..041`)  
+> **Прогресс:** 41 / 42 задач в статусе `✅ DEV_VERIFIED` (Фазы 0–5 полностью завершены; далее Фаза 6: `TASK-042` — Packaged App & Release Gate)  
 > **Проект:** LocalGhost IDE — 100% Offline-First AI-IDE  
 > **Раздел:** `docs/Roadmap/Task/` — Детальные паспорта задач реализации  
 > **Смежные разделы:**  
@@ -109,14 +109,14 @@
 
 | Задача | Экран / Модуль | Целевые фичи | Применяемые навыки | Статус |
 | :--- | :---: | :--- | :--- | :---: |
-| **[TASK-034](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-034-scoped-settings-monaco-schema.md)**: Settings Cascade & JSON | [SCR-07](file:///k:/New%20project%20IDE/docs/Screens/SCR-07-settings-modal.md) | `FEAT-SCR07-011`..`016` | `dev-doc-guide`, `design-system`, `database-transaction`, `doc-updater` | `READY` |
-| **[TASK-035](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-035-curated-model-catalog-gateway.md)**: Curated Model Catalog | [SCR-11](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md) | `FEAT-SCR11-023`, `024` | `dev-doc-guide`, `air-gapped-shield`, `design-system`, `doc-updater` | `READY` |
-| **[TASK-036](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-036-resumable-downloader-sha256-verifier.md)**: Resumable Downloader | [SCR-11](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md) | `FEAT-SCR11-025`, `026` | `dev-doc-guide`, `air-gapped-shield`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-037](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-037-gguf-metadata-parser-vram-fit.md)**: GGUF Parser & VRAM Fit | [SCR-11](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md) | `FEAT-SCR11-027`, `028` | `dev-doc-guide`, `hardware-budget`, `design-system`, `doc-updater` | `READY` |
-| **[TASK-038](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-038-offline-vsix-installer-sentinel.md)**: Offline VSIX Installer | [SCR-12](file:///k:/New%20project%20IDE/docs/Screens/SCR-12-plugin-manager.md) | `FEAT-SCR12-022`..`024` | `dev-doc-guide`, `air-gapped-shield`, `design-system`, `doc-updater` | `READY` |
-| **[TASK-039](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-039-ai-skills-mcp-lsp-supervisor.md)**: AI Skills MCP & LSP | [SCR-12](file:///k:/New%20project%20IDE/docs/Screens/SCR-12-plugin-manager.md) | `FEAT-SCR12-025`, `026` | `dev-doc-guide`, `hardware-budget`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-040](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-040-offline-templates-project-configurator.md)**: Offline Templates Engine | [SCR-13](file:///k:/New%20project%20IDE/docs/Screens/SCR-13-project-wizard.md) | `FEAT-SCR13-023`, `024` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `READY` |
-| **[TASK-041](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-041-ai-kickstart-deployment-orchestrator.md)**: AI Kickstart CP-000 | [SCR-13](file:///k:/New%20project%20IDE/docs/Screens/SCR-13-project-wizard.md) | `FEAT-SCR13-025`, `026` | `dev-doc-guide`, `design-system`, `database-transaction`, `doc-updater` | `READY` |
+| **[TASK-034](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-034-scoped-settings-monaco-schema.md)**: Settings Cascade & JSON | [SCR-07](file:///k:/New%20project%20IDE/docs/Screens/SCR-07-settings-modal.md) | `FEAT-SCR07-011`..`016` | `dev-doc-guide`, `design-system`, `database-transaction`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-035](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-035-curated-model-catalog-gateway.md)**: Curated Model Catalog | [SCR-11](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md) | `FEAT-SCR11-023`, `024` | `dev-doc-guide`, `air-gapped-shield`, `design-system`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-036](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-036-resumable-downloader-sha256-verifier.md)**: Resumable Downloader | [SCR-11](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md) | `FEAT-SCR11-025`, `026` | `dev-doc-guide`, `air-gapped-shield`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-037](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-037-gguf-metadata-parser-vram-fit.md)**: GGUF Parser & VRAM Fit | [SCR-11](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md) | `FEAT-SCR11-027`, `028` | `dev-doc-guide`, `hardware-budget`, `design-system`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-038](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-038-offline-vsix-installer-sentinel.md)**: Offline VSIX Installer | [SCR-12](file:///k:/New%20project%20IDE/docs/Screens/SCR-12-plugin-manager.md) | `FEAT-SCR12-022`..`024` | `dev-doc-guide`, `air-gapped-shield`, `design-system`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-039](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-039-ai-skills-mcp-lsp-supervisor.md)**: AI Skills MCP & LSP | [SCR-12](file:///k:/New%20project%20IDE/docs/Screens/SCR-12-plugin-manager.md) | `FEAT-SCR12-025`, `026` | `dev-doc-guide`, `hardware-budget`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-040](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-040-offline-templates-project-configurator.md)**: Offline Templates Engine | [SCR-13](file:///k:/New%20project%20IDE/docs/Screens/SCR-13-project-wizard.md) | `FEAT-SCR13-023`, `024` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-041](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-041-ai-kickstart-deployment-orchestrator.md)**: AI Kickstart CP-000 | [SCR-13](file:///k:/New%20project%20IDE/docs/Screens/SCR-13-project-wizard.md) | `FEAT-SCR13-025`, `026` | `dev-doc-guide`, `design-system`, `database-transaction`, `doc-updater` | `✅ DEV_VERIFIED` |
 
 ### Фаза 6: Multi-Screen Integration, Packaged App & Release Gate
 

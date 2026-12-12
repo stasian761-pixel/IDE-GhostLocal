@@ -1,20 +1,7 @@
-import {
-  ArrowLeft,
-  BookOpen,
-  Brain,
-  Bug,
-  Cpu,
-  FolderTree,
-  GitGraph,
-  History,
-  MessageSquareCode,
-  PanelRight,
-  Play,
-  RotateCcw,
-  Terminal,
-} from 'lucide-react';
+import { type UnlistenFn, listen } from '@tauri-apps/api/event';
+import { Command, PanelLeft, Play, Search, X } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { EditorTab } from '../../core/ipc/types';
 import { useAppStore } from '../../stores/appStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -22,13 +9,16 @@ import { useCheckpointStore } from '../../stores/checkpointStore';
 import { useDebuggerStore } from '../../stores/debuggerStore';
 import { useDiffViewerStore } from '../../stores/diffViewerStore';
 import { useGitStore } from '../../stores/gitStore';
+import { usePluginStore } from '../../stores/pluginStore';
 import { useQuickOpenStore } from '../../stores/quickOpenStore';
 import { useTelemetryStore } from '../../stores/telemetryStore';
 import { useTerminalStore } from '../../stores/terminalStore';
 import { useTimelineStore } from '../../stores/timelineStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
-import { AgentSidebarContainer } from '../chat/AgentSidebarContainer';
+import { AgentMessagesFeed } from '../chat/AgentMessagesFeed';
+import { ChatInputArea } from '../chat/ChatInputArea';
 import { SideQuestionPane } from '../chat/SideQuestionPane';
+import { SubagentStatusBadge } from '../chat/SubagentStatusBadge';
 import { CheckpointHistoryModal } from '../checkpoints/CheckpointHistoryModal';
 import { PostRollbackLearnModal } from '../checkpoints/PostRollbackLearnModal';
 import { PostRollbackSynergyBanner } from '../checkpoints/PostRollbackSynergyBanner';
@@ -49,7 +39,10 @@ import { LearnedRulesModal } from '../knowledge/LearnedRulesModal';
 import { WorkspaceStatusBar } from '../layout/WorkspaceStatusBar';
 import { QuickOpenOverlay } from '../palette/QuickOpenOverlay';
 import { ModelRegistryManager } from '../settings/ModelRegistryManager';
+import { SshServersModal } from '../settings/SshServersModal';
 import { BottomPanelContainer } from '../terminal/BottomPanelContainer';
+import { AgenticAuxPane, type AuxDrawerTab } from '../workspace/AgenticAuxPane';
+import { AgenticLeftSidebar } from '../workspace/AgenticLeftSidebar';
 import { DirtyFileCloseDialog } from '../workspace/DirtyFileCloseDialog';
 import { EditorTabsBar } from '../workspace/EditorTabsBar';
 import { FileTreeExplorer } from '../workspace/FileTreeExplorer';
@@ -61,7 +54,6 @@ export const MainWorkspace: React.FC = () => {
   const activeProjectId = useAppStore((state) => state.activeProjectId);
   const activeProjectPath = useAppStore((state) => state.activeProjectPath);
   const activeProjectName = useAppStore((state) => state.activeProjectName);
-  const setActiveProject = useAppStore((state) => state.setActiveProject);
 
   const projectPath = useWorkspaceStore((state) => state.projectPath);
   const setProjectPath = useWorkspaceStore((state) => state.setProjectPath);
@@ -80,58 +72,22 @@ export const MainWorkspace: React.FC = () => {
   const isDiffOpen = useDiffViewerStore((state) => state.isOpen);
   const triggerInstantRollback = useCheckpointStore((state) => state.triggerInstantRollback);
 
-  const isChatSidebarOpen = useChatStore((state) => state.isSidebarOpen);
-  const toggleChatSidebar = useChatStore((state) => state.toggleSidebar);
+  const chatMessages = useChatStore((state) => state.messages);
+  const pipelineStatus = useChatStore((state) => state.pipelineStatus);
+  const currentIteration = useChatStore((state) => state.currentIteration);
+  const activeTestReport = useChatStore((state) => state.activeTestReport);
+  const currentSessionId = useChatStore((state) => state.currentSessionId);
+  const sessions = useChatStore((state) => state.sessions);
 
-  const isTerminalOpen = useTerminalStore((state) => state.isOpen);
   const toggleTerminal = useTerminalStore((state) => state.toggleTerminal);
   const [isAutoTunerOpen, setIsAutoTunerOpen] = useState(false);
   const [isRollbackModalOpen, setIsRollbackModalOpen] = useState(false);
   const [isAdaptiveMemoryOpen, setIsAdaptiveMemoryOpen] = useState(false);
   const [isCustomizationsOpen, setIsCustomizationsOpen] = useState(false);
+  const [isSshModalOpen, setIsSshModalOpen] = useState(false);
   const [closingDirtyTab, setClosingDirtyTab] = useState<EditorTab | null>(null);
-  const [activeSidebarTab, setActiveSidebarTab] = useState<'files' | 'git' | 'debugger'>('files');
-  const gitDirtyCount = useGitStore((state) => state.dirtyCount);
-
-  // Resizable File Tree Explorer / Git Staging Sidebar (SCR-01 & SCR-09)
-  const [fileTreeWidth, setFileTreeWidth] = useState(280);
-  const [isTreeResizing, setIsTreeResizing] = useState(false);
-  const startTreeXRef = useRef(0);
-  const startTreeWidthRef = useRef(280);
-
-  const startTreeResizing = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      setIsTreeResizing(true);
-      startTreeXRef.current = e.clientX;
-      startTreeWidthRef.current = fileTreeWidth;
-    },
-    [fileTreeWidth],
-  );
-
-  useEffect(() => {
-    if (!isTreeResizing) return;
-
-    const handleMouseMove = (e: MouseEvent) => {
-      const delta = e.clientX - startTreeXRef.current;
-      const newWidth = Math.max(200, Math.min(600, startTreeWidthRef.current + delta));
-      setFileTreeWidth(newWidth);
-    };
-
-    const handleMouseUp = () => {
-      setIsTreeResizing(false);
-    };
-
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    window.addEventListener('blur', handleMouseUp);
-
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-      window.removeEventListener('blur', handleMouseUp);
-    };
-  }, [isTreeResizing]);
+  const [activeAuxDrawer, setActiveAuxDrawer] = useState<AuxDrawerTab>(null);
+  const gitBranch = useGitStore((state) => state.currentBranch || 'main');
 
   // Subscribe to Tauri rollback events
   useEffect(() => {
@@ -154,6 +110,58 @@ export const MainWorkspace: React.FC = () => {
       void useGitStore.getState().fetchGitInfo(targetPath);
     }
   }, [activeProjectPath, projectPath, setProjectPath, loadDirectoryTree]);
+
+  // Auto-refresh File Explorer and auto-open newly created/updated files in Monaco Editor
+  // whenever the autonomous AI agent writes files into the workspace.
+  useEffect(() => {
+    let active = true;
+    let unlisten: UnlistenFn | null = null;
+
+    void listen<string[]>('workspace:files-changed', async (event) => {
+      if (!active) return;
+      const changedPaths = Array.isArray(event.payload) ? event.payload : [];
+      const ws = useWorkspaceStore.getState();
+      const targetRoot = ws.projectPath || useAppStore.getState().activeProjectPath;
+      if (targetRoot) {
+        await ws.loadDirectoryTree(targetRoot);
+        void useGitStore.getState().loadRepoStatus(targetRoot);
+      }
+      void import('../../stores/customizationsStore').then(({ useCustomizationsStore }) => {
+        void useCustomizationsStore.getState().fetchCustomizations(targetRoot || undefined);
+      });
+      await ws.reloadOpenTabs();
+
+      // Auto-open newly written files in Monaco Editor so the user immediately sees them
+      const filePaths = changedPaths.filter((p) => {
+        const name = p.split(/[/\\]/).pop() || '';
+        return name.includes('.') || !p.endsWith('/');
+      });
+      for (const filePath of filePaths.slice(0, 3)) {
+        try {
+          await useWorkspaceStore.getState().openFile(filePath);
+        } catch {
+          // Skip directories or unreadable paths silently
+        }
+      }
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Running outside Tauri desktop runtime (e.g. Vitest jsdom)
+      });
+
+    return () => {
+      active = false;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, []);
 
   const isTimelineModalOpen = useTimelineStore((state) => state.historyModalOpen);
   const setTimelineModalOpen = useTimelineStore((state) => state.setHistoryModalOpen);
@@ -211,6 +219,9 @@ export const MainWorkspace: React.FC = () => {
         e.altKey &&
         (e.code === 'KeyZ' || e.key === 'z' || e.key === 'Z' || e.key === 'я' || e.key === 'Я')
       ) {
+        if (e.defaultPrevented || usePluginStore.getState().isOpen) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         useCheckpointStore.getState().triggerInstantRollback();
@@ -246,28 +257,14 @@ export const MainWorkspace: React.FC = () => {
         (e.code === 'KeyD' || e.key === 'd' || e.key === 'D' || e.key === 'в' || e.key === 'В')
       ) {
         e.preventDefault();
-        if (sidebarCollapsed) {
-          toggleSidebar();
-          setActiveSidebarTab('debugger');
-        } else if (activeSidebarTab === 'debugger') {
-          toggleSidebar();
-        } else {
-          setActiveSidebarTab('debugger');
-        }
+        setActiveAuxDrawer((prev) => (prev === 'debugger' ? null : 'debugger'));
       } else if (
         (e.ctrlKey || e.metaKey) &&
         e.shiftKey &&
         (e.code === 'KeyG' || e.key === 'g' || e.key === 'G' || e.key === 'п' || e.key === 'П')
       ) {
         e.preventDefault();
-        if (sidebarCollapsed) {
-          toggleSidebar();
-          setActiveSidebarTab('git');
-        } else if (activeSidebarTab === 'git') {
-          toggleSidebar();
-        } else {
-          setActiveSidebarTab('git');
-        }
+        setActiveAuxDrawer((prev) => (prev === 'review' ? null : 'review'));
       } else if (
         (e.ctrlKey || e.metaKey) &&
         (e.code === 'KeyP' || e.key === 'p' || e.key === 'P' || e.key === 'з' || e.key === 'З')
@@ -292,15 +289,7 @@ export const MainWorkspace: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [
-    toggleSidebar,
-    toggleTerminal,
-    sidebarCollapsed,
-    activeSidebarTab,
-    activeProjectId,
-    handleDebuggerHotkeys,
-    saveActiveFile,
-  ]);
+  }, [toggleSidebar, toggleTerminal, activeProjectId, handleDebuggerHotkeys, saveActiveFile]);
 
   const handleCloseTabRequest = (tab: EditorTab) => {
     if (tab.isDirty) {
@@ -340,7 +329,7 @@ export const MainWorkspace: React.FC = () => {
       case 'pipeline.coder':
       case 'pipeline.reviewer':
       case 'pipeline.orchestrator':
-        if (!isChatSidebarOpen) toggleChatSidebar();
+        setActiveAuxDrawer(null);
         break;
       default:
         break;
@@ -363,28 +352,72 @@ export const MainWorkspace: React.FC = () => {
     setActiveLanguage(activeLanguage);
   }, [activeLanguage, setActiveLanguage]);
 
+  const activeSessionTitle = sessions.find((s) => s.id === currentSessionId)?.title || 'Новый чат';
+
+  const effectiveAuxDrawer: AuxDrawerTab = isDiffOpen ? 'review' : activeAuxDrawer;
+
   return (
-    <div className="flex h-full w-full flex-col bg-[#0E141C] text-[#E2E8F0]">
-      {/* Workspace Sub-Toolbar */}
-      <div className="flex h-8 w-full items-center justify-between border-b border-[#1E293B] bg-[#141B24] px-3 text-xs">
-        <div className="flex items-center gap-3">
+    <div className="flex h-full w-full flex-col bg-[var(--background)] text-[var(--foreground)]">
+      {/* Antigravity 2.0 Minimalist Top Breadcrumb Bar */}
+      <div className="flex h-9 w-full items-center justify-between border-b border-[var(--border)]/70 bg-[var(--card)]/70 px-3 text-xs backdrop-blur-xs">
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
-            onClick={() => setActiveProject(null)}
-            aria-label="Закрыть проект и вернуться на экран приветствия"
-            className="flex items-center gap-1 text-[#94A3B8] hover:text-[#E2E8F0] focus-visible:ring-1 focus-visible:ring-[#5BF0B8] rounded px-1.5 py-0.5"
+            onClick={toggleSidebar}
+            aria-label={
+              sidebarCollapsed
+                ? 'Показать боковую панель (Ctrl+B)'
+                : 'Скрыть боковую панель (Ctrl+B)'
+            }
+            title="Боковая панель чатов (Ctrl+B)"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors cursor-pointer"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Закрыть проект</span>
+            <PanelLeft className="h-3.5 w-3.5" />
           </button>
-          <span className="text-[#1E293B]">|</span>
-          <span className="font-semibold text-[#E2E8F0]">Проект: {displayProjectName}</span>
-          <span className="rounded bg-[#0E141C] px-1.5 py-0.2 text-[10px] text-[#5BF0B8]">
-            🌿 dev
+          <button
+            type="button"
+            onClick={() => useQuickOpenStore.getState().open('')}
+            aria-label="Поиск по проекту (Ctrl+P)"
+            title="Быстрый поиск (Ctrl+P)"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors cursor-pointer"
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => useQuickOpenStore.getState().open('>')}
+            aria-label="Палитра команд (Ctrl+Shift+P)"
+            title="Палитра команд (Ctrl+Shift+P)"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors cursor-pointer"
+          >
+            <Command className="h-3.5 w-3.5" />
+          </button>
+
+          <span className="mx-1 text-[var(--border)]">/</span>
+          <span className="truncate font-medium text-[var(--muted-foreground)]">
+            {displayProjectName}
+          </span>
+          <span className="text-[var(--muted-foreground)]/50">/</span>
+          <span className="truncate max-w-[260px] font-semibold text-[var(--foreground)]">
+            {activeSessionTitle}
+          </span>
+          <span className="ml-1.5 rounded-full border border-[var(--border)] bg-[var(--background)] px-2 py-0 text-[10px] font-mono text-[var(--muted-foreground)]">
+            {gitBranch}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveAuxDrawer((prev) => (prev === 'files' ? null : 'files'))}
+            className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+              effectiveAuxDrawer === 'files'
+                ? 'border-[var(--primary)]/50 bg-[var(--primary)]/15 text-[var(--primary)]'
+                : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--muted)]'
+            }`}
+          >
+            Файлы / Код
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -397,254 +430,152 @@ export const MainWorkspace: React.FC = () => {
               }
             }}
             aria-label="Запустить проект или отладчик"
-            className="flex items-center gap-1 rounded bg-[#5BF0B8] px-2 py-0.5 text-[11px] font-medium text-[#0E141C] hover:bg-[#5BF0B8]/90 focus-visible:ring-1 focus-visible:ring-[#5BF0B8]"
+            className="flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--primary-foreground)] hover:opacity-90 transition-opacity cursor-pointer"
           >
             <Play className="h-3 w-3 fill-current" />
             <span>Запустить (F5)</span>
           </button>
-          <button
-            type="button"
-            onClick={toggleChatSidebar}
-            aria-label={
-              isChatSidebarOpen
-                ? 'Скрыть боковую панель AI (Ctrl+J)'
-                : 'Открыть боковую панель AI (Ctrl+J)'
-            }
-            title={
-              isChatSidebarOpen
-                ? 'Скрыть панель AI-конвейера (Ctrl+J)'
-                : 'Открыть панель AI-конвейера (Ctrl+J)'
-            }
-            aria-pressed={isChatSidebarOpen}
-            className={`flex h-6 w-6 items-center justify-center rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#5BF0B8] ${
-              isChatSidebarOpen
-                ? 'bg-[#1E293B] border border-[#5BF0B8]/50 text-[#5BF0B8]'
-                : 'bg-[#0E141C] border border-[#1E293B] text-[#94A3B8] hover:bg-[#1E293B] hover:text-[#E2E8F0] hover:border-[#5BF0B8]/40'
-            }`}
-          >
-            <PanelRight className="h-3.5 w-3.5" />
-          </button>
         </div>
       </div>
 
-      {/* Main Split Layout */}
-      <div className="flex flex-1 overflow-hidden">
-        {/* Left Activity Bar */}
-        <div className="flex w-10 flex-col items-center justify-between border-r border-[#1E293B] bg-[#141B24] py-2 text-[#94A3B8]">
-          <div className="flex flex-col gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  toggleSidebar();
-                  setActiveSidebarTab('files');
-                } else if (activeSidebarTab === 'files') {
-                  toggleSidebar();
-                } else {
-                  setActiveSidebarTab('files');
-                }
-              }}
-              aria-label="Файловый проводник (Ctrl+B)"
-              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
-                !sidebarCollapsed && activeSidebarTab === 'files'
-                  ? 'text-[#5BF0B8] bg-[#0E141C]'
-                  : ''
-              }`}
-            >
-              <FolderTree className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={toggleChatSidebar}
-              aria-label="AI Агент чат и конвейер субагентов (Ctrl+J)"
-              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
-                isChatSidebarOpen ? 'text-[#9B77F5] bg-[#0E141C]' : ''
-              }`}
-            >
-              <MessageSquareCode className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsAdaptiveMemoryOpen(true)}
-              aria-label="Адаптивная память и база знаний (SCR-06)"
-              title="Адаптивная память и база знаний (SCR-06)"
-              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#5BF0B8] transition-colors cursor-pointer ${
-                isAdaptiveMemoryOpen ? 'text-[#5BF0B8] bg-[#0E141C]' : 'text-[#94A3B8]'
-              }`}
-            >
-              <Brain className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setTimelineModalOpen(true)}
-              aria-label="История чекпоинтов и таймлайн (Ctrl+Alt+H)"
-              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
-                isTimelineModalOpen ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
-              }`}
-            >
-              <History className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  toggleSidebar();
-                  setActiveSidebarTab('git');
-                } else if (activeSidebarTab === 'git') {
-                  toggleSidebar();
-                } else {
-                  setActiveSidebarTab('git');
-                }
-              }}
-              aria-label="Контроль версий Git (Ctrl+Shift+G)"
-              title="Контроль версий Git (Ctrl+Shift+G)"
-              className={`relative flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
-                !sidebarCollapsed && activeSidebarTab === 'git' ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
-              }`}
-            >
-              <GitGraph className="h-4 w-4" />
-              {gitDirtyCount > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#5BF0B8] px-1 text-[9px] font-bold text-black">
-                  {gitDirtyCount > 99 ? '99+' : gitDirtyCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  toggleSidebar();
-                  setActiveSidebarTab('debugger');
-                } else if (activeSidebarTab === 'debugger') {
-                  toggleSidebar();
-                } else {
-                  setActiveSidebarTab('debugger');
-                }
-              }}
-              aria-label="Отладка и запуск DAP (Ctrl+Shift+D)"
-              title="Отладка и запуск DAP (Ctrl+Shift+D)"
-              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#5BF0B8] transition-colors cursor-pointer ${
-                !sidebarCollapsed && activeSidebarTab === 'debugger'
-                  ? 'text-[#5BF0B8] bg-[#0E141C]'
-                  : 'text-[#94A3B8]'
-              }`}
-            >
-              <Bug className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsAutoTunerOpen(true)}
-              aria-label="Авто-тюнер и менеджер моделей"
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0]"
-            >
-              <Cpu className="h-4 w-4 text-[#5BF0B8]" />
-            </button>
-            <button
-              type="button"
-              onClick={() => triggerInstantRollback()}
-              aria-label="Мгновенный откат Safe Undo (Ctrl+Alt+Z)"
-              title="Мгновенный откат Safe Undo (Ctrl+Alt+Z)"
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] text-amber-400 hover:text-amber-300 active:scale-[0.98] transition-all cursor-pointer"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsCustomizationsOpen(true)}
-              aria-label="Навыки и правила (Customizations) (Ctrl+Shift+M)"
-              title="Навыки и правила (Customizations) (Ctrl+Shift+M)"
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] text-[#9B77F5] hover:text-[#C4B5FD] transition-colors cursor-pointer"
-            >
-              <BookOpen className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div>
-            <button
-              type="button"
-              onClick={toggleTerminal}
-              aria-label="Встроенный терминал (Ctrl+`)"
-              className={`flex h-7 w-7 items-center justify-center rounded hover:bg-[#1E293B] hover:text-[#E2E8F0] ${
-                isTerminalOpen ? 'text-[#5BF0B8] bg-[#0E141C]' : ''
-              }`}
-            >
-              <Terminal className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Collapsible and Resizable Sidebar (Files / Git Staging) */}
+      {/* Antigravity 2.0 Agentic Window Main Body */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        {/* Left Navigation & Conversations Sidebar (Collapsible) */}
         {!sidebarCollapsed && (
-          <div
-            style={{ width: `${fileTreeWidth}px` }}
-            className="relative h-full shrink-0 border-r border-[#1E293B]"
-          >
-            {activeSidebarTab === 'files' ? (
-              <FileTreeExplorer />
-            ) : activeSidebarTab === 'git' ? (
-              <GitStagingPanel />
-            ) : (
-              <DebugSidebarPanel projectId={activeProjectId || 'default'} />
-            )}
-            {/* Drag Resizer on right border of Sidebar */}
-            <div
-              role="separator"
-              tabIndex={0}
-              aria-orientation="vertical"
-              aria-valuenow={fileTreeWidth}
-              aria-valuemin={200}
-              aria-valuemax={600}
-              aria-label="Изменить размер проводника файлов"
-              onMouseDown={startTreeResizing}
-              className={`absolute -right-1 top-0 z-30 h-full w-2 cursor-ew-resize hover:bg-[#5BF0B8]/40 transition-colors ${
-                isTreeResizing ? 'bg-[#5BF0B8] w-2' : ''
-              }`}
-            />
-          </div>
+          <AgenticLeftSidebar
+            onOpenCustomizations={() => setIsCustomizationsOpen(true)}
+            onOpenAdaptiveMemory={() => setIsAdaptiveMemoryOpen(true)}
+            onOpenAutoTuner={() => setIsAutoTunerOpen(true)}
+            onOpenSshServers={() => setIsSshModalOpen(true)}
+          />
         )}
 
-        {/* Central Workspace Area (Tabs + Monaco Editor + Bottom Panel Terminal) */}
-        <div className="flex flex-1 flex-col overflow-hidden bg-[#0E141C]">
-          {/* Tabs Bar */}
-          <EditorTabsBar
-            tabs={openTabs}
-            activeTabId={activeTabId}
-            onSelectTab={setActiveTab}
-            onCloseTab={handleCloseTabRequest}
-            onCloseOtherTabs={closeOtherTabs}
-            onCloseSavedTabs={closeSavedTabs}
-          />
+        {/* Center + Optional Right Aux Drawer + Bottom Terminal */}
+        <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
+          <div className="relative flex flex-1 min-h-0 overflow-hidden">
+            {/* Centerpiece: Antigravity Chat Canvas */}
+            <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden bg-[var(--background)]">
+              {pipelineStatus !== 'idle' && (
+                <div className="mx-auto w-full max-w-3xl px-4 pt-2">
+                  <SubagentStatusBadge
+                    status={pipelineStatus}
+                    iteration={currentIteration}
+                    testReport={activeTestReport}
+                  />
+                </div>
+              )}
 
-          {/* Monaco Editor Pane or Split Diff or Side Question Container */}
-          <div className="flex-1 overflow-hidden relative">
-            {isDiffOpen ? (
-              <SplitDiffContainer />
-            ) : activeTab?.tabType === 'side-question' ? (
-              <SideQuestionPane
-                tabId={activeTab.id}
-                initialQuote={activeTab.initialQuote}
-                onClose={() => handleCloseTabRequest(activeTab)}
-              />
-            ) : (
-              <MonacoEditorPane />
+              <div className="mx-auto flex w-full max-w-3xl flex-1 min-h-0 flex-col">
+                <AgentMessagesFeed messages={chatMessages} />
+                <div className="px-3 pb-3 pt-1">
+                  <ChatInputArea />
+                </div>
+              </div>
+
+              {/* Floating Overview Auxiliary Pane (top-right, Antigravity 2.0 reference) */}
+              {!effectiveAuxDrawer && (
+                <div className="pointer-events-none absolute right-4 top-3 z-20 hidden lg:block">
+                  <AgenticAuxPane
+                    activeDrawer={effectiveAuxDrawer}
+                    onSelectDrawer={setActiveAuxDrawer}
+                    onTriggerSafeUndo={triggerInstantRollback}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Expandable Auxiliary Workspace Drawer (Files+Monaco / Review+Diff / Debugger) */}
+            {effectiveAuxDrawer && (
+              <div className="flex w-[48%] min-w-[360px] max-w-[780px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--card)]/50">
+                <div className="flex h-8 items-center justify-between border-b border-[var(--border)] bg-[var(--card)] px-3 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    {(['files', 'review', 'debugger'] as const).map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => setActiveAuxDrawer(tab)}
+                        className={`rounded px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                          effectiveAuxDrawer === tab
+                            ? 'bg-[var(--muted)] font-semibold text-[var(--foreground)]'
+                            : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                        }`}
+                      >
+                        {tab === 'files'
+                          ? 'Файлы и Код'
+                          : tab === 'review'
+                            ? 'Ревью / Git'
+                            : 'Отладчик'}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isDiffOpen) {
+                        useDiffViewerStore.getState().closeDiff();
+                      }
+                      setActiveAuxDrawer(null);
+                    }}
+                    aria-label="Закрыть дополнительную панель"
+                    className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {effectiveAuxDrawer === 'files' && (
+                  <div className="flex flex-1 min-h-0 overflow-hidden">
+                    <div className="w-52 shrink-0 border-r border-[var(--border)] overflow-hidden">
+                      <FileTreeExplorer />
+                    </div>
+                    <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
+                      <EditorTabsBar
+                        tabs={openTabs}
+                        activeTabId={activeTabId}
+                        onSelectTab={setActiveTab}
+                        onCloseTab={handleCloseTabRequest}
+                        onCloseOtherTabs={closeOtherTabs}
+                        onCloseSavedTabs={closeSavedTabs}
+                      />
+                      <div className="relative flex-1 overflow-hidden">
+                        {activeTab?.tabType === 'side-question' ? (
+                          <SideQuestionPane
+                            tabId={activeTab.id}
+                            initialQuote={activeTab.initialQuote}
+                            onClose={() => handleCloseTabRequest(activeTab)}
+                          />
+                        ) : (
+                          <MonacoEditorPane />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {effectiveAuxDrawer === 'review' && (
+                  <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+                    {isDiffOpen ? <SplitDiffContainer /> : <GitStagingPanel />}
+                  </div>
+                )}
+
+                {effectiveAuxDrawer === 'debugger' && (
+                  <div className="flex flex-1 min-h-0 overflow-hidden">
+                    <DebugSidebarPanel projectId={activeProjectId || 'default'} />
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
           {/* Bottom Docked Terminal Panel (TASK-018) */}
           <BottomPanelContainer defaultCwd={activeProjectPath || projectPath || undefined} />
         </div>
-
-        {/* Right Subagent Pipeline Chat Sidebar */}
-        <AgentSidebarContainer />
       </div>
 
       {/* Workspace Bottom Status Bar (TASK-019 / FEAT-SCR02-010) */}
       <WorkspaceStatusBar
         onOpenAutoTuner={() => setIsAutoTunerOpen(true)}
-        onGitClick={() => {
-          setActiveSidebarTab('git');
-          if (sidebarCollapsed) toggleSidebar();
-        }}
+        onGitClick={() => setActiveAuxDrawer((prev) => (prev === 'review' ? null : 'review'))}
       />
 
       {/* Dirty Tab Confirmation Dialog */}
@@ -685,6 +616,8 @@ export const MainWorkspace: React.FC = () => {
         isOpen={isCustomizationsOpen}
         onClose={() => setIsCustomizationsOpen(false)}
       />
+
+      <SshServersModal isOpen={isSshModalOpen} onClose={() => setIsSshModalOpen(false)} />
       <AdaptiveMemoryModal
         isOpen={isAdaptiveMemoryOpen}
         onClose={() => setIsAdaptiveMemoryOpen(false)}
@@ -710,6 +643,7 @@ export const MainWorkspace: React.FC = () => {
             targetPath = `${cleanProject}${sep}${cleanRelative}`;
           }
           openFile(targetPath);
+          setActiveAuxDrawer('files');
         }}
         onExecuteCommand={handleExecutePaletteCommand}
       />

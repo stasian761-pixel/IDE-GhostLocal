@@ -1,6 +1,6 @@
 # TASK-036: Нативный многопоточный возобновляемый загрузчик весов (Rust Tokio HTTP-Range, 4 чанка, разреженный файл .part) и потоковый SIMD AVX2 верификатор SHA-256 (>= 220 МБ/с)
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 5)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 5 — `TASK-036.1..2` REVIEW PASSED)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-11: Model Hub](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md), [SCR-03: Setup Wizard Screen](file:///k:/New%20project%20IDE/docs/Screens/SCR-03-setup-wizard-screen.md), [SCR-05: Hardware Auto-Tuner](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md)  
 > **Связанные фичи:**  
@@ -194,7 +194,9 @@ interface DownloadStoreState {
 
 ---
 
-### 3.3. Data & Storage (SQLite WAL: `app_state.db`)
+### 3.3. Data & Storage (SQLite WAL: `app_state.db`, инкрементальная миграция v2)
+
+> **Важно (Регламент 03, п. 6.1):** Таблицы `download_tasks` и `download_chunks` уже существуют в `version = 1` ([migrations.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/storage/migrations.rs)). Расширение статусов (`pending`, `processing`, `allocating_disk`, `downloading`, `paused`, `verifying_hash`, `done`, `completed`, `failed`, `cancelled`) и недостающих колонок (`model_id`, `file_name`, `error_message`, `downloaded_bytes` в `download_chunks`) выполняется строго через **инкрементальную миграцию `version = 2`** без поломки существующих колонок v1 и тестов Фаз 0–4.
 
 #### Таблицы:
 ```sql
@@ -290,12 +292,12 @@ fn test_simd_sha256_speed_and_correctness() {
 - `test_corrupted_part_fails_verification()`: Инъекция байта ошибки в `.part` файл, проверка срабатывания ошибки `ChecksumMismatch` и блокировки переименования в `.gguf`.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Загрузчик делит файл на 4 параллельных HTTP-Range чанка и возобновляет скачивание с сохраненного байта после обрыва связи.
-- [ ] **AC-2:** Предварительное резервирование разреженного файла `.part` на диске происходит быстрее $\le 200$ мс.
-- [ ] **AC-3:** Скорость потокового вычисления SHA-256 на процессоре Xeon E5-2630 v4 (AVX2) составляет не менее **220 МБ/с**.
-- [ ] **AC-4:** Переименование `.part` в финальный `.gguf` выполняется строго после совпадения контрольной суммы.
-- [ ] **AC-5:** При несовпадении хеша файл блокируется, помечается как `CORRUPTED` и ни при каких условиях не передается в `llama-server`.
-- [ ] **AC-6:** При отмене загрузки временный файл `.part` немедленно удаляется, освобождая дисковое пространство.
+- [x] **AC-1:** Загрузчик делит файл на 4 параллельных HTTP-Range чанка и возобновляет скачивание с сохраненного байта после обрыва связи.
+- [x] **AC-2:** Предварительное резервирование разреженного файла `.part` на диске происходит быстрее $\le 200$ мс.
+- [x] **AC-3:** Скорость потокового вычисления SHA-256 на процессоре Xeon E5-2630 v4 (AVX2) составляет не менее **220 МБ/с**.
+- [x] **AC-4:** Переименование `.part` в финальный `.gguf` выполняется строго после совпадения контрольной суммы.
+- [x] **AC-5:** При несовпадении хеша файл блокируется, помечается как `CORRUPTED` и ни при каких условиях не передается в `llama-server`.
+- [x] **AC-6:** При отмене загрузки временный файл `.part` немедленно удаляется, освобождая дисковое пространство.
 
 ### 5.4. Требования к Evidence Ledger
 - **Команды запуска тестов:**
@@ -309,8 +311,8 @@ fn test_simd_sha256_speed_and_correctness() {
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Спецификации [FEAT-SCR11-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-025-resumable-chunk-downloader/README.md) и [FEAT-SCR11-026](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-026-sha256-integrity-verifier/README.md) закрыты.
-- [ ] Реализован 4-поточный HTTP-Range загрузчик с разреженным выделением файла.
-- [ ] Реализован SIMD AVX2 верификатор SHA-256 со скоростью $\ge 220$ МБ/с.
-- [ ] Схема базы данных `download_tasks` и `download_chunks` зарегистрирована в миграциях `app_state.db`.
-- [ ] Все модульные и интеграционные тесты пройдены.
+- [x] Спецификации [FEAT-SCR11-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-025-resumable-chunk-downloader/README.md) и [FEAT-SCR11-026](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-026-sha256-integrity-verifier/README.md) закрыты.
+- [x] Реализован 4-поточный HTTP-Range загрузчик с разреженным выделением файла.
+- [x] Реализован SIMD AVX2 верификатор SHA-256 со скоростью $\ge 220$ МБ/с.
+- [x] Схема базы данных `download_tasks` и `download_chunks` зарегистрирована в миграциях `app_state.db` (миграция `version = 3`).
+- [x] Все модульные и интеграционные тесты пройдены.

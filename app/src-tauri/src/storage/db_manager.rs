@@ -61,8 +61,48 @@ impl DatabaseManager {
         })
     }
 
-    /// Attaches an active project directory, initializing `<project>/.localghost/project.db`.
-    pub fn attach_project(&self, project_dir: &Path) -> Result<(), String> {
+    /// Opens `<project>/.localghost/project.db` in WAL mode, applies baseline project migrations,
+    /// and returns the ready connection directly without opening a throwaway pool.
+    pub fn open_or_init_project_conn(project_dir: &Path) -> Result<rusqlite::Connection, String> {
+        let localghost_dir = project_dir.join(".localghost");
+        std::fs::create_dir_all(&localghost_dir)
+            .map_err(|e| format!("Failed to create .localghost directory: {e}"))?;
+
+        let project_db_path = localghost_dir.join("project.db");
+        let mut conn = rusqlite::Connection::open_with_flags(
+            &project_db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )
+        .map_err(|e| format!("Failed to open project database: {e}"))?;
+
+        let _ = try_load_sqlite_vec(&conn);
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA foreign_keys = ON;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -128000;
+            PRAGMA auto_vacuum = INCREMENTAL;
+            ",
+        )
+        .map_err(|e| format!("Failed to configure project database PRAGMAs: {e}"))?;
+
+        apply_project_migrations(&mut conn)?;
+        Ok(conn)
+    }
+
+    /// Initializes `<project>/.localghost/project.db` in WAL mode with baseline project migrations,
+    /// without altering the currently attached active project pool.
+    pub fn init_project_db(project_dir: &Path) -> Result<PathBuf, String> {
+        let _conn = Self::open_or_init_project_conn(project_dir)?;
+        Ok(project_dir.join(".localghost").join("project.db"))
+    }
+
+    fn open_migrated_project_pool(
+        project_dir: &Path,
+    ) -> Result<(PathBuf, Pool<SqliteConnectionManager>), String> {
         let localghost_dir = project_dir.join(".localghost");
         std::fs::create_dir_all(&localghost_dir)
             .map_err(|e| format!("Failed to create .localghost directory: {e}"))?;
@@ -92,13 +132,19 @@ impl DatabaseManager {
             .build(manager)
             .map_err(|e| format!("Failed to build project connection pool: {e}"))?;
 
-        // Run baseline migrations on project database
         {
             let mut conn = pool
                 .get()
                 .map_err(|e| format!("Failed to obtain initial project connection: {e}"))?;
             apply_project_migrations(&mut conn)?;
         }
+
+        Ok((project_db_path, pool))
+    }
+
+    /// Attaches an active project directory, initializing `<project>/.localghost/project.db`.
+    pub fn attach_project(&self, project_dir: &Path) -> Result<(), String> {
+        let (_project_db_path, pool) = Self::open_migrated_project_pool(project_dir)?;
 
         let mut lock = self.active_project_pool.write();
         *lock = Some(pool);

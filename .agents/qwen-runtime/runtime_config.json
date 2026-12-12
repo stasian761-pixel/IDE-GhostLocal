@@ -1,0 +1,263 @@
+{
+  "schema_version": 1,
+  "target_model": "qwen2.5-coder-7b",
+  "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "context_window": 16384,
+  "kv_cache": {
+    "cache_prompt": true,
+    "cache_type_k": "q8_0",
+    "cache_type_v": "q8_0",
+    "flash_attn": true,
+    "static_prefix_tokens_est": 1126,
+    "static_prefix_sha256": "8a6c3011cdc4fb1a2531e82d9849802ab8c733b1dcffacde6b2afc7b309acc49"
+  },
+  "sampling": {
+    "routing": {
+      "temperature": 0.0,
+      "top_p": 1.0,
+      "min_p": 0.0,
+      "repeat_penalty": 1.0
+    },
+    "coding": {
+      "temperature": 0.15,
+      "top_p": 0.9,
+      "min_p": 0.05,
+      "repeat_penalty": 1.05
+    },
+    "chat": {
+      "temperature": 0.3,
+      "top_p": 0.9,
+      "min_p": 0.05,
+      "repeat_penalty": 1.08
+    }
+  },
+  "skill_token_budget": 900,
+  "skills_count": 28,
+  "errors_total": 0,
+  "skills": [
+    {
+      "name": "air-gapped-shield",
+      "tokens_est": 717,
+      "within_budget": true,
+      "prefix_sha256": "6d30450ab4d973d174e0b4e53cf88827abddf875826048a9304b204f034eba3c",
+      "warnings_count": 0,
+      "errors": []
+    },
+    {
+      "name": "code-quality",
+      "tokens_est": 874,
+      "within_budget": true,
+      "prefix_sha256": "b29a75f74e104863046fda22ac4e86b09e5bec65024005ce11bee0dd04ff593e",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "coder",
+      "tokens_est": 866,
+      "within_budget": true,
+      "prefix_sha256": "77a5a50416e8a45b41c99d4e2c93bb79bc133417aa7cb35353da1f5b3e15e841",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "context7",
+      "tokens_est": 874,
+      "within_budget": true,
+      "prefix_sha256": "2841be5e8b69ae5ad3773069a8df0d6959f766d1add606d0df5fd4cbfde89bf1",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "dap-debugger",
+      "tokens_est": 860,
+      "within_budget": true,
+      "prefix_sha256": "dae6ce527bb94528552b79ad128f6e80f86f9a85ebada470b0bcba39794a3896",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "database-transaction",
+      "tokens_est": 885,
+      "within_budget": true,
+      "prefix_sha256": "eaa987a73ea6f7cfd1db336c52a07968980d38af91b9ca3f049cb0a5e8e05cfe",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "dead-code-detector",
+      "tokens_est": 880,
+      "within_budget": true,
+      "prefix_sha256": "66d13f49da70d779ceb445300fdc268e462b13f6d54834392b5e4ab481a127e1",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "deploy-qwen-sync",
+      "tokens_est": 809,
+      "within_budget": true,
+      "prefix_sha256": "5b4133adeb4c99cc4c810c1ca0b0b4271e3fd825b6c75a5dee5f8d69cee6f53f",
+      "warnings_count": 0,
+      "errors": []
+    },
+    {
+      "name": "design-system",
+      "tokens_est": 866,
+      "within_budget": true,
+      "prefix_sha256": "e262244262e03cb3bc41357d63d67a492ee24aa80148bf2dd109a18a3d297d68",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "dev-doc-guide",
+      "tokens_est": 865,
+      "within_budget": true,
+      "prefix_sha256": "2f2b605d57be417d595b7a8f136148e83e947f74271c0c7366a7655dabce2c0e",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "doc-updater",
+      "tokens_est": 874,
+      "within_budget": true,
+      "prefix_sha256": "69c21d361b443e352fd4b8e08f073af781e349387496e67af6d0d44705af7670",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "generate-feature",
+      "tokens_est": 884,
+      "within_budget": true,
+      "prefix_sha256": "b29c6e03cd3bdbcc1fbe3cf8ba3ac0ff686115e1568e0fbf5d0e7f2fe6653d8e",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "git2-engine",
+      "tokens_est": 881,
+      "within_budget": true,
+      "prefix_sha256": "6ddfdfdf109851010323226d4fc90fafc80b983426ed67686ea7c034b6a10da0",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "hardware-budget-sidecar",
+      "tokens_est": 861,
+      "within_budget": true,
+      "prefix_sha256": "f6989e39ec3056f709f51f654dae098b955189af49a0581e74503773f9e29df7",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "hypothesis",
+      "tokens_est": 831,
+      "within_budget": true,
+      "prefix_sha256": "2a9e95f84154f6cec65f51a81c3db51a0e7a78321ab9866888a21ae66480782b",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "monaco-xterm-expert",
+      "tokens_est": 883,
+      "within_budget": true,
+      "prefix_sha256": "bf2259faa2bf44dc76bc55395c9246689de6b048d444c4a086e2aef0680c4649",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "mutation-testing",
+      "tokens_est": 875,
+      "within_budget": true,
+      "prefix_sha256": "c5c978bf626826c5243d83da38324742d0b5dc74936e482de606d94a68f32922",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "orchestrator",
+      "tokens_est": 868,
+      "within_budget": true,
+      "prefix_sha256": "30d7d815f38e703d96a37e314e7732960f7f83243de56039de8f155a998b291d",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "perf-profiler",
+      "tokens_est": 879,
+      "within_budget": true,
+      "prefix_sha256": "735019905b025adf6b3313ff2474b1617635c3cbf398746e9da01ad5e3847db1",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "qwen-agent-sync",
+      "tokens_est": 866,
+      "within_budget": true,
+      "prefix_sha256": "2edc2ca63d34b0c38482178b6eaccd97a98441adf3984d5750ef4836b3fa9362",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "reviewer",
+      "tokens_est": 870,
+      "within_budget": true,
+      "prefix_sha256": "593feda4f1878e161c7c75d86fafebcf3c3bcdc40ee8d5bafd825a97b65fb165",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "skill-creator",
+      "tokens_est": 821,
+      "within_budget": true,
+      "prefix_sha256": "a43d8f1456587b3a7f22280646a966514b7f3495fca1f78d66a99e4ab6526022",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "tauri-audit",
+      "tokens_est": 846,
+      "within_budget": true,
+      "prefix_sha256": "49a3f519e5a38aa8003ed6e94da08fc2873b70832e9a83821d3d5776a95d6462",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "tauri-packager",
+      "tokens_est": 868,
+      "within_budget": true,
+      "prefix_sha256": "5e4cd932e98480ef9579cc8023eac769eca45463ef9cfbf3afb1e22911a91dac",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "test-writer",
+      "tokens_est": 876,
+      "within_budget": true,
+      "prefix_sha256": "33fffebf3f564d6660783b3d58e122b5b8fd871a5eb24ce13305c39d9629027b",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "tree-sitter-rag",
+      "tokens_est": 880,
+      "within_budget": true,
+      "prefix_sha256": "687a62428f06e94a094e09fe2bb89853d800a27b154257b90802db418a694c43",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "vpn-cf-audit",
+      "tokens_est": 869,
+      "within_budget": true,
+      "prefix_sha256": "04c3f588f738e03e0c08ffb79b5a07cfb40f0ea762d4d3f883228c70bb922b88",
+      "warnings_count": 1,
+      "errors": []
+    },
+    {
+      "name": "win32-sidecar-supervisor",
+      "tokens_est": 875,
+      "within_budget": true,
+      "prefix_sha256": "267cbd41ae24ddb68dade01d88e90e46950d945ef276e46046f37039c83cefeb",
+      "warnings_count": 1,
+      "errors": []
+    }
+  ]
+}

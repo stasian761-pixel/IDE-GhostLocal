@@ -7,7 +7,11 @@ pub mod benchmark;
 pub mod commands;
 pub mod hardware;
 pub mod inference;
+pub mod model_hub;
+pub mod plugins;
+pub mod project_wizard;
 pub mod security;
+pub mod settings;
 pub mod storage;
 pub mod supervisor;
 pub mod telemetry;
@@ -43,12 +47,19 @@ use commands::dap_repl_crash::{
 use commands::diff_viewer::{
     cmd_diff_apply_full, cmd_diff_apply_selected_hunks, cmd_diff_compute_hunks,
 };
+use commands::download::{
+    cmd_download_cancel, cmd_download_clear_history, cmd_download_get_tasks, cmd_download_pause,
+    cmd_download_resume, cmd_download_start, cmd_download_verify_sha256,
+};
 use commands::episodic::{
     cmd_episodic_get_events, cmd_episodic_record_event, cmd_rules_sync_git, cmd_rules_vote,
 };
 use commands::fs_workspace::{
     cmd_dialog_pick_files, cmd_dialog_pick_folder, cmd_fs_create_file, cmd_fs_delete_path,
     cmd_fs_get_directory_tree, cmd_fs_read_file, cmd_fs_rename_path, cmd_fs_write_file_atomic,
+};
+use commands::gguf::{
+    cmd_gguf_calculate_vram_fit, cmd_gguf_import_local_model, cmd_gguf_parse_metadata,
 };
 use commands::git_graph::{
     cmd_git_add_remote, cmd_git_checkout, cmd_git_create_branch, cmd_git_delete_branch,
@@ -78,6 +89,18 @@ use commands::inline_agent::{
     cmd_inline_abort_generation, cmd_inline_resolve_context_files, cmd_inline_start_generation,
 };
 use commands::lora::{cmd_convert_lora_safetensors_to_gguf, cmd_inspect_peft_lora};
+use commands::mcp_supervisor::{
+    cmd_supervisor_delete_ai_skill, cmd_supervisor_get_ai_skills, cmd_supervisor_get_processes,
+    cmd_supervisor_invoke_mcp_tool, cmd_supervisor_kill_process, cmd_supervisor_list_mcp_servers,
+    cmd_supervisor_register_mcp_server, cmd_supervisor_restart_process,
+    cmd_supervisor_toggle_ai_skill, cmd_supervisor_upsert_ai_skill,
+};
+use commands::model_hub::{
+    cmd_model_hub_clear_audit_log, cmd_model_hub_get_audit_log, cmd_model_hub_get_catalog,
+    cmd_model_hub_get_recommendations, cmd_model_hub_has_hf_token, cmd_model_hub_request_consent,
+    cmd_model_hub_set_hf_token, cmd_model_hub_submit_consent, cmd_web_gateway_fetch_url,
+    cmd_web_gateway_search,
+};
 use commands::models::{
     cmd_apply_lora_hot_swap, cmd_attach_lora_adapter, cmd_delete_registered_model,
     cmd_get_registered_models, cmd_list_model_loras, cmd_remove_lora_adapter,
@@ -85,6 +108,17 @@ use commands::models::{
 };
 use commands::palette::{
     cmd_palette_get_available_commands, cmd_palette_get_symbols, cmd_palette_search_checkpoints,
+};
+use commands::plugins::{
+    cmd_plugins_audit_vsix, cmd_plugins_install_vsix, cmd_plugins_list,
+    cmd_plugins_list_checkpoints, cmd_plugins_rollback_checkpoint, cmd_plugins_toggle_enabled,
+    cmd_plugins_uninstall,
+};
+use commands::project_wizard::{
+    cmd_project_wizard_abort_ai_kickstart, cmd_project_wizard_cancel_deployment,
+    cmd_project_wizard_execute_deployment, cmd_project_wizard_get_templates,
+    cmd_project_wizard_start_ai_kickstart, cmd_project_wizard_unpack_template,
+    cmd_project_wizard_validate_path,
 };
 use commands::quick_open::{
     cmd_quick_open_get_mru, cmd_quick_open_match, cmd_quick_open_record_opened,
@@ -101,6 +135,11 @@ use commands::rules::{
 use commands::secret_shield::{
     cmd_shield_execute_remote_sync, cmd_shield_prepare_remote_sync, cmd_shield_scan_staged_diff,
 };
+use commands::settings::{
+    cmd_settings_check_keybinding_conflicts, cmd_settings_get_effective,
+    cmd_settings_get_json_schema, cmd_settings_get_keybindings, cmd_settings_get_monospace_fonts,
+    cmd_settings_reset_key, cmd_settings_save_keybinding, cmd_settings_save_scoped,
+};
 use commands::shield::{
     cmd_get_shield_status, cmd_request_network_consent, cmd_validate_network_request,
 };
@@ -108,9 +147,13 @@ use commands::snapshot_rollback::{
     cmd_checkpoint_create, cmd_checkpoint_get_details, cmd_checkpoint_list,
     cmd_checkpoint_rollback_instant, cmd_checkpoint_rollback_single_file,
 };
+use commands::ssh_vps::{
+    cmd_ssh_delete_profile, cmd_ssh_exec_command, cmd_ssh_list_profiles, cmd_ssh_save_profile,
+    cmd_ssh_test_connection,
+};
 use commands::storage::{cmd_get_db_stats, cmd_init_project_db};
 use commands::subagents::{
-    cmd_pipeline_abort, cmd_pipeline_run_headless_tests, cmd_pipeline_start,
+    cmd_pipeline_abort, cmd_pipeline_run_headless_tests, cmd_pipeline_start, cmd_save_pasted_image,
 };
 use commands::telemetry_bridge::{
     cmd_bridge_delete_learned_rule, cmd_bridge_export_to_git_commit,
@@ -134,6 +177,9 @@ use commands::wizard::{
 };
 use inference::hot_swap::ModelHotSwapDispatcher;
 use inference::sidecar::{LlamaServerConfig, LlamaSidecarSupervisor};
+use model_hub::DownloadManager;
+use plugins::WorkerProcessSupervisor;
+use project_wizard::DeploymentAbortRegistry;
 use security::AirGappedNetworkShield;
 use storage::DatabaseManager;
 use supervisor::job_object::Win32JobSupervisor;
@@ -185,6 +231,17 @@ pub fn run() {
     let terminal_manager = Arc::new(TerminalManager::new(Some(supervisor.clone())));
     let indexer_controller = Arc::new(IndexerController::default());
     let quick_open_state = Arc::new(QuickOpenState::default());
+    let download_manager = Arc::new(DownloadManager::new());
+    let worker_supervisor = match WorkerProcessSupervisor::new() {
+        Ok(sup) => Arc::new(sup),
+        Err(err) => {
+            eprintln!("[CRITICAL] Failed to initialize WorkerProcessSupervisor: {err}");
+            std::process::exit(1);
+        }
+    };
+    let deployment_abort_registry = Arc::new(DeploymentAbortRegistry::new());
+
+    let hot_swap_for_setup = hot_swap_dispatcher.clone();
 
     let builder = tauri::Builder::default()
         .manage(supervisor)
@@ -195,7 +252,28 @@ pub fn run() {
         .manage(terminal_manager)
         .manage(indexer_controller)
         .manage(quick_open_state)
-        .setup(|app| {
+        .manage(download_manager)
+        .manage(worker_supervisor)
+        .manage(deployment_abort_registry)
+        .setup(move |app| {
+            // Auto-Bootstrap local llama-server sidecar for active GGUF model in background (Regulation 02 §4.5)
+            let bootstrap_dispatcher = hot_swap_for_setup.clone();
+            tauri::async_runtime::spawn(async move {
+                match bootstrap_dispatcher.auto_bootstrap_active_model().await {
+                    Ok(Some(model_name)) => {
+                        tracing::info!("[Auto-Bootstrap] Local model ready: {model_name}");
+                    }
+                    Ok(None) => {
+                        tracing::info!(
+                            "[Auto-Bootstrap] No local GGUF file on disk to auto-start yet"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::warn!("[Auto-Bootstrap] Background sidecar startup failed: {err}");
+                    }
+                }
+            });
+
             // Build Tray Menu
             let open_item =
                 MenuItem::with_id(app, "open", "Открыть LocalGhost", true, None::<&str>)?;
@@ -299,6 +377,7 @@ pub fn run() {
             cmd_pipeline_start,
             cmd_pipeline_abort,
             cmd_pipeline_run_headless_tests,
+            cmd_save_pasted_image,
             cmd_checkpoint_create,
             cmd_checkpoint_list,
             cmd_checkpoint_get_details,
@@ -416,6 +495,71 @@ pub fn run() {
             cmd_customizations_list,
             cmd_customization_read_file,
             cmd_customization_save_skill,
+            cmd_ssh_list_profiles,
+            cmd_ssh_save_profile,
+            cmd_ssh_delete_profile,
+            cmd_ssh_test_connection,
+            cmd_ssh_exec_command,
+            // Phase 5: TASK-034 Scoped Settings Manager & Keybindings
+            cmd_settings_get_effective,
+            cmd_settings_save_scoped,
+            cmd_settings_reset_key,
+            cmd_settings_get_json_schema,
+            cmd_settings_get_keybindings,
+            cmd_settings_save_keybinding,
+            cmd_settings_check_keybinding_conflicts,
+            cmd_settings_get_monospace_fonts,
+            // Phase 5: TASK-035 Model Hub Catalog, Air-Gapped Gateway & Web Reader
+            cmd_model_hub_get_catalog,
+            cmd_model_hub_get_recommendations,
+            cmd_model_hub_request_consent,
+            cmd_model_hub_submit_consent,
+            cmd_model_hub_set_hf_token,
+            cmd_model_hub_has_hf_token,
+            cmd_model_hub_get_audit_log,
+            cmd_model_hub_clear_audit_log,
+            cmd_web_gateway_fetch_url,
+            cmd_web_gateway_search,
+            // Phase 5: TASK-036 Resumable 4-Chunk Downloader & Streaming SHA-256 Verifier
+            cmd_download_get_tasks,
+            cmd_download_start,
+            cmd_download_pause,
+            cmd_download_resume,
+            cmd_download_cancel,
+            cmd_download_clear_history,
+            cmd_download_verify_sha256,
+            // Phase 5: TASK-037 GGUF v2/v3 Binary Header Parser, Local Import & VRAM Fit
+            cmd_gguf_parse_metadata,
+            cmd_gguf_calculate_vram_fit,
+            cmd_gguf_import_local_model,
+            // Phase 5: TASK-038 Offline VSIX Installer, Air-Gapped Shield Audit & Sentinel Rollback
+            cmd_plugins_list,
+            cmd_plugins_audit_vsix,
+            cmd_plugins_install_vsix,
+            cmd_plugins_toggle_enabled,
+            cmd_plugins_uninstall,
+            cmd_plugins_rollback_checkpoint,
+            cmd_plugins_list_checkpoints,
+            // Phase 5: TASK-039 AI Skills Registry, Stdio MCP Manager & 3-Pool Worker Supervisor
+            cmd_supervisor_get_ai_skills,
+            cmd_supervisor_upsert_ai_skill,
+            cmd_supervisor_toggle_ai_skill,
+            cmd_supervisor_delete_ai_skill,
+            cmd_supervisor_register_mcp_server,
+            cmd_supervisor_list_mcp_servers,
+            cmd_supervisor_invoke_mcp_tool,
+            cmd_supervisor_get_processes,
+            cmd_supervisor_restart_process,
+            cmd_supervisor_kill_process,
+            // Phase 5: TASK-040 Offline Project Templates (tar.zst) & Win32 Path Collision Resolver
+            cmd_project_wizard_get_templates,
+            cmd_project_wizard_validate_path,
+            cmd_project_wizard_unpack_template,
+            // Phase 5: TASK-041 AI Project Kickstart & Transactional Deployment Orchestrator
+            cmd_project_wizard_start_ai_kickstart,
+            cmd_project_wizard_abort_ai_kickstart,
+            cmd_project_wizard_execute_deployment,
+            cmd_project_wizard_cancel_deployment,
         ]);
 
     match builder.build(tauri::generate_context!()) {

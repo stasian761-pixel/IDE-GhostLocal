@@ -46,3 +46,7 @@ test_*.db*
 # User local instructions
 Instruction from ME/
 
+
+# Local sidecar binaries (downloaded locally / bundled at release time)
+app/src-tauri/bin/*.exe
+app/src-tauri/bin/*.dll

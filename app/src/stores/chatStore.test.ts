@@ -97,8 +97,59 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
       contextFiles: ['src/types.ts'],
       isPairMode: true,
       projectPath: '/test/project',
+      chatMode: 'auto',
+      history: [],
       channel: expect.any(Object),
     });
+  });
+
+  it('streams conversational assistant reply in chat mode without setting patchDiff or review_passed', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce('session-chat-1');
+    useChatStore.getState().setChatMode('chat');
+    expect(useChatStore.getState().chatMode).toBe('chat');
+    expect(useChatStore.getState().isPairMode).toBe(false);
+
+    await useChatStore.getState().sendMessage('Привет! Поболтаем?');
+
+    expect(invoke).toHaveBeenCalledWith('cmd_pipeline_start', {
+      sessionId: expect.any(String),
+      userPrompt: 'Привет! Поболтаем?',
+      contextFiles: [],
+      isPairMode: false,
+      projectPath: '/test/project',
+      chatMode: 'chat',
+      history: [],
+      channel: expect.any(Object),
+    });
+
+    lastRegisteredChannel?.onmessage({
+      sessionId: useChatStore.getState().currentSessionId ?? '',
+      currentIteration: 0,
+      status: 'coder_generating',
+      activeRole: 'assistant',
+      streamDelta: 'Привет! Конечно, о чём поговорим?',
+      testReport: null,
+      patchDiff: null,
+      explanation: null,
+    });
+    lastRegisteredChannel?.onmessage({
+      sessionId: useChatStore.getState().currentSessionId ?? '',
+      currentIteration: 0,
+      status: 'idle',
+      activeRole: 'assistant',
+      streamDelta: null,
+      testReport: null,
+      patchDiff: null,
+      explanation: null,
+    });
+
+    const state = useChatStore.getState();
+    expect(state.pipelineStatus).toBe('idle');
+    expect(state.isLoading).toBe(false);
+    expect(state.lastPassedPatch).toBeNull();
+    expect(state.messages).toHaveLength(2);
+    expect(state.messages[1].role).toBe('assistant');
+    expect(state.messages[1].content).toBe('Привет! Конечно, о чём поговорим?');
   });
 
   it('handles streaming updates from channel for Coder and Reviewer', async () => {

@@ -443,6 +443,13 @@ export interface HardwareStatusDto {
   systemRamTotalMb: number;
   vulkanReady: boolean;
   sidecarStatus: 'ready' | 'download_needed' | 'not_initialized' | string;
+  cpuName?: string;
+  cpuCores?: number;
+  cpuThreads?: number;
+  cpuUsagePercent?: number;
+  cpuHasAvx2?: boolean;
+  activeModelName?: string | null;
+  activeModelQuantization?: string | null;
 }
 
 /**
@@ -609,7 +616,23 @@ export interface ApplyPatchPayload {
 /**
  * Role of the subagent in the pipeline (TASK-015 / FEAT-SCR02-008).
  */
-export type SubagentRole = 'coder' | 'reviewer';
+export type SubagentRole = 'assistant' | 'coder' | 'reviewer';
+
+/**
+ * Execution mode of the local AI assistant panel.
+ * - `auto`: conversational chat by default; engages Coder+Reviewer pipeline when code edits are requested
+ * - `chat`: strictly conversational dialogue without patches or Diff cards
+ * - `pipeline`: forces the full Coder + Reviewer + Diff pipeline
+ */
+export type AgentChatMode = 'auto' | 'chat' | 'pipeline';
+
+/**
+ * Compact dialogue turn passed to the local llama-server for conversation memory.
+ */
+export interface ChatHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
 
 /**
  * Status of the autonomous multi-agent pipeline (TASK-015).
@@ -652,11 +675,12 @@ export interface PipelineStepUpdate {
 
 export interface ContextAttachment {
   id: string;
-  type: 'file' | 'folder' | 'code_snippet';
+  type: 'file' | 'folder' | 'code_snippet' | 'image';
   path: string;
   name: string;
   lineRange?: { start: number; end: number };
   previewText?: string;
+  previewDataUrl?: string;
 }
 
 /**
@@ -665,7 +689,7 @@ export interface ContextAttachment {
 export interface AgentMessage {
   id: string;
   sessionId: string;
-  role: 'user' | 'coder' | 'reviewer' | 'system';
+  role: 'user' | 'assistant' | 'coder' | 'reviewer' | 'system';
   content: string;
   timestamp: number;
   iteration?: number;

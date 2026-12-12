@@ -1,6 +1,6 @@
 # TASK-037: Парсер бинарных заголовков GGUF v3 (<20 мс) без загрузки весов в RAM, менеджер локального хранилища с Drag & Drop и динамический диспетчер VRAM Fit с горячей активацией модели
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 5)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 5 — `TASK-037.1..2` REVIEW PASSED)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-11: Model Hub](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md), [SCR-01: Welcome Screen](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md), [SCR-02: Main Workspace](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-05: Hardware Auto-Tuner](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md)  
 > **Связанные фичи:**  
@@ -181,10 +181,13 @@ interface LocalModelsState {
 
 ---
 
-### 3.3. Data & Storage (SQLite: `app_state.db`)
+### 3.3. Data & Storage & DRY Reuse (SQLite: `app_state.db`, инкрементальная миграция v2)
 
-Таблица `model_registry`:
-- `id` (UUID), `file_path` (TEXT), `file_size_bytes` (INTEGER), `architecture` (TEXT), `quantization` (TEXT), `block_count` (INTEGER), `context_length` (INTEGER), `is_active` (BOOLEAN), `sha256` (TEXT).
+> **Инвариант DRY (Правило 07):** НЕ дублировать уже работающие модули Фазы 1 ([commands/vram.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/commands/vram.rs), [commands/models.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/commands/models.rs), `ModelHotSwapDispatcher`, `modelRegistryStore.ts`). Парсер GGUF v3 и Drag & Drop интегрируются поверх существующего `model_registry` (расширяемого в миграции v2 полями `file_size_bytes`, `architecture`, `block_count`, `sha256` без поломки колонок v1). Перед расширением/оптимизацией существующих модулей согласовать с пользователем.
+
+Таблица `model_registry` (v1 + миграция v2):
+- Существующие v1: `id`, `model_name`, `gguf_path`, `parameter_size`, `quantization`, `context_length`, `n_gpu_layers`, `is_active`, `created_at`, `updated_at`, `deleted_at`.
+- Добавляемые в v2: `file_size_bytes INTEGER`, `architecture TEXT`, `block_count INTEGER`, `sha256 TEXT`.
 
 ---
 
@@ -255,12 +258,12 @@ fn test_vram_fit_calculation_rx580() {
 - `test_hot_swap_sidecar_lifecycle()`: Вызов горячей смены модели, проверка завершения старого процесса `llama-server.exe` и успешного запуска нового с флагом `-ngl`.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Время парсинга бинарного заголовка GGUF файла любого объема не превышает **20 мс**.
-- [ ] **AC-2:** Перетаскивание файла `.gguf` из проводника Windows мгновенно регистрирует модель в каталоге.
-- [ ] **AC-3:** Шкала VRAM Fit точно рассчитывает потребление видеопамяти под RX 580 с учетом резерва Windows DWM и KV-кэша.
-- [ ] **AC-4:** Переключение активной модели занимает не более **1.5 секунд** без перезапуска IDE.
-- [ ] **AC-5:** Удаление активной в данный момент модели заблокировано для предотвращения падения сайдкара.
-- [ ] **AC-6:** При сбое запуска новой модели происходит автоматический откат на базовую рабочую конфигурацию.
+- [x] **AC-1:** Время парсинга бинарного заголовка GGUF файла любого объема не превышает **20 мс**.
+- [x] **AC-2:** Перетаскивание файла `.gguf` из проводника Windows мгновенно регистрирует модель в каталоге.
+- [x] **AC-3:** Шкала VRAM Fit точно рассчитывает потребление видеопамяти под RX 580 с учетом резерва Windows DWM и KV-кэша.
+- [x] **AC-4:** Переключение активной модели занимает не более **1.5 секунд** без перезапуска IDE.
+- [x] **AC-5:** Удаление активной в данный момент модели заблокировано для предотвращения падения сайдкара.
+- [x] **AC-6:** При сбое запуска новой модели происходит автоматический откат на базовую рабочую конфигурацию.
 
 ### 5.4. Требования к Evidence Ledger
 - **Команды запуска тестов:**
@@ -274,8 +277,8 @@ fn test_vram_fit_calculation_rx580() {
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Спецификации [FEAT-SCR11-027](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-027-local-model-storage-inspector/README.md) и [FEAT-SCR11-028](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-028-vram-fit-hot-swap-dispatcher/README.md) полностью закрыты кодом и тестами.
-- [ ] Реализован бинарный парсер заголовка GGUF v3 (<20 мс) без чтения тензоров.
-- [ ] Интегрирован Drag & Drop обработчик файлов `.gguf`.
-- [ ] Реализован расчет VRAM Fit и диспетчер горячей смены моделей `llama-server.exe`.
-- [ ] Пройдены все тесты приемки.
+- [x] Спецификации [FEAT-SCR11-027](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-027-local-model-storage-inspector/README.md) и [FEAT-SCR11-028](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-028-vram-fit-hot-swap-dispatcher/README.md) полностью закрыты кодом и тестами.
+- [x] Реализован бинарный парсер заголовка GGUF v3 (<20 мс) без чтения тензоров.
+- [x] Интегрирован Drag & Drop обработчик файлов `.gguf`.
+- [x] Реализован расчет VRAM Fit и диспетчер горячей смены моделей `llama-server.exe`.
+- [x] Пройдены все тесты приемки.

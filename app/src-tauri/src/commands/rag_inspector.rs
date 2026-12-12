@@ -183,7 +183,7 @@ pub async fn cmd_rag_inspect_query(
 
     let mut stmt = conn
         .prepare(
-            "SELECT c.rowid_chunk, c.id, f.file_path, c.start_line, c.end_line,
+            "SELECT c.rowid, c.id, f.file_path, c.start_line, c.end_line,
                     c.chunk_type, c.symbol_name, c.content, e.embedding_blob
              FROM code_chunks c
              JOIN indexed_files f ON c.file_id = f.id

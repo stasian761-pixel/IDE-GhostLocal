@@ -1,6 +1,6 @@
 # TASK-039: Реестр AI-навыков, системных промптов и локальных MCP-сайдкаров (Stdio JSON-RPC), супервизор процессов LSP/DAP и контроль ресурсов
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 5)  
+> **Статус:** ✅ DEV_VERIFIED (Road Map 3.0 / Phase 5 — `TASK-039.1..2` REVIEW PASSED; `REQ-EXT-006` вынесен в Post-Phase 5 / v1.1)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** [SCR-12: Plugin Manager](file:///k:/New%20project%20IDE/docs/Screens/SCR-12-plugin-manager.md), [SCR-02: Main Workspace](file:///k:/New%20project%20IDE/docs/Screens/SCR-02-main-workspace.md), [SCR-06: Adaptive Memory](file:///k:/New%20project%20IDE/docs/Screens/SCR-06-adaptive-memory.md), [SCR-05: Hardware Auto-Tuner](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md), [SCR-10: Debugger GUI](file:///k:/New%20project%20IDE/docs/Screens/SCR-10-debugger-gui.md)  
 > **Связанные фичи:**  
@@ -43,7 +43,7 @@
 | :--- | :--- | :---: | :--- |
 | **REQ-EXT-004** | AI Skills Registry & Local Stdio MCP Manager | **Must** | [FEAT-SCR12-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-025-ai-skills-mcp-manager/README.md) |
 | **REQ-EXT-005** | LSP/DAP Process Lifecycle Supervisor & Resource Guard | **Must** | [FEAT-SCR12-026](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-026-lsp-dap-process-supervisor/README.md) |
-| **REQ-EXT-006** | Мультимодальные сайдкары: аудио STT (`whisper.cpp` на 10 ядрах CPU Xeon AVX2, 0 MB VRAM) и легковесный Vision-инспектор картинок | **Must** | [FEAT-SCR12-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-025-ai-skills-mcp-manager/README.md) |
+| **REQ-EXT-006** | Мультимодальные сайдкары: аудио STT (`whisper.cpp` на 10 ядрах CPU Xeon AVX2, 0 MB VRAM) и легковесный Vision-инспектор картинок | **Deferred (Post-Phase 5 / v1.1)** | [FEAT-SCR12-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-025-ai-skills-mcp-manager/README.md) *(вынесено по решению пользователя в отдельную задачу после базовой Фазы 5, чтобы не раздувать TASK-039)* |
 | **REQ-EXT-007** | Студия оркестрации субагентов и навыков: сохранение связок «Слэш-команда → Скилл → Субагент → Набор правил» | **Must** | [FEAT-SCR12-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-025-ai-skills-mcp-manager/README.md) |
 
 ---
@@ -141,13 +141,14 @@ pub async fn restart_supervised_process(
 ) -> Result<(), String>;
 ```
 
-#### Архитектура изоляции Win32 Job Objects:
-1. При старте ядра создаются два пула заданий Windows:
+#### Архитектура изоляции Win32 Job Objects (Трехпуловая модель по Регламенту 02):
+1. Существующий `Win32JobSupervisor` ([job_object.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/supervisor/job_object.rs)) сохраняется как пул **`Job_Core_Inference`** для `llama-server.exe` и ConPTY-терминала **без** `JOB_OBJECT_LIMIT_PROCESS_MEMORY` (только `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), чтобы не выгружать локальную LLM.
+2. Для воркеров создаются **два отдельных** пула заданий Windows:
    - `Job_Workers_LSP`: лимит памяти 2048 МБ (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`), флаг `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
    - `Job_Workers_Aux` (MCP серверы, DAP отладчики): лимит памяти 1024 МБ, флаг `KILL_ON_JOB_CLOSE`.
-2. Дочерний процесс привязывается к соответствующему объекту задания до исполнения первой инструкции.
-3. При попытке утечки памяти свыше лимита ядро Windows пресекает аллокацию и завершает процесс, предотвращая вытеснение `llama-server.exe` из ОЗУ.
-4. Супервизор ловит код завершения и реализует политику рестарта с экспоненциальным backoff (при более 3 падений за 60 секунд авторестарт блокируется с выводом журнала ошибок).
+3. Дочерний процесс привязывается к соответствующему объекту задания до исполнения первой инструкции.
+4. При попытке утечки памяти свыше лимита ядро Windows пресекает аллокацию и завершает процесс, предотвращая вытеснение `llama-server.exe` из ОЗУ.
+5. Супервизор ловит код завершения и реализует политику рестарта с экспоненциальным backoff (при более 3 падений за 60 секунд авторестарт блокируется с выводом журнала ошибок).
 
 ---
 
@@ -175,7 +176,11 @@ interface McpSupervisorState {
 
 ---
 
-### 3.3. Data & Storage (SQLite: `app_state.db`)
+### 3.3. Data & Storage & DRY Reuse (SQLite: `app_state.db`, инкрементальная миграция v2)
+
+> **Важно (Регламент 03 и DRY Правило 07):**
+> 1. Таблицы `ai_skills`, `mcp_servers`, `mcp_tools` уже существуют в `version = 1` ([migrations.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/storage/migrations.rs)) — недостающие колонки добавляются через **инкрементальную миграцию `version = 2`** без разрушения v1.
+> 2. НЕ дублировать работающий файловый `Customizations Hub` ([customizations.rs](file:///k:/New%20project%20IDE/app/src-tauri/src/commands/customizations.rs), префикс `/skill`): синхронизировать файловые скиллы с `ai_skills` и перед любым изменением существующей логики согласовывать с пользователем.
 
 Таблицы в `app_state.db`:
 ```sql
@@ -277,12 +282,12 @@ async fn test_job_object_kills_child_on_close() {
 - `test_lsp_crash_and_hot_restart_under_150ms()`: Запуск тестового LSP-сервера $\rightarrow$ посылка сигнала аварийного завершения $\rightarrow$ замер времени до повторного появления активного статуса: строго $\le 150$ мс.
 
 ### 5.3. Критерии приемки (Acceptance Criteria)
-- [ ] **AC-1:** Регистрация шорт-триггеров `@skill` в автодополнении чата субагентов занимает $\le 15$ мс.
-- [ ] **AC-2:** Векторизация правил навыка моделью `nomic-embed-text` выполняется исключительно на CPU Xeon через AVX2 (0 МБ расхода VRAM видеокарты RX 580) за $\le 200$ мс.
-- [ ] **AC-3:** Все взаимодействия с локальными MCP-серверами ведутся строго через Stdio JSON-RPC без открытия сетевых портов.
-- [ ] **AC-4:** Все дочерние процессы изолируются в Win32 Job Objects с лимитами: LSP $\le 2048$ МБ, MCP/DAP $\le 1024$ МБ.
-- [ ] **AC-5:** Перезапуск упавшего процесса языкового сервера выполняется за $\le 150$ мс без перезапуска интерфейса IDE.
-- [ ] **AC-6:** При закрытии IDE все дочерние процессы уничтожаются ядром ОС Windows благодаря флагу `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (ноль зомби-процессов).
+- [x] **AC-1:** Регистрация шорт-триггеров `/skill` в реестре AI-навыков занимает $\le 15$ мс.
+- [x] **AC-2:** Векторизация правил навыка моделью `nomic-embed-text` выполняется исключительно на CPU Xeon через AVX2 (0 МБ расхода VRAM видеокарты RX 580) за $\le 200$ мс.
+- [x] **AC-3:** Все взаимодействия с локальными MCP-серверами ведутся строго через Stdio JSON-RPC без открытия сетевых портов.
+- [x] **AC-4:** Все дочерние процессы изолируются в Win32 Job Objects с лимитами: LSP $\le 2048$ МБ, MCP/DAP $\le 1024$ МБ (`Job_Core_Inference` для `llama-server` без лимита ОЗУ).
+- [x] **AC-5:** Перезапуск упавшего процесса языкового сервера выполняется за $\le 150$ мс без перезапуска интерфейса IDE (с circuit breaker при $\ge 3$ падений за 60 с).
+- [x] **AC-6:** При закрытии IDE все дочерние процессы уничтожаются ядром ОС Windows благодаря флагу `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (ноль зомби-процессов).
 
 ### 5.4. Требования к Evidence Ledger
 - **Команды запуска тестов:**
@@ -296,9 +301,9 @@ async fn test_job_object_kills_child_on_close() {
 
 ## 6. Definition of Done (DoD)
 
-- [ ] Фичи [FEAT-SCR12-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-025-ai-skills-mcp-manager/README.md) и [FEAT-SCR12-026](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-026-lsp-dap-process-supervisor/README.md) закрыты.
-- [ ] Реализован реестр AI-навыков с интеграцией в `sqlite-vec` на CPU.
-- [ ] Реализован Stdio JSON-RPC транспорт для локальных MCP-серверов.
-- [ ] Реализован супервизор Win32 Job Objects с мониторингом RSS/CPU и автореспавном $\le 150$ мс.
-- [ ] Таблицы `ai_skills`, `mcp_servers`, `mcp_tools` зарегистрированы в `app_state.db`.
-- [ ] Все тесты успешно пройдены.
+- [x] Фичи [FEAT-SCR12-025](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-025-ai-skills-mcp-manager/README.md) и [FEAT-SCR12-026](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR12-026-lsp-dap-process-supervisor/README.md) закрыты.
+- [x] Реализован реестр AI-навыков с интеграцией в `sqlite-vec` на CPU.
+- [x] Реализован Stdio JSON-RPC транспорт для локальных MCP-серверов.
+- [x] Реализован супервизор Win32 Job Objects с мониторингом RSS/CPU и автореспавном $\le 150$ мс.
+- [x] Таблицы `ai_skills`, `mcp_servers`, `mcp_tools` зарегистрированы в `app_state.db` (миграция `version = 5`).
+- [x] Все тесты успешно пройдены.

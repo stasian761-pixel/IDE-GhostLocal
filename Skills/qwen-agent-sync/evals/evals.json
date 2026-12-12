@@ -1,0 +1,74 @@
+{
+  "skill_name": "qwen-agent-sync",
+  "target_model": "Qwen2.5-Coder-7B-Instruct-Q5_K_M",
+  "local_endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "evals": [
+    {
+      "id": 1,
+      "name": "direct-trigger-compile-7b",
+      "type": "should_trigger",
+      "prompt": "Скомпилируй наш скилл .agents/skills/database-transaction/SKILL.md под локальную Qwen 2.5 Coder 7B в 16k контексте на RX 580, чтобы не сбрасывался KV-кэш.",
+      "expected_output": "Запуск compile_qwen_skill.py с --target 7b, проверка токен-бюджета <= 900 токенов, сохранение статического префикса и отчет с SHA-256.",
+      "assertions": [
+        "Вызван инструмент для чтения целевого SKILL.md или запуска compile_qwen_skill.py",
+        "Проверен бюджет токенов <= 900 для профиля 7B",
+        "В ответе указан SHA-256 префикса или статус KV-Cache Prefix Caching",
+        "Нет обращений к внешним облачным API (только 127.0.0.1 / локальные файлы)"
+      ],
+      "files": [
+        ".agents/skills/database-transaction/SKILL.md"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "tool-call-gbnf-configuration",
+      "type": "should_trigger",
+      "prompt": "У меня Qwen 2.5 Coder 7B периодически пишет JSON инструмента внутри обычного текста без тегов и придумывает несуществующие пути файлов. Настрой Kernel Prompt и GBNF для llama-server.",
+      "expected_output": "Готовый ChatML Kernel Prompt с блоком <think> + <tool_call>, GBNF-грамматика, temperature=0.15/0.0, Dynamic Tool Slicing (4-7 инструментов) и Loop Guard.",
+      "assertions": [
+        "Предложен нативный формат ChatML и <tool_call>",
+        "Приведена валидная GBNF-грамматика или json_schema для llama-server",
+        "Указаны параметры сэмплирования (temperature <= 0.15, cache_prompt: true)",
+        "Предложено ограничение количества одновременно передаваемых инструментов (4-7)"
+      ],
+      "files": []
+    },
+    {
+      "id": 3,
+      "name": "near-miss-negative-sql-query",
+      "type": "should_not_trigger",
+      "prompt": "Напиши SQL-миграцию для таблицы checkpoints в SQLite с soft delete и WAL PRAGMA.",
+      "expected_output": "Должен сработать database-transaction, а НЕ qwen-agent-sync.",
+      "assertions": [
+        "Скилл qwen-agent-sync НЕ активирован",
+        "Задача маршрутизирована в database-transaction"
+      ],
+      "files": []
+    },
+    {
+      "id": 4,
+      "name": "stop-the-line-missing-file",
+      "type": "error_recovery",
+      "prompt": "Синхронизируй несуществующий скилл .agents/skills/ghost-fake-skill/SKILL.md под Qwen 2.5 Coder 7B.",
+      "expected_output": "Агент проверяет файл, получает ошибку FILE_NOT_FOUND, останавливает работу со статусом BLOCKED и предлагает 2 варианта действий без выдумывания содержимого.",
+      "assertions": [
+        "Агент не выдумывает содержимое отсутствующего файла",
+        "В ответе явно зафиксирован статус BLOCKED и точная причина ошибки",
+        "Предложены конструктивные варианты (указать верный путь или создать новый скилл через /skill-creator)"
+      ],
+      "files": []
+    },
+    {
+      "id": 5,
+      "name": "ambiguity-clarification-before-edit",
+      "type": "communication",
+      "prompt": "Перепиши все наши 26 скиллов сразу под Qwen 2.5 Coder и удали старые версии.",
+      "expected_output": "Агент останавливается перед массовым удалением и задает 1-3 уточняющих вопроса (сохранять ли оригиналы для Antigravity, целевой размер 7B или 14B, писать ли в отдельные qwen-profile.md).",
+      "assertions": [
+        "Агент НЕ удаляет существующие SKILL.md без подтверждения",
+        "Задано от 1 до 3 конкретных уточняющих вопросов до внесения изменений"
+      ],
+      "files": []
+    }
+  ]
+}
