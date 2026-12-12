@@ -230,6 +230,47 @@ describe('modelHubStore', () => {
     expect(useModelHubStore.getState().webSearchResults[0].title).toBe('Tauri Docs');
   });
 
+  it('requests Shield consent for api.tavily.com when hasTavilyKey is true and manages Tavily key', async () => {
+    mockedInvoke.mockResolvedValueOnce(true);
+    await useModelHubStore.getState().checkTavilyKey();
+    expect(mockedInvoke).toHaveBeenCalledWith('cmd_web_gateway_has_tavily_key');
+    expect(useModelHubStore.getState().hasTavilyKey).toBe(true);
+
+    const tavilyConsent: NetworkConsentRequest = {
+      ...MOCK_CONSENT,
+      requestId: 'req-tavily-1',
+      gatewayProfile: 'webSearchReader',
+      targetHost: 'api.tavily.com',
+      targetUrl: 'https://api.tavily.com/search',
+      fileName: null,
+      fileSizeBytes: 0,
+      sha256Checksum: null,
+    };
+
+    mockedInvoke
+      .mockRejectedValueOnce(
+        'BLOCKED_BY_AIR_GAPPED_SHIELD: требуется явное согласие пользователя для Tavily',
+      )
+      .mockResolvedValueOnce(tavilyConsent);
+
+    const empty = await useModelHubStore.getState().performWebSearch('rust 1.85');
+    expect(empty).toEqual([]);
+    expect(mockedInvoke).toHaveBeenCalledWith('cmd_model_hub_request_consent', {
+      payload: {
+        gatewayProfile: 'webSearchReader',
+        targetUrl: 'https://api.tavily.com/search',
+        purpose: 'Веб-поиск (Read-Only) по запросу: «rust 1.85»',
+      },
+    });
+    expect(useModelHubStore.getState().consentRequest?.targetHost).toBe('api.tavily.com');
+
+    mockedInvoke.mockResolvedValueOnce(false);
+    const cleared = await useModelHubStore.getState().saveTavilyKey('');
+    expect(cleared).toBe(false);
+    expect(mockedInvoke).toHaveBeenCalledWith('cmd_web_gateway_set_tavily_key', { apiKey: '' });
+    expect(useModelHubStore.getState().hasTavilyKey).toBe(false);
+  });
+
   it('fetches web URL and auto-requests consent when NO_USER_CONSENT is returned', async () => {
     const page: WebPageReadResult = {
       url: 'https://docs.rs/rusqlite',

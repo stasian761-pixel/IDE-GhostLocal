@@ -1925,4 +1925,22 @@ export const x = 42;
         assert!(!sub.join("README.md").exists());
         assert!(sub.join("Stack.md").is_file());
     }
+
+    #[test]
+    fn test_parse_web_search_with_optional_tavily_attributes() {
+        let reply = r#"
+            <web_search query="погода в Москве сегодня" />
+            <web_search query="Rust 1.82 changelog" topic="news" search_depth="basic" />
+        "#;
+        let calls = parse_read_only_tool_calls(reply);
+        assert_eq!(calls.len(), 2);
+        assert!(matches!(
+            &calls[0],
+            ReadOnlyToolCall::WebSearch { query } if query == "погода в Москве сегодня"
+        ));
+        assert!(matches!(
+            &calls[1],
+            ReadOnlyToolCall::WebSearch { query } if query == "Rust 1.82 changelog"
+        ));
+    }
 }

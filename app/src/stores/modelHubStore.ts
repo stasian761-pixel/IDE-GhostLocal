@@ -17,6 +17,7 @@ import { useDownloadStore } from './downloadStore';
 import { useModelRegistryStore } from './modelRegistryStore';
 
 const DUCKDUCKGO_SEARCH_URL = 'https://html.duckduckgo.com/html/';
+const TAVILY_SEARCH_URL = 'https://api.tavily.com/search';
 
 export interface ModelHubState {
   isOpen: boolean;
@@ -25,6 +26,8 @@ export interface ModelHubState {
   activeFilter: ModelHubFilter;
   searchQuery: string;
   hasHfToken: boolean;
+  hasTavilyKey: boolean;
+  tavilyKeySaving: boolean;
   auditLog: NetworkAuditEntry[];
   consentRequest: NetworkConsentRequest | null;
   pendingDownloadModel: CuratedModelMetadata | null;
@@ -45,6 +48,8 @@ export interface ModelHubState {
   loadCatalog: (totalVramMb?: number) => Promise<void>;
   checkHfToken: () => Promise<void>;
   saveHfToken: (token: string) => Promise<boolean>;
+  checkTavilyKey: () => Promise<void>;
+  saveTavilyKey: (apiKey: string) => Promise<boolean>;
   loadAuditLog: (limit?: number) => Promise<void>;
   clearAuditLog: () => Promise<void>;
   requestModelConsent: (model: CuratedModelMetadata) => Promise<NetworkConsentRequest | null>;
@@ -66,6 +71,8 @@ const initialState = {
   activeFilter: 'all' as ModelHubFilter,
   searchQuery: '',
   hasHfToken: false,
+  hasTavilyKey: false,
+  tavilyKeySaving: false,
   auditLog: [] as NetworkAuditEntry[],
   consentRequest: null as NetworkConsentRequest | null,
   pendingDownloadModel: null as CuratedModelMetadata | null,
@@ -169,6 +176,9 @@ export const useModelHubStore = create<ModelHubState>((set, get) => ({
     if (tab === 'local') {
       void useModelRegistryStore.getState().fetchModels();
     }
+    if (tab === 'webGateway') {
+      void get().checkTavilyKey();
+    }
   },
 
   setFilter: (filter) => {
@@ -220,6 +230,41 @@ export const useModelHubStore = create<ModelHubState>((set, get) => ({
     } catch (err) {
       set({
         error: `Не удалось сохранить HF_TOKEN: ${extractErrorMessage(err)}`,
+        statusMessage: null,
+      });
+      return false;
+    }
+  },
+
+  checkTavilyKey: async () => {
+    try {
+      const hasKey = await invoke<boolean>('cmd_web_gateway_has_tavily_key');
+      set({ hasTavilyKey: Boolean(hasKey) });
+    } catch (err) {
+      set({ error: `Не удалось проверить статус ключа Tavily: ${extractErrorMessage(err)}` });
+    }
+  },
+
+  saveTavilyKey: async (apiKey) => {
+    const trimmed = apiKey.trim();
+    set({ tavilyKeySaving: true, error: null, statusMessage: null });
+    try {
+      const hasKey = await invoke<boolean>('cmd_web_gateway_set_tavily_key', {
+        apiKey: trimmed,
+      });
+      const enabled = Boolean(hasKey);
+      set({
+        hasTavilyKey: enabled,
+        tavilyKeySaving: false,
+        statusMessage: enabled
+          ? 'API-ключ Tavily Search зашифрован и сохранён через Windows DPAPI.'
+          : 'API-ключ Tavily Search удалён. Активен резервный поиск DuckDuckGo.',
+      });
+      return enabled;
+    } catch (err) {
+      set({
+        tavilyKeySaving: false,
+        error: `Не удалось сохранить ключ Tavily Search: ${extractErrorMessage(err)}`,
         statusMessage: null,
       });
       return false;
@@ -393,10 +438,8 @@ export const useModelHubStore = create<ModelHubState>((set, get) => ({
       const message = extractErrorMessage(err);
       set({ isWebLoading: false, error: message });
       if (isConsentRequiredError(message)) {
-        await get().requestWebConsent(
-          DUCKDUCKGO_SEARCH_URL,
-          `Веб-поиск (Read-Only) по запросу: «${trimmed}»`,
-        );
+        const consentUrl = get().hasTavilyKey ? TAVILY_SEARCH_URL : DUCKDUCKGO_SEARCH_URL;
+        await get().requestWebConsent(consentUrl, `Веб-поиск (Read-Only) по запросу: «${trimmed}»`);
       }
       return [];
     }

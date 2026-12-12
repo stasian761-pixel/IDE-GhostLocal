@@ -101,7 +101,7 @@ use commands::model_hub::{
     cmd_model_hub_clear_audit_log, cmd_model_hub_get_audit_log, cmd_model_hub_get_catalog,
     cmd_model_hub_get_recommendations, cmd_model_hub_has_hf_token, cmd_model_hub_request_consent,
     cmd_model_hub_set_hf_token, cmd_model_hub_submit_consent, cmd_web_gateway_fetch_url,
-    cmd_web_gateway_search,
+    cmd_web_gateway_has_tavily_key, cmd_web_gateway_search, cmd_web_gateway_set_tavily_key,
 };
 use commands::models::{
     cmd_apply_lora_hot_swap, cmd_attach_lora_adapter, cmd_delete_registered_model,
@@ -523,6 +523,8 @@ pub fn run() {
             cmd_model_hub_clear_audit_log,
             cmd_web_gateway_fetch_url,
             cmd_web_gateway_search,
+            cmd_web_gateway_set_tavily_key,
+            cmd_web_gateway_has_tavily_key,
             // Phase 5: TASK-036 Resumable 4-Chunk Downloader & Streaming SHA-256 Verifier
             cmd_download_get_tasks,
             cmd_download_start,

@@ -236,6 +236,7 @@ describe('ModelHubModal & AirGappedConsentModal', () => {
     });
 
     mockedInvoke
+      .mockResolvedValueOnce(false) // cmd_web_gateway_has_tavily_key on WebGatewayTab mount
       .mockResolvedValueOnce([
         {
           title: 'Rust Documentation',

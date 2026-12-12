@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use uuid::Uuid;
 
+use crate::model_hub::dpapi::load_tavily_api_key;
 use crate::security::network_shield::{
     is_allowed_web_reader_url, is_non_public_ip, AirGappedNetworkShield, GatewayProfile,
 };
@@ -16,7 +17,9 @@ use crate::storage::DatabaseManager;
 pub const MAX_WEB_RESPONSE_BYTES: usize = 512 * 1024;
 const REQUEST_TIMEOUT_SECS: u64 = 15;
 const MAX_REDIRECTS: usize = 3;
-const DUCKDUCKGO_HOST: &str = "html.duckduckgo.com";
+pub const DUCKDUCKGO_HOST: &str = "html.duckduckgo.com";
+pub const TAVILY_HOST: &str = "api.tavily.com";
+const TAVILY_SEARCH_URL: &str = "https://api.tavily.com/search";
 
 /// Consent request payload emitted to the frontend (`shield://show-consent-modal`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,13 +72,19 @@ pub struct WebPageReadResult {
     pub fetched_at: String,
 }
 
-/// Single search hit parsed from DuckDuckGo HTML search results.
+/// Single search hit parsed from Tavily Search API or DuckDuckGo HTML search results.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WebSearchResultItem {
     pub title: String,
     pub url: String,
     pub snippet: String,
+    #[serde(default)]
+    pub published_date: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub is_answer: Option<bool>,
 }
 
 /// Validates that all DNS-resolved socket addresses are public IPs (DNS-level SSRF guard).
@@ -359,6 +368,9 @@ async fn search_web_fallback_providers(
                             title: title.to_string(),
                             url: format!("https://{wiki_host}/wiki/{slug}"),
                             snippet: clean_snip,
+                            published_date: None,
+                            provider: Some("wikipedia".to_string()),
+                            is_answer: Some(false),
                         });
                     }
                 }
@@ -404,6 +416,9 @@ async fn search_web_fallback_providers(
                                             "Обсуждение/статья Hacker News ({} баллов)",
                                             hit.get("points").and_then(|p| p.as_u64()).unwrap_or(0)
                                         ),
+                                        published_date: None,
+                                        provider: Some("hackernews".to_string()),
+                                        is_answer: Some(false),
                                     });
                                 }
                             }
@@ -418,8 +433,182 @@ async fn search_web_fallback_providers(
     Ok(results)
 }
 
-/// Performs a strictly Read-Only web search via DuckDuckGo HTML with automatic
-/// Wikipedia + Hacker News Algolia fallback when DDG returns HTTP 403.
+#[derive(Debug, Serialize)]
+struct TavilySearchRequest<'a> {
+    api_key: &'a str,
+    query: &'a str,
+    search_depth: &'static str,
+    include_answer: bool,
+    max_results: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct TavilySearchApiResponse {
+    #[serde(default)]
+    answer: Option<String>,
+    #[serde(default)]
+    results: Vec<TavilySearchApiItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TavilySearchApiItem {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    published_date: Option<String>,
+}
+
+/// Parses Tavily Search API JSON response into `WebSearchResultItem` entries.
+/// If Tavily returns a non-empty synthesized `answer`, it is inserted as the first item
+/// with `is_answer: Some(true)` followed by up to `max_results` source results.
+pub fn parse_tavily_search_response(
+    json_str: &str,
+    max_results: usize,
+) -> Result<Vec<WebSearchResultItem>, String> {
+    let parsed: TavilySearchApiResponse = serde_json::from_str(json_str)
+        .map_err(|e| format!("Ошибка разбора ответа Tavily API: {e}"))?;
+
+    let mut items = Vec::new();
+    if let Some(answer) = parsed.answer {
+        let clean_answer = normalize_whitespace(answer.trim());
+        if !clean_answer.is_empty() {
+            items.push(WebSearchResultItem {
+                title: "Краткий ответ Tavily".to_string(),
+                url: String::new(),
+                snippet: clean_answer,
+                published_date: None,
+                provider: Some("tavily".to_string()),
+                is_answer: Some(true),
+            });
+        }
+    }
+
+    let mut source_count = 0usize;
+    for raw in parsed.results {
+        if source_count >= max_results {
+            break;
+        }
+        let title = normalize_whitespace(raw.title.trim());
+        let url = raw.url.trim().to_string();
+        if title.is_empty() && url.is_empty() {
+            continue;
+        }
+        let snippet = normalize_whitespace(raw.content.trim());
+        let published_date = raw
+            .published_date
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+
+        items.push(WebSearchResultItem {
+            title,
+            url,
+            snippet,
+            published_date,
+            provider: Some("tavily".to_string()),
+            is_answer: Some(false),
+        });
+        source_count += 1;
+    }
+
+    Ok(items)
+}
+
+async fn execute_tavily_search_post(
+    db: &DatabaseManager,
+    host: &str,
+    api_key: &str,
+    query: &str,
+    max_results: usize,
+) -> Result<String, String> {
+    let validated_addr =
+        resolve_and_validate_host(db, host, TAVILY_SEARCH_URL, "web_search").await?;
+    let client = build_readonly_client(host.to_string(), validated_addr)?;
+    let payload = TavilySearchRequest {
+        api_key,
+        query,
+        search_depth: "basic",
+        include_answer: true,
+        max_results,
+    };
+
+    let response = client
+        .post(TAVILY_SEARCH_URL)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| {
+            log_audit_with_db(db, host, "web_search", false, Some("HTTP_REQUEST_ERROR"));
+            format!("Ошибка сетевого запроса к Tavily API: {e}")
+        })?;
+
+    if !response.status().is_success() {
+        let code = response.status().as_u16();
+        let reason = format!("HTTP_{code}");
+        log_audit_with_db(db, host, "web_search", false, Some(&reason));
+        return Err(match code {
+            401 | 403 => format!(
+                "Tavily API отклонил ключ ({code}). Проверьте API-ключ в Model Hub → Web-поиск."
+            ),
+            429 => "Превышен лимит запросов Tavily API (429). Повторите попытку позже.".to_string(),
+            _ => format!("Tavily API вернул статус HTTP {code}"),
+        });
+    }
+
+    let (body, _truncated) = read_bounded_body(response).await?;
+    Ok(body)
+}
+
+/// Performs a web search via Tavily Search API (`https://api.tavily.com/search`)
+/// strictly gated by `AirGappedNetworkShield` (`WebSearchReader`) + DNS SSRF pinning.
+pub async fn search_web_tavily(
+    shield: &AirGappedNetworkShield,
+    db: &DatabaseManager,
+    api_key: &str,
+    query: &str,
+    max_results: usize,
+) -> Result<Vec<WebSearchResultItem>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err("Поисковый запрос не может быть пустым".to_string());
+    }
+
+    let host = is_allowed_web_reader_url(TAVILY_SEARCH_URL)?;
+    let has_consent = shield
+        .consume_or_check_profile_consent(GatewayProfile::WebSearchReader, &host)
+        .await;
+    if !has_consent {
+        log_audit_with_db(db, &host, "web_search", false, Some("NO_USER_CONSENT"));
+        return Err(format!(
+            "BLOCKED_BY_AIR_GAPPED_SHIELD: требуется явное согласие пользователя для веб-поиска ({host})"
+        ));
+    }
+
+    let limit = max_results.clamp(1, 20);
+    let body = execute_tavily_search_post(db, &host, api_key, trimmed, limit).await?;
+    let results = parse_tavily_search_response(&body, limit)?;
+
+    log_audit_with_db(
+        db,
+        &host,
+        "web_search",
+        !results.is_empty(),
+        Some(if results.is_empty() {
+            "TAVILY_SEARCH_EMPTY"
+        } else {
+            "TAVILY_SEARCH_OK"
+        }),
+    );
+
+    Ok(results)
+}
+
+/// Performs a strictly Read-Only web search.
+/// Uses Tavily Search API (`api.tavily.com`) when a local DPAPI-encrypted Tavily API key is stored;
+/// falls back seamlessly to DuckDuckGo HTML + Wikipedia/Hacker News when no key is configured.
 pub async fn search_web_readonly(
     shield: &AirGappedNetworkShield,
     db: &DatabaseManager,
@@ -429,6 +618,18 @@ pub async fn search_web_readonly(
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Err("Поисковый запрос не может быть пустым".to_string());
+    }
+
+    let tavily_key = db
+        .get_global_conn()
+        .ok()
+        .and_then(|conn| load_tavily_api_key(&conn).ok())
+        .flatten()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
+
+    if let Some(api_key) = tavily_key {
+        return search_web_tavily(shield, db, &api_key, trimmed, max_results).await;
     }
 
     let has_consent = shield
@@ -574,6 +775,9 @@ pub fn parse_duckduckgo_html(
                 title,
                 url: resolved_url,
                 snippet,
+                published_date: None,
+                provider: Some("duckduckgo".to_string()),
+                is_answer: Some(false),
             });
         }
     }

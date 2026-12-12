@@ -3,22 +3,242 @@ import {
   ArrowLeft,
   BookOpen,
   BookmarkPlus,
+  Calendar,
   Check,
   Copy,
   ExternalLink,
   Globe,
+  KeyRound,
   Loader2,
   Search,
   ShieldCheck,
+  Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { WebPageReadResult, WebSearchResultItem } from '../../core/ipc/modelHubTypes';
 import { useModelHubStore } from '../../stores/modelHubStore';
 import { useRulesStore } from '../../stores/rulesStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
+
+function formatProviderLabel(provider?: string | null): string | null {
+  const normalized = provider?.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === 'tavily') return 'Tavily';
+  if (normalized === 'duckduckgo') return 'DuckDuckGo';
+  return provider?.trim() ?? null;
+}
+
+const TavilyApiKeyCard: React.FC<{
+  hasTavilyKey: boolean;
+  isSaving: boolean;
+  onSaveKey: (apiKey: string) => Promise<boolean>;
+}> = ({ hasTavilyKey, isSaving, onSaveKey }) => {
+  const [apiKeyInput, setApiKeyInput] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed) return;
+    const saved = await onSaveKey(trimmed);
+    if (saved) setApiKeyInput('');
+  };
+
+  const handleDelete = async () => {
+    await onSaveKey('');
+    setApiKeyInput('');
+  };
+
+  return (
+    <section
+      aria-label="Настройка API-ключа Tavily Search"
+      className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--foreground)]">
+          <KeyRound className="h-3.5 w-3.5 text-[var(--primary)]" />
+          <span>Tavily Search API (DPAPI)</span>
+        </div>
+        <span
+          className={
+            hasTavilyKey
+              ? 'inline-flex items-center gap-1 rounded-full border border-[var(--primary)]/40 bg-[var(--primary)]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--primary)]'
+              : 'inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--background)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)]'
+          }
+        >
+          {hasTavilyKey ? 'Tavily Search активен' : 'DuckDuckGo (fallback без ключа)'}
+        </span>
+      </div>
+
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-wrap gap-2">
+        <input
+          type="password"
+          value={apiKeyInput}
+          onChange={(e) => setApiKeyInput(e.target.value)}
+          placeholder="tvly-..."
+          aria-label="API-ключ Tavily Search"
+          autoComplete="off"
+          className="min-w-48 flex-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-1.5 font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+        />
+        <button
+          type="submit"
+          disabled={isSaving || !apiKeyInput.trim()}
+          aria-label="Сохранить ключ Tavily Search"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50"
+        >
+          {isSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+          <span>Сохранить ключ</span>
+        </button>
+        {hasTavilyKey && (
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => void handleDelete()}
+            aria-label="Удалить ключ Tavily Search"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50"
+          >
+            <Trash2 className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <span>Удалить ключ</span>
+          </button>
+        )}
+      </form>
+
+      <p className="text-[11px] text-[var(--muted-foreground)]">
+        Ключ шифруется локально через Windows DPAPI и используется агентом при{' '}
+        <code className="rounded bg-[var(--background)] px-1 py-0.5 font-mono text-[10px] text-[var(--foreground)]">
+          &lt;web_search&gt;
+        </code>{' '}
+        для точных фактов без галлюцинаций.
+      </p>
+    </section>
+  );
+};
+
+const TavilyAnswerCard: React.FC<{ item: WebSearchResultItem }> = ({ item }) => {
+  const providerLabel = formatProviderLabel(item.provider);
+  const cleanUrl = item.url.trim();
+
+  return (
+    <section
+      aria-label="Краткий ответ Tavily"
+      className="space-y-2 rounded-xl border border-[var(--primary)]/45 bg-[var(--primary)]/10 p-3.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--foreground)]">
+          <Sparkles className="h-3.5 w-3.5 text-[var(--primary)]" />
+          <span>Краткий ответ Tavily</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {item.publishedDate && (
+            <span className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+              <Calendar className="h-2.5 w-2.5" />
+              <span>{item.publishedDate}</span>
+            </span>
+          )}
+          {providerLabel && (
+            <span className="rounded border border-[var(--primary)]/40 bg-[var(--card)] px-2 py-0.5 text-[10px] font-semibold text-[var(--primary)]">
+              {providerLabel}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <p className="select-text whitespace-pre-wrap text-xs leading-relaxed text-[var(--foreground)]">
+        {item.snippet || item.title}
+      </p>
+
+      {cleanUrl && (
+        <a
+          href={cleanUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex max-w-full items-center gap-1 truncate font-mono text-[10px] text-[var(--primary)] underline-offset-2 hover:underline"
+          title={cleanUrl}
+        >
+          <ExternalLink className="h-3 w-3 shrink-0" />
+          <span className="truncate">{cleanUrl}</span>
+        </a>
+      )}
+    </section>
+  );
+};
+
+const WebSearchResultRow: React.FC<{
+  item: WebSearchResultItem;
+  isLoading: boolean;
+  isSaved: boolean;
+  onReadUrl: (url: string) => void;
+  onSaveToMemory: (title: string, url: string, content: string) => void;
+}> = ({ item, isLoading, isSaved, onReadUrl, onSaveToMemory }) => {
+  const providerLabel = formatProviderLabel(item.provider);
+  const cleanUrl = item.url.trim();
+
+  return (
+    <li className="flex flex-col gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 md:flex-row md:items-start md:justify-between">
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-semibold text-[var(--foreground)]">{item.title}</span>
+          {providerLabel && (
+            <span className="rounded border border-[var(--primary)]/35 bg-[var(--primary)]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--primary)]">
+              {providerLabel}
+            </span>
+          )}
+          {item.publishedDate && (
+            <span className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+              <Calendar className="h-2.5 w-2.5" />
+              <span>{item.publishedDate}</span>
+            </span>
+          )}
+        </div>
+        {cleanUrl && (
+          <a
+            href={cleanUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex max-w-full items-center gap-1 truncate font-mono text-[10px] text-[var(--primary)] underline-offset-2 hover:underline"
+            title={cleanUrl}
+          >
+            <ExternalLink className="h-3 w-3 shrink-0" />
+            <span className="truncate">{cleanUrl}</span>
+          </a>
+        )}
+        {item.snippet && <p className="text-xs text-[var(--muted-foreground)]">{item.snippet}</p>}
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          disabled={isLoading || isSaved}
+          onClick={() => onSaveToMemory(item.title, cleanUrl, item.snippet || item.title)}
+          aria-label={`Сохранить ${item.title} в базу знаний и память`}
+          title="Сохранить в базу знаний (@rules) и адаптивную память со ссылкой на источник"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--muted)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)]/50 focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-60"
+        >
+          {isSaved ? (
+            <Check className="h-3.5 w-3.5 text-[var(--primary)]" />
+          ) : (
+            <BookmarkPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
+          )}
+          <span>{isSaved ? 'Сохранено' : 'В БЗ и память'}</span>
+        </button>
+        {cleanUrl && (
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => onReadUrl(cleanUrl)}
+            aria-label={`Прочитать страницу ${item.title}`}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--muted)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)]/50 focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-[var(--primary)]" />
+            <span>Прочитать</span>
+          </button>
+        )}
+      </div>
+    </li>
+  );
+};
 
 const WebSearchResultsList: React.FC<{
   results: WebSearchResultItem[];
@@ -26,68 +246,38 @@ const WebSearchResultsList: React.FC<{
   savedUrls: Record<string, boolean>;
   onReadUrl: (url: string) => void;
   onSaveToMemory: (title: string, url: string, content: string) => void;
-}> = ({ results, isLoading, savedUrls, onReadUrl, onSaveToMemory }) => (
-  <div className="space-y-2">
-    <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
-      Результаты поиска ({results.length})
-    </h3>
-    <ul className="space-y-2">
-      {results.map((item) => {
-        const isSaved = Boolean(savedUrls[item.url]);
-        return (
-          <li
-            key={item.url}
-            className="flex flex-col gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 md:flex-row md:items-start md:justify-between"
-          >
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="text-xs font-semibold text-[var(--foreground)]">{item.title}</div>
-              <a
-                href={item.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex max-w-full items-center gap-1 truncate font-mono text-[10px] text-[var(--primary)] underline-offset-2 hover:underline"
-                title={item.url}
-              >
-                <ExternalLink className="h-3 w-3 shrink-0" />
-                <span className="truncate">{item.url}</span>
-              </a>
-              {item.snippet && (
-                <p className="text-xs text-[var(--muted-foreground)]">{item.snippet}</p>
-              )}
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                disabled={isLoading || isSaved}
-                onClick={() => onSaveToMemory(item.title, item.url, item.snippet || item.title)}
-                aria-label={`Сохранить ${item.title} в базу знаний и память`}
-                title="Сохранить в базу знаний (@rules) и адаптивную память со ссылкой на источник"
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--muted)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)]/50 focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-60"
-              >
-                {isSaved ? (
-                  <Check className="h-3.5 w-3.5 text-[var(--primary)]" />
-                ) : (
-                  <BookmarkPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
-                )}
-                <span>{isSaved ? 'Сохранено' : 'В БЗ и память'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={isLoading}
-                onClick={() => onReadUrl(item.url)}
-                aria-label={`Прочитать страницу ${item.title}`}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--muted)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)]/50 focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50"
-              >
-                <BookOpen className="h-3.5 w-3.5 text-[var(--primary)]" />
-                <span>Прочитать</span>
-              </button>
-            </div>
-          </li>
-        );
-      })}
-    </ul>
-  </div>
-);
+}> = ({ results, isLoading, savedUrls, onReadUrl, onSaveToMemory }) => {
+  const answerItems = results.filter((item) => item.isAnswer === true);
+  const regularItems = results.filter((item) => item.isAnswer !== true);
+
+  return (
+    <div className="space-y-3">
+      {answerItems.map((answer, idx) => (
+        <TavilyAnswerCard key={`answer-${answer.url || idx}`} item={answer} />
+      ))}
+
+      {regularItems.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
+            Результаты поиска ({regularItems.length})
+          </h3>
+          <ul className="space-y-2">
+            {regularItems.map((item, idx) => (
+              <WebSearchResultRow
+                key={item.url || `${item.title}-${idx}`}
+                item={item}
+                isLoading={isLoading}
+                isSaved={Boolean(savedUrls[item.url])}
+                onReadUrl={onReadUrl}
+                onSaveToMemory={onSaveToMemory}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+};
 
 const WebPageResultCard: React.FC<{
   page: WebPageReadResult;
@@ -187,21 +377,30 @@ const WebPageResultCard: React.FC<{
 };
 
 export const WebGatewayTab: React.FC = () => {
-  const { isWebLoading, webSearchResults, webPageResult } = useModelHubStore(
-    useShallow((s) => ({
-      isWebLoading: s.isWebLoading,
-      webSearchResults: s.webSearchResults,
-      webPageResult: s.webPageResult,
-    })),
-  );
+  const { isWebLoading, webSearchResults, webPageResult, hasTavilyKey, tavilyKeySaving } =
+    useModelHubStore(
+      useShallow((s) => ({
+        isWebLoading: s.isWebLoading,
+        webSearchResults: s.webSearchResults,
+        webPageResult: s.webPageResult,
+        hasTavilyKey: s.hasTavilyKey,
+        tavilyKeySaving: s.tavilyKeySaving,
+      })),
+    );
   const performWebSearch = useModelHubStore((s) => s.performWebSearch);
   const fetchWebUrl = useModelHubStore((s) => s.fetchWebUrl);
   const clearWebPageResult = useModelHubStore((s) => s.clearWebPageResult);
+  const checkTavilyKey = useModelHubStore((s) => s.checkTavilyKey);
+  const saveTavilyKey = useModelHubStore((s) => s.saveTavilyKey);
 
   const [queryInput, setQueryInput] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [savedUrls, setSavedUrls] = useState<Record<string, boolean>>({});
   const [memoryToast, setMemoryToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    void checkTavilyKey();
+  }, [checkTavilyKey]);
 
   const handleSaveToMemory = async (title: string, url: string, content: string) => {
     const projectId = useWorkspaceStore.getState().projectPath || 'default-project';
@@ -266,6 +465,12 @@ export const WebGatewayTab: React.FC = () => {
         </div>
       </div>
 
+      <TavilyApiKeyCard
+        hasTavilyKey={hasTavilyKey}
+        isSaving={tavilyKeySaving}
+        onSaveKey={saveTavilyKey}
+      />
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <form
           onSubmit={handleSearchSubmit}
@@ -276,7 +481,9 @@ export const WebGatewayTab: React.FC = () => {
             className="flex items-center gap-1.5 text-xs font-semibold text-[var(--foreground)]"
           >
             <Search className="h-3.5 w-3.5 text-[var(--primary)]" />
-            <span>Веб-поиск документации (DuckDuckGo Read-Only)</span>
+            <span>
+              Веб-поиск документации ({hasTavilyKey ? 'Tavily Search' : 'DuckDuckGo Read-Only'})
+            </span>
           </label>
           <div className="flex gap-2">
             <input

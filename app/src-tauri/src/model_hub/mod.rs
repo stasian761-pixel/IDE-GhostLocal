@@ -23,8 +23,9 @@ pub use downloader::{
     DownloadStatus, DownloadTaskState, MAX_MODEL_FILE_BYTES,
 };
 pub use dpapi::{
-    has_hf_token, load_hf_token_internal, protect_secret_dpapi, save_hf_token,
-    unprotect_secret_dpapi, validate_hf_token,
+    has_hf_token, has_tavily_api_key, load_hf_token_internal, load_tavily_api_key,
+    protect_secret_dpapi, save_hf_token, save_tavily_api_key, unprotect_secret_dpapi,
+    validate_hf_token, validate_tavily_api_key,
 };
 pub use gguf_parser::{
     calculate_gguf_vram_fit, import_local_gguf_model, map_gguf_file_type, parse_gguf_file,
@@ -40,6 +41,7 @@ pub use sha256_verifier::{
 };
 pub use web_gateway::{
     extract_title_and_text, fetch_url_readonly, get_audit_log, parse_duckduckgo_html,
-    record_network_audit, search_web_readonly, validate_resolved_addrs, NetworkAuditEntry,
-    NetworkConsentRequest, NetworkConsentResponse, WebPageReadResult, WebSearchResultItem,
+    parse_tavily_search_response, record_network_audit, search_web_readonly, search_web_tavily,
+    validate_resolved_addrs, NetworkAuditEntry, NetworkConsentRequest, NetworkConsentResponse,
+    WebPageReadResult, WebSearchResultItem, DUCKDUCKGO_HOST, TAVILY_HOST,
 };

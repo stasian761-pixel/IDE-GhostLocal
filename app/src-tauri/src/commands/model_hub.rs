@@ -6,9 +6,10 @@ use uuid::Uuid;
 
 use crate::model_hub::{
     fetch_url_readonly, get_audit_log, get_hardware_model_recommendations, has_hf_token,
-    load_curated_catalog_with_registry, record_network_audit, save_hf_token, search_web_readonly,
-    CuratedModelMetadata, NetworkAuditEntry, NetworkConsentRequest, NetworkConsentResponse,
-    RecommendationsResponseDto, WebPageReadResult, WebSearchResultItem, DEFAULT_TARGET_VRAM_MB,
+    has_tavily_api_key, load_curated_catalog_with_registry, record_network_audit, save_hf_token,
+    save_tavily_api_key, search_web_readonly, CuratedModelMetadata, NetworkAuditEntry,
+    NetworkConsentRequest, NetworkConsentResponse, RecommendationsResponseDto, WebPageReadResult,
+    WebSearchResultItem, DEFAULT_TARGET_VRAM_MB,
 };
 use crate::security::network_shield::{
     is_allowed_hf_domain, is_allowed_web_reader_url, AirGappedNetworkShield, GatewayProfile,
@@ -251,4 +252,22 @@ pub async fn cmd_web_gateway_search(
     max_results: Option<usize>,
 ) -> Result<Vec<WebSearchResultItem>, String> {
     search_web_readonly(&shield, &db, &query, max_results.unwrap_or(5)).await
+}
+
+#[tauri::command]
+pub async fn cmd_web_gateway_set_tavily_key(
+    db: State<'_, Arc<DatabaseManager>>,
+    api_key: String,
+) -> Result<bool, String> {
+    let conn = db.get_global_conn()?;
+    save_tavily_api_key(&conn, &api_key)?;
+    has_tavily_api_key(&conn)
+}
+
+#[tauri::command]
+pub async fn cmd_web_gateway_has_tavily_key(
+    db: State<'_, Arc<DatabaseManager>>,
+) -> Result<bool, String> {
+    let conn = db.get_global_conn()?;
+    has_tavily_api_key(&conn)
 }

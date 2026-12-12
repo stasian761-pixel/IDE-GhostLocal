@@ -105,6 +105,9 @@ export interface WebSearchResultItem {
   title: string;
   url: string;
   snippet: string;
+  publishedDate?: string | null;
+  provider?: string | null;
+  isAnswer?: boolean | null;
 }
 
 export type ModelHubFilter = 'all' | 'gpuFullFit' | 'gpuCpuHybrid' | 'cpuOnly';

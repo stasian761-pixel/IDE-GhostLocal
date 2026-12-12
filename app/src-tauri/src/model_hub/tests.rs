@@ -10,12 +10,14 @@ use crate::model_hub::catalog::{
     DEFAULT_TARGET_VRAM_MB,
 };
 use crate::model_hub::dpapi::{
-    has_hf_token, load_hf_token_internal, protect_secret_dpapi, save_hf_token,
-    unprotect_secret_dpapi, validate_hf_token,
+    has_hf_token, has_tavily_api_key, load_hf_token_internal, load_tavily_api_key,
+    protect_secret_dpapi, save_hf_token, save_tavily_api_key, unprotect_secret_dpapi,
+    validate_hf_token, validate_tavily_api_key,
 };
 use crate::model_hub::web_gateway::{
     extract_title_and_text, fetch_url_readonly, get_audit_log, parse_duckduckgo_html,
-    search_web_readonly, validate_resolved_addrs, NetworkConsentResponse,
+    parse_tavily_search_response, search_web_readonly, validate_resolved_addrs,
+    NetworkConsentResponse, TAVILY_HOST,
 };
 use crate::security::network_shield::{
     is_allowed_hf_domain, is_allowed_web_reader_url, AirGappedNetworkShield, GatewayProfile,
@@ -427,6 +429,136 @@ fn test_html_extractor_and_duckduckgo_parser() {
         items[0].snippet,
         "Ergonomic SQLite wrapper for Rust & bundled builds."
     );
+    assert_eq!(items[0].provider.as_deref(), Some("duckduckgo"));
+    assert_eq!(items[0].is_answer, Some(false));
     assert_eq!(items[1].title, "Tauri v2 Start");
     assert_eq!(items[1].url, "https://tauri.app/start/");
+}
+
+#[test]
+fn test_tavily_api_key_dpapi_storage_and_clear() {
+    assert!(validate_tavily_api_key("tvly-validKey123456").is_ok());
+    assert!(validate_tavily_api_key("short").is_err());
+    assert!(validate_tavily_api_key("tvly-has space-123").is_err());
+
+    let tmp = tempdir().expect("tempdir must create");
+    let db = DatabaseManager::init(tmp.path().to_path_buf()).expect("db init must succeed");
+    let conn = db.get_global_conn().expect("global conn must open");
+
+    assert!(!has_tavily_api_key(&conn).expect("before save"));
+    assert_eq!(load_tavily_api_key(&conn).expect("load before save"), None);
+
+    // Save with surrounding whitespace -> trimmed & DPAPI-encrypted
+    save_tavily_api_key(&conn, "  tvly-test-key-123456  ").expect("save first key");
+    assert!(has_tavily_api_key(&conn).expect("after save"));
+    assert_eq!(
+        load_tavily_api_key(&conn)
+            .expect("load first key")
+            .as_deref(),
+        Some("tvly-test-key-123456")
+    );
+
+    // Overwrite with a new key
+    save_tavily_api_key(&conn, "tvly-rotated-key-987654").expect("overwrite key");
+    assert!(has_tavily_api_key(&conn).expect("after overwrite"));
+    assert_eq!(
+        load_tavily_api_key(&conn)
+            .expect("load overwritten")
+            .as_deref(),
+        Some("tvly-rotated-key-987654")
+    );
+
+    // Clear with empty/whitespace string
+    save_tavily_api_key(&conn, "   ").expect("clear key");
+    assert!(!has_tavily_api_key(&conn).expect("after clear"));
+    assert_eq!(load_tavily_api_key(&conn).expect("load after clear"), None);
+}
+
+#[test]
+fn test_parse_tavily_search_response_variants() {
+    let fixture_with_answer = r#"{
+        "query": "rust 1.82 release",
+        "answer": "Rust 1.82.0 was released on October 17, 2024 with cargo info and Apple targets.",
+        "results": [
+            {
+                "title": "Announcing Rust 1.82.0",
+                "url": "https://blog.rust-lang.org/2024/10/17/Rust-1.82.0.html",
+                "content": "The Rust team is happy to announce a new version of Rust, 1.82.0.",
+                "published_date": "2024-10-17"
+            },
+            {
+                "title": "Rust Releases",
+                "url": "https://releases.rs/docs/1.82.0/",
+                "content": "Full changelog for Rust 1.82.0."
+            },
+            {
+                "title": "Third Result Should Be Clamped",
+                "url": "https://example.com/third",
+                "content": "Clamped by max_results = 2"
+            }
+        ]
+    }"#;
+
+    let items =
+        parse_tavily_search_response(fixture_with_answer, 2).expect("valid tavily json must parse");
+    assert_eq!(items.len(), 3, "1 answer + 2 clamped results");
+    assert_eq!(items[0].is_answer, Some(true));
+    assert_eq!(items[0].provider.as_deref(), Some("tavily"));
+    assert!(items[0].snippet.contains("Rust 1.82.0"));
+    assert_eq!(items[1].is_answer, Some(false));
+    assert_eq!(items[1].published_date.as_deref(), Some("2024-10-17"));
+    assert_eq!(items[1].provider.as_deref(), Some("tavily"));
+    assert_eq!(items[2].published_date, None);
+
+    // Without answer
+    let fixture_no_answer = r#"{
+        "results": [
+            { "title": "Docs", "url": "https://docs.rs", "content": "Rust docs" }
+        ]
+    }"#;
+    let items_no_ans =
+        parse_tavily_search_response(fixture_no_answer, 5).expect("no-answer json must parse");
+    assert_eq!(items_no_ans.len(), 1);
+    assert_eq!(items_no_ans[0].is_answer, Some(false));
+
+    // Empty results
+    let fixture_empty = r#"{ "answer": "   ", "results": [] }"#;
+    let items_empty =
+        parse_tavily_search_response(fixture_empty, 5).expect("empty results must parse");
+    assert!(items_empty.is_empty());
+
+    // Invalid JSON
+    assert!(parse_tavily_search_response("{not valid json", 5).is_err());
+}
+
+#[tokio::test]
+async fn test_tavily_shield_blocks_without_consent_and_logs_audit() {
+    assert_eq!(
+        is_allowed_web_reader_url("https://api.tavily.com/search")
+            .expect("api.tavily.com must be allowed by SSRF guard"),
+        TAVILY_HOST
+    );
+
+    let tmp = tempdir().expect("tempdir must create");
+    let db = DatabaseManager::init(tmp.path().to_path_buf()).expect("db init must succeed");
+    {
+        let conn = db.get_global_conn().expect("global conn");
+        save_tavily_api_key(&conn, "tvly-shield-test-key-001").expect("save key");
+    }
+
+    let shield = AirGappedNetworkShield::new();
+    let err = search_web_readonly(&shield, &db, "tauri v2 release", 5)
+        .await
+        .expect_err("Tavily search without consent must be blocked by Air-Gapped Shield");
+    assert!(err.contains("BLOCKED_BY_AIR_GAPPED_SHIELD"));
+    assert!(err.contains(TAVILY_HOST));
+
+    let conn = db.get_global_conn().expect("global conn");
+    let logs = get_audit_log(&conn, 10).expect("audit log must read");
+    assert!(logs.iter().any(|e| {
+        e.domain == TAVILY_HOST
+            && e.action == "web_search"
+            && !e.allowed
+            && e.reason.as_deref() == Some("NO_USER_CONSENT")
+    }));
 }

@@ -3,6 +3,23 @@ use uuid::Uuid;
 
 const HF_SERVICE_NAME: &str = "huggingface";
 const HF_ACCOUNT_KEY: &str = "hf_token";
+const TAVILY_SERVICE_NAME: &str = "tavily";
+const TAVILY_ACCOUNT_KEY: &str = "tavily_api_key";
+
+/// Validates the format of a Tavily Search API key.
+pub fn validate_tavily_api_key(api_key: &str) -> Result<(), String> {
+    let trimmed = api_key.trim();
+    if trimmed.len() < 8 {
+        return Err("API-ключ Tavily слишком короткий (минимум 8 символов)".to_string());
+    }
+    if trimmed.len() > 256 {
+        return Err("API-ключ Tavily превышает допустимую длину (256 символов)".to_string());
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("API-ключ Tavily содержит недопустимые символы".to_string());
+    }
+    Ok(())
+}
 
 /// Validates the format of a Hugging Face access token (`hf_...`).
 pub fn validate_hf_token(token: &str) -> Result<(), String> {
@@ -144,68 +161,80 @@ pub fn unprotect_secret_dpapi(_blob: &[u8]) -> Result<String, String> {
     Err("Windows DPAPI недоступен на данной платформе".to_string())
 }
 
-/// Validates, DPAPI-encrypts, and atomically persists the Hugging Face token in `app_credentials`.
-pub fn save_hf_token(conn: &Connection, token: &str) -> Result<(), String> {
-    let trimmed = token.trim();
-    validate_hf_token(trimmed)?;
-    let encrypted_blob = protect_secret_dpapi(trimmed)?;
+fn persist_dpapi_credential(
+    conn: &Connection,
+    service_name: &str,
+    account_key: &str,
+    secret_opt: Option<&str>,
+) -> Result<(), String> {
+    let encrypted_blob = match secret_opt {
+        Some(secret) => Some(protect_secret_dpapi(secret)?),
+        None => None,
+    };
 
     let tx = conn
         .unchecked_transaction()
-        .map_err(|e| format!("Failed to start HF token transaction: {e}"))?;
+        .map_err(|e| format!("Failed to start credential transaction: {e}"))?;
 
     tx.execute(
         "UPDATE app_credentials
          SET deleted_at = datetime('now'), updated_at = datetime('now')
          WHERE service_name = ?1 AND account_key = ?2 AND deleted_at IS NULL",
-        params![HF_SERVICE_NAME, HF_ACCOUNT_KEY],
+        params![service_name, account_key],
     )
-    .map_err(|e| format!("Failed to soft-delete previous HF token: {e}"))?;
+    .map_err(|e| format!("Failed to soft-delete previous credential: {e}"))?;
 
-    let id = Uuid::new_v4().to_string();
-    tx.execute(
-        "INSERT INTO app_credentials (id, service_name, account_key, encrypted_blob)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![id, HF_SERVICE_NAME, HF_ACCOUNT_KEY, encrypted_blob],
-    )
-    .map_err(|e| format!("Failed to persist DPAPI-encrypted HF token: {e}"))?;
+    if let Some(blob) = encrypted_blob {
+        let id = Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO app_credentials (id, service_name, account_key, encrypted_blob)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, service_name, account_key, blob],
+        )
+        .map_err(|e| format!("Failed to persist DPAPI-encrypted credential: {e}"))?;
+    }
 
     tx.commit()
-        .map_err(|e| format!("Failed to commit HF token transaction: {e}"))?;
+        .map_err(|e| format!("Failed to commit credential transaction: {e}"))?;
     Ok(())
 }
 
-/// Checks whether a DPAPI-encrypted Hugging Face token is present in `app_credentials`
-/// without ever exposing the decrypted secret to the frontend.
-pub fn has_hf_token(conn: &Connection) -> Result<bool, String> {
+fn has_dpapi_credential(
+    conn: &Connection,
+    service_name: &str,
+    account_key: &str,
+) -> Result<bool, String> {
     let count: i64 = conn
         .query_row(
             "SELECT COUNT(1) FROM app_credentials
              WHERE service_name = ?1 AND account_key = ?2 AND deleted_at IS NULL",
-            params![HF_SERVICE_NAME, HF_ACCOUNT_KEY],
+            params![service_name, account_key],
             |row| row.get(0),
         )
-        .map_err(|e| format!("Failed to check HF token presence: {e}"))?;
+        .map_err(|e| format!("Failed to check credential presence: {e}"))?;
     Ok(count > 0)
 }
 
-/// Internal Rust-only helper to load and decrypt the stored HF token for authorized downloads.
-pub fn load_hf_token_internal(conn: &Connection) -> Result<Option<String>, String> {
+fn load_dpapi_credential(
+    conn: &Connection,
+    service_name: &str,
+    account_key: &str,
+) -> Result<Option<String>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT encrypted_blob FROM app_credentials
              WHERE service_name = ?1 AND account_key = ?2 AND deleted_at IS NULL
-             ORDER BY created_at DESC LIMIT 1",
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
         )
-        .map_err(|e| format!("Failed to prepare HF token query: {e}"))?;
+        .map_err(|e| format!("Failed to prepare credential query: {e}"))?;
 
     let mut rows = stmt
-        .query(params![HF_SERVICE_NAME, HF_ACCOUNT_KEY])
-        .map_err(|e| format!("Failed to query HF token: {e}"))?;
+        .query(params![service_name, account_key])
+        .map_err(|e| format!("Failed to query credential: {e}"))?;
 
     let Some(row) = rows
         .next()
-        .map_err(|e| format!("Failed to fetch HF token row: {e}"))?
+        .map_err(|e| format!("Failed to fetch credential row: {e}"))?
     else {
         return Ok(None);
     };
@@ -215,4 +244,44 @@ pub fn load_hf_token_internal(conn: &Connection) -> Result<Option<String>, Strin
         .map_err(|e| format!("Failed to read encrypted_blob: {e}"))?;
     let decrypted = unprotect_secret_dpapi(&blob)?;
     Ok(Some(decrypted))
+}
+
+/// Validates, DPAPI-encrypts, and atomically persists the Hugging Face token in `app_credentials`.
+pub fn save_hf_token(conn: &Connection, token: &str) -> Result<(), String> {
+    let trimmed = token.trim();
+    validate_hf_token(trimmed)?;
+    persist_dpapi_credential(conn, HF_SERVICE_NAME, HF_ACCOUNT_KEY, Some(trimmed))
+}
+
+/// Checks whether a DPAPI-encrypted Hugging Face token is present in `app_credentials`
+/// without ever exposing the decrypted secret to the frontend.
+pub fn has_hf_token(conn: &Connection) -> Result<bool, String> {
+    has_dpapi_credential(conn, HF_SERVICE_NAME, HF_ACCOUNT_KEY)
+}
+
+/// Internal Rust-only helper to load and decrypt the stored HF token for authorized downloads.
+pub fn load_hf_token_internal(conn: &Connection) -> Result<Option<String>, String> {
+    load_dpapi_credential(conn, HF_SERVICE_NAME, HF_ACCOUNT_KEY)
+}
+
+/// Validates, DPAPI-encrypts, and atomically persists the Tavily Search API key in `app_credentials`.
+/// Passing an empty or whitespace-only string clears (soft-deletes) any stored key.
+pub fn save_tavily_api_key(conn: &Connection, api_key: &str) -> Result<(), String> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return persist_dpapi_credential(conn, TAVILY_SERVICE_NAME, TAVILY_ACCOUNT_KEY, None);
+    }
+    validate_tavily_api_key(trimmed)?;
+    persist_dpapi_credential(conn, TAVILY_SERVICE_NAME, TAVILY_ACCOUNT_KEY, Some(trimmed))
+}
+
+/// Checks whether a DPAPI-encrypted Tavily API key is present in `app_credentials`
+/// without ever exposing the decrypted secret to the frontend.
+pub fn has_tavily_api_key(conn: &Connection) -> Result<bool, String> {
+    has_dpapi_credential(conn, TAVILY_SERVICE_NAME, TAVILY_ACCOUNT_KEY)
+}
+
+/// Internal Rust-only helper to load and decrypt the stored Tavily Search API key.
+pub fn load_tavily_api_key(conn: &Connection) -> Result<Option<String>, String> {
+    load_dpapi_credential(conn, TAVILY_SERVICE_NAME, TAVILY_ACCOUNT_KEY)
 }

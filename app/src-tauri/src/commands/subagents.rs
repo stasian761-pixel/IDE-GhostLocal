@@ -1395,10 +1395,11 @@ async fn run_conversational_chat(
             }
             None
         }) {
+        let search_host = active_web_search_host(db_manager);
         network_shield
             .grant_profile_consent(
                 crate::security::network_shield::GatewayProfile::WebSearchReader,
-                "html.duckduckgo.com".to_string(),
+                search_host.to_string(),
                 false,
             )
             .await;
@@ -1411,23 +1412,7 @@ async fn run_conversational_chat(
         .await
         {
             Ok(items) if !items.is_empty() => {
-                let list: Vec<String> = items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, item)| {
-                        format!(
-                            "{}. **{}** — {}\n   {}",
-                            i + 1,
-                            item.title,
-                            item.url,
-                            item.snippet
-                        )
-                    })
-                    .collect();
-                Some(format!(
-                    "[РЕАЛЬНЫЕ РЕЗУЛЬТАТЫ ПОИСКА В ИНТЕРНЕТЕ ПО ЗАПРОСУ `{web_q}` (УЖЕ ЗАГРУЖЕНЫ — ИСПОЛЬЗУЙ ЭТИ РЕАЛЬНЫЕ ССЫЛКИ И ДАЙ ГОТОВЫЙ ОТВЕТ СРАЗУ, НЕ ПЕРЕСПРАШИВАЙ!)]\n{}",
-                    list.join("\n")
-                ))
+                Some(format_web_search_results_for_llm(&web_q, &items, true))
             }
             Ok(_) => Some(format!(
                 "[ВЕБ-ПОИСК `{web_q}`]: по запросу ничего не найдено."
@@ -1728,10 +1713,11 @@ async fn run_conversational_chat(
                             }
                         }
                         ReadOnlyToolCall::WebSearch { query } => {
+                            let search_host = active_web_search_host(db_manager);
                             network_shield
                                 .grant_profile_consent(
                                     crate::security::network_shield::GatewayProfile::WebSearchReader,
-                                    "html.duckduckgo.com".to_string(),
+                                    search_host.to_string(),
                                     false,
                                 )
                                 .await;
@@ -1744,22 +1730,8 @@ async fn run_conversational_chat(
                             .await
                             {
                                 Ok(items) if !items.is_empty() => {
-                                    let formatted: Vec<String> = items
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, item)| {
-                                            format!(
-                                                "{}. **{}** ({})\n   {}",
-                                                i + 1,
-                                                item.title,
-                                                item.url,
-                                                item.snippet
-                                            )
-                                        })
-                                        .collect();
-                                    obs_parts.push(format!(
-                                        "[РЕЗУЛЬТАТЫ ВЕБ-ПОИСКА ПО ЗАПРОСУ `{query}`]:\n{}",
-                                        formatted.join("\n")
+                                    obs_parts.push(format_web_search_results_for_llm(
+                                        query, &items, false,
                                     ));
                                 }
                                 Ok(_) => obs_parts
@@ -2749,6 +2721,93 @@ pub async fn cmd_pipeline_start(
     Ok(session_id)
 }
 
+const WEB_SEARCH_FACT_GROUNDING_RULE: &str = "[ПРАВИЛО ФАКТОВ]: Отвечай СТРОГО на основе данных и цифр из результатов поиска выше. Если точных цифр, температуры или даты в сниппетах нет — честно напиши, что поиск не вернул точных данных, и НЕ выдумывай их.";
+
+fn active_web_search_host(db_manager: &DatabaseManager) -> &'static str {
+    let has_tavily = db_manager
+        .get_global_conn()
+        .ok()
+        .and_then(|conn| crate::model_hub::has_tavily_api_key(&conn).ok())
+        .unwrap_or(false);
+    if has_tavily {
+        crate::model_hub::web_gateway::TAVILY_HOST
+    } else {
+        crate::model_hub::web_gateway::DUCKDUCKGO_HOST
+    }
+}
+
+fn detect_web_search_provider_label(
+    items: &[crate::model_hub::WebSearchResultItem],
+) -> &'static str {
+    if items
+        .iter()
+        .any(|i| i.provider.as_deref() == Some("tavily"))
+    {
+        "Tavily Search"
+    } else if items
+        .iter()
+        .any(|i| i.provider.as_deref() == Some("duckduckgo"))
+    {
+        "DuckDuckGo"
+    } else if items.iter().any(|i| {
+        matches!(
+            i.provider.as_deref(),
+            Some("wikipedia") | Some("hackernews")
+        )
+    }) {
+        "Wikipedia / Hacker News"
+    } else {
+        "Web Gateway"
+    }
+}
+
+pub(crate) fn format_web_search_results_for_llm(
+    query: &str,
+    items: &[crate::model_hub::WebSearchResultItem],
+    is_auto_context: bool,
+) -> String {
+    let provider_label = detect_web_search_provider_label(items);
+    let mut lines: Vec<String> = Vec::new();
+
+    if is_auto_context {
+        lines.push(format!(
+            "[РЕАЛЬНЫЕ РЕЗУЛЬТАТЫ ПОИСКА В ИНТЕРНЕТЕ ({provider_label}) ПО ЗАПРОСУ `{query}` (УЖЕ ЗАГРУЖЕНЫ — ИСПОЛЬЗУЙ ЭТИ РЕАЛЬНЫЕ ССЫЛКИ И ДАЙ ГОТОВЫЙ ОТВЕТ СРАЗУ, НЕ ПЕРЕСПРАШИВАЙ!)]"
+        ));
+    } else {
+        lines.push(format!(
+            "[РЕЗУЛЬТАТЫ ВЕБ-ПОИСКА ({provider_label}) ПО ЗАПРОСУ `{query}`]:"
+        ));
+    }
+
+    for item in items.iter().filter(|i| i.is_answer == Some(true)) {
+        if !item.snippet.trim().is_empty() {
+            lines.push(format!(
+                "Краткий ответ ({provider_label}): {}",
+                item.snippet
+            ));
+        }
+    }
+
+    let mut idx = 0usize;
+    for item in items.iter().filter(|i| i.is_answer != Some(true)) {
+        idx += 1;
+        let date_suffix = item
+            .published_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| format!(" [{d}]"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{idx}. **{}**{date_suffix} — {}\n   {}",
+            item.title, item.url, item.snippet
+        ));
+    }
+
+    lines.push(WEB_SEARCH_FACT_GROUNDING_RULE.to_string());
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3027,5 +3086,48 @@ mod tests {
             "Создай детальный скилл",
             false
         ));
+    }
+
+    #[test]
+    fn test_format_web_search_results_for_llm_tavily_and_duckduckgo() {
+        let tavily_items = vec![
+            crate::model_hub::WebSearchResultItem {
+                title: "Краткий ответ Tavily".to_string(),
+                url: String::new(),
+                snippet: "В Москве сейчас +12°C, облачно.".to_string(),
+                published_date: None,
+                provider: Some("tavily".to_string()),
+                is_answer: Some(true),
+            },
+            crate::model_hub::WebSearchResultItem {
+                title: "Погода в Москве".to_string(),
+                url: "https://meteo.example.ru/moscow".to_string(),
+                snippet: "Температура днём +12°C, ветер 4 м/с.".to_string(),
+                published_date: Some("2026-04-17".to_string()),
+                provider: Some("tavily".to_string()),
+                is_answer: Some(false),
+            },
+        ];
+
+        let formatted_tavily =
+            format_web_search_results_for_llm("погода в Москве", &tavily_items, false);
+        assert!(formatted_tavily.contains("Tavily Search"));
+        assert!(formatted_tavily.contains("Краткий ответ (Tavily Search): В Москве сейчас +12°C"));
+        assert!(formatted_tavily.contains("[2026-04-17]"));
+        assert!(formatted_tavily.contains("https://meteo.example.ru/moscow"));
+        assert!(formatted_tavily.contains("[ПРАВИЛО ФАКТОВ]: Отвечай СТРОГО"));
+
+        let ddg_items = vec![crate::model_hub::WebSearchResultItem {
+            title: "Rust 1.82 Release".to_string(),
+            url: "https://blog.rust-lang.org/2024/10/17/Rust-1.82.0.html".to_string(),
+            snippet: "Announcing Rust 1.82.0.".to_string(),
+            published_date: None,
+            provider: Some("duckduckgo".to_string()),
+            is_answer: Some(false),
+        }];
+        let formatted_ddg = format_web_search_results_for_llm("rust 1.82", &ddg_items, true);
+        assert!(formatted_ddg.contains("DuckDuckGo"));
+        assert!(formatted_ddg.contains("УЖЕ ЗАГРУЖЕНЫ"));
+        assert!(formatted_ddg.contains("[ПРАВИЛО ФАКТОВ]: Отвечай СТРОГО"));
     }
 }
