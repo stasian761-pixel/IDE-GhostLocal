@@ -3,6 +3,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../stores/appStore';
 import { useChatStore } from '../../stores/chatStore';
+import { useGitStore } from '../../stores/gitStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { MainWorkspace } from '../screens/MainWorkspace';
 import { AgenticAuxPane } from './AgenticAuxPane';
@@ -124,6 +125,33 @@ describe('Antigravity 2.0 Agentic Window Components', () => {
 
     fireEvent.click(screen.getByText('Safe Undo'));
     expect(onTriggerSafeUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it('displays green +N and red -M diff counters in AgenticAuxPane when reviewDiffStats is non-zero', () => {
+    useGitStore.setState({
+      dirtyCount: 3,
+      reviewDiffStats: { additions: 14, deletions: 5 },
+    });
+
+    const { rerender } = render(
+      <AgenticAuxPane activeDrawer={null} onSelectDrawer={vi.fn()} onTriggerSafeUndo={vi.fn()} />,
+    );
+
+    const stats = screen.getByTestId('aux-review-diff-stats');
+    expect(within(stats).getByText('+14')).toBeInTheDocument();
+    expect(within(stats).getByText('-5')).toBeInTheDocument();
+
+    // Fallback to dirtyCount pill when line diff stats are 0
+    useGitStore.setState({
+      dirtyCount: 3,
+      reviewDiffStats: { additions: 0, deletions: 0 },
+    });
+    rerender(
+      <AgenticAuxPane activeDrawer={null} onSelectDrawer={vi.fn()} onTriggerSafeUndo={vi.fn()} />,
+    );
+
+    expect(screen.queryByTestId('aux-review-diff-stats')).not.toBeInTheDocument();
+    expect(screen.getByText('3')).toBeInTheDocument();
   });
 
   it('renders AgenticAuxPane in a non-absolute flex sibling slot inside MainWorkspace', () => {

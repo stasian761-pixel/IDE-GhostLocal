@@ -3,11 +3,21 @@ import type { FileReadResult, GitFileStatus } from '../../core/ipc/types';
 import { useDiffViewerStore } from '../../stores/diffViewerStore';
 import { useGitStore } from '../../stores/gitStore';
 
-export interface OpenGitFileDiffParams {
+export interface LoadFileDiffSidesParams {
   relativePath: string;
   projectPath: string | null;
   status?: GitFileStatus;
   isStaged?: boolean;
+}
+
+export interface FileDiffSidesResult {
+  fullPath: string;
+  originalContent: string;
+  modifiedContent: string;
+  error: string | null;
+}
+
+export interface OpenGitFileDiffParams extends LoadFileDiffSidesParams {
   openFile: (path: string) => void | Promise<void>;
 }
 
@@ -95,6 +105,24 @@ async function resolveDiffSides(params: {
   return { originalContent: original, modifiedContent: disk.content, error: null };
 }
 
+/** Loads original & modified content for staged (HEAD vs Index) or unstaged (Index vs Disk) files. */
+export async function loadFileDiffSides({
+  relativePath,
+  projectPath,
+  status,
+  isStaged,
+}: LoadFileDiffSidesParams): Promise<FileDiffSidesResult> {
+  const fullPath = resolveRepoFilePath(relativePath, projectPath);
+  const sides = await resolveDiffSides({
+    fullPath,
+    relativePath,
+    projectPath,
+    status,
+    isStaged,
+  });
+  return { fullPath, ...sides };
+}
+
 /** Loads staged (HEAD vs Index) or unstaged (Index vs Disk) contents and opens Split Diff (Rule 13). */
 export async function openGitFileDiff({
   relativePath,
@@ -103,11 +131,9 @@ export async function openGitFileDiff({
   isStaged,
   openFile,
 }: OpenGitFileDiffParams): Promise<boolean> {
-  const fullPath = resolveRepoFilePath(relativePath, projectPath);
   void openFile(relativePath);
 
-  const sides = await resolveDiffSides({
-    fullPath,
+  const sides = await loadFileDiffSides({
     relativePath,
     projectPath,
     status,
@@ -123,7 +149,7 @@ export async function openGitFileDiff({
   await useDiffViewerStore.getState().openDiff(
     [
       {
-        filePath: fullPath,
+        filePath: sides.fullPath,
         originalContent: sides.originalContent,
         modifiedContent: sides.modifiedContent,
       },

@@ -32,8 +32,8 @@ import { FloatingDebugToolbar } from '../debugger/FloatingDebugToolbar';
 import { SplitDiffContainer } from '../diff/SplitDiffContainer';
 import { AddRemoteModal } from '../git/AddRemoteModal';
 import { GitRepositoryVisualizerModal } from '../git/GitRepositoryVisualizerModal';
-import { GitStagingPanel } from '../git/GitStagingPanel';
 import { RemoteSyncConsentModal } from '../git/RemoteSyncConsentModal';
+import { ReviewChangesPanel } from '../git/ReviewChangesPanel';
 import { SecretShieldAlertModal } from '../git/SecretShieldAlertModal';
 import { ThreeWayMergeModal } from '../git/ThreeWayMergeModal';
 import { LearnedRulesModal } from '../knowledge/LearnedRulesModal';
@@ -658,7 +658,7 @@ export const MainWorkspace: React.FC = () => {
 
                   {effectiveAuxDrawer === 'review' && (
                     <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
-                      {isDiffOpen ? <SplitDiffContainer /> : <GitStagingPanel />}
+                      {isDiffOpen ? <SplitDiffContainer /> : <ReviewChangesPanel />}
                     </div>
                   )}
 

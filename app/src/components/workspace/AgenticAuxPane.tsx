@@ -33,6 +33,8 @@ export const AgenticAuxPane: React.FC<AgenticAuxPaneProps> = ({
   onTriggerSafeUndo,
 }) => {
   const gitDirtyCount = useGitStore((state) => state.dirtyCount);
+  const reviewDiffStats = useGitStore((state) => state.reviewDiffStats);
+  const hasLineDiffStats = reviewDiffStats.additions > 0 || reviewDiffStats.deletions > 0;
   const openTabsCount = useWorkspaceStore((state) => state.openTabs.length);
   const isTerminalOpen = useTerminalStore((state) => state.isOpen);
   const toggleTerminal = useTerminalStore((state) => state.toggleTerminal);
@@ -63,7 +65,7 @@ export const AgenticAuxPane: React.FC<AgenticAuxPaneProps> = ({
         <button
           type="button"
           onClick={() => toggleTab('review')}
-          className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 transition-colors cursor-pointer ${
+          className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${
             activeDrawer === 'review'
               ? 'bg-[var(--muted)] text-[var(--foreground)] font-medium'
               : 'text-[var(--muted-foreground)] hover:bg-[var(--muted)]/60 hover:text-[var(--foreground)]'
@@ -73,10 +75,22 @@ export const AgenticAuxPane: React.FC<AgenticAuxPaneProps> = ({
             <GitPullRequest className="h-3.5 w-3.5 shrink-0" />
             <span>Ревью / Git</span>
           </span>
-          {gitDirtyCount > 0 && (
-            <span className="rounded-full bg-[var(--primary)]/20 px-1.5 py-0 text-[10px] font-mono text-[var(--primary)]">
-              {gitDirtyCount}
+          {hasLineDiffStats ? (
+            <span
+              data-testid="aux-review-diff-stats"
+              className="flex items-center gap-1 font-mono text-[10px]"
+            >
+              <span className="text-emerald-600 dark:text-emerald-400">
+                +{reviewDiffStats.additions}
+              </span>
+              <span className="text-rose-600 dark:text-rose-400">-{reviewDiffStats.deletions}</span>
             </span>
+          ) : (
+            gitDirtyCount > 0 && (
+              <span className="rounded-full bg-[var(--primary)]/20 px-1.5 py-0 text-[10px] font-mono text-[var(--primary)]">
+                {gitDirtyCount}
+              </span>
+            )
           )}
         </button>
 

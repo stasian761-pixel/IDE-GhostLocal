@@ -36,6 +36,21 @@ function formatSyncSuccessMessage(op: RemoteSyncOperation, bytes: number): strin
   return `${labels[op]}. Передано: ${bytes} байт. Сокет закрыт (100% Air-Gapped).`;
 }
 
+export interface ReviewDiffStats {
+  additions: number;
+  deletions: number;
+}
+
+function sumStatusLineStats(entries: GitStatusEntry[]): ReviewDiffStats {
+  let additions = 0;
+  let deletions = 0;
+  for (const entry of entries) {
+    additions += entry.linesAdded || 0;
+    deletions += entry.linesDeleted || 0;
+  }
+  return { additions, deletions };
+}
+
 export interface InitAndPublishOptions {
   template?: 'node' | 'rust' | 'python';
   remoteUrl: string;
@@ -59,6 +74,7 @@ export interface GitState {
   stagedFiles: GitStatusEntry[];
   unstagedFiles: GitStatusEntry[];
   untrackedFiles: GitStatusEntry[];
+  reviewDiffStats: ReviewDiffStats;
   hasIndexLock: boolean;
   lockOwnerPid: number | null;
 
@@ -188,6 +204,7 @@ export interface GitState {
   setSyncConfirmModalOpen: (open: boolean) => void;
   setSecretAlertModalOpen: (open: boolean) => void;
   clearSecretViolations: () => void;
+  setReviewDiffStats: (stats: ReviewDiffStats) => void;
   clearMessage: () => void;
   reset: () => void;
 }
@@ -207,6 +224,7 @@ const initialState = {
   stagedFiles: [],
   unstagedFiles: [],
   untrackedFiles: [],
+  reviewDiffStats: { additions: 0, deletions: 0 },
   hasIndexLock: false,
   lockOwnerPid: null,
 
@@ -375,6 +393,7 @@ export const useGitStore = create<GitState>((set, get) => {
             unstagedFiles: [],
             untrackedFiles: [],
             conflictedFiles: [],
+            reviewDiffStats: { additions: 0, deletions: 0 },
             hasIndexLock: false,
             lockOwnerPid: null,
             dirtyCount: 0,
@@ -392,14 +411,26 @@ export const useGitStore = create<GitState>((set, get) => {
           ? 'HEAD'
           : state.currentBranch || get().currentBranch;
 
+        const staged = state.stagedFiles || [];
+        const unstaged = state.unstagedFiles || [];
+        const untracked = state.untrackedFiles || [];
+        const statusStats = sumStatusLineStats([...staged, ...unstaged, ...untracked]);
+        const nextReviewStats =
+          dirty === 0
+            ? { additions: 0, deletions: 0 }
+            : statusStats.additions > 0 || statusStats.deletions > 0
+              ? statusStats
+              : get().reviewDiffStats;
+
         set({
           isRepo: true,
           repoState: state,
           currentBranch: resolvedBranch,
-          stagedFiles: state.stagedFiles || [],
-          unstagedFiles: state.unstagedFiles || [],
-          untrackedFiles: state.untrackedFiles || [],
+          stagedFiles: staged,
+          unstagedFiles: unstaged,
+          untrackedFiles: untracked,
           conflictedFiles: conflicted,
+          reviewDiffStats: nextReviewStats,
           hasIndexLock: state.hasIndexLock,
           lockOwnerPid: state.lockOwnerPid ?? null,
           dirtyCount: dirty,
@@ -1197,6 +1228,8 @@ export const useGitStore = create<GitState>((set, get) => {
     setSecretAlertModalOpen: (open: boolean) => set({ isSecretAlertModalOpen: open }),
 
     clearSecretViolations: () => set({ secretScanResult: null, isSecretAlertModalOpen: false }),
+
+    setReviewDiffStats: (stats: ReviewDiffStats) => set({ reviewDiffStats: stats }),
 
     clearMessage: () => set({ lastActionMessage: null, error: null, lastMergeReadyToPush: false }),
 
