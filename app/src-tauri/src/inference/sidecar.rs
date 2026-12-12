@@ -184,6 +184,30 @@ impl LlamaServerConfig {
         self.build_args_with_capabilities(&LlamaServerCapabilities::default())
     }
 
+    /// Collects deduplicated, non-empty LoRA adapters in deterministic load order.
+    fn effective_lora_adapters(&self) -> Vec<LoraAdapterConfig> {
+        let mut adapters: Vec<LoraAdapterConfig> = Vec::new();
+        for adapter in &self.lora_adapters {
+            let trimmed = adapter.path.trim();
+            if !trimmed.is_empty() && !adapters.iter().any(|a| a.path == trimmed) {
+                adapters.push(LoraAdapterConfig {
+                    path: trimmed.to_string(),
+                    scale: adapter.scale,
+                });
+            }
+        }
+        if let Some(ref lora) = self.lora_path {
+            let trimmed = lora.trim();
+            if !trimmed.is_empty() && !adapters.iter().any(|a| a.path == trimmed) {
+                adapters.push(LoraAdapterConfig {
+                    path: trimmed.to_string(),
+                    scale: 1.0,
+                });
+            }
+        }
+        adapters
+    }
+
     /// Formats command-line arguments for llama-server.exe with detected binary capabilities.
     /// Keeps RX 580 8GB safe invariants (`-fa auto`, `-np 1`, `-ub 256`, `q8_0` KV-cache).
     pub fn build_args_with_capabilities(&self, caps: &LlamaServerCapabilities) -> Vec<String> {
@@ -227,20 +251,44 @@ impl LlamaServerConfig {
             args.push("--spec-type".to_string());
             args.push("ngram-simple".to_string());
         }
-        for adapter in &self.lora_adapters {
-            args.push("--lora-scaled".to_string());
-            args.push(format!("{}:{:.2}", adapter.path, adapter.scale));
-        }
-        if let Some(ref lora) = self.lora_path {
-            let trimmed = lora.trim();
-            if !trimmed.is_empty() && !self.lora_adapters.iter().any(|a| a.path == trimmed) {
-                args.push("--lora".to_string());
-                args.push(trimmed.to_string());
-            }
+
+        // Always use `--lora path1,path2` instead of `--lora-scaled FNAME:SCALE` because
+        // llama-server splits `--lora-scaled` on `:`, which breaks Windows drive-letter paths (e.g. `G:\...`).
+        // Custom scales (`!= 1.0`) are applied dynamically via `POST /lora-adapters` after startup.
+        let lora_paths: Vec<String> = self
+            .effective_lora_adapters()
+            .into_iter()
+            .map(|a| a.path)
+            .collect();
+        if !lora_paths.is_empty() {
+            args.push("--lora".to_string());
+            args.push(lora_paths.join(","));
         }
 
         args
     }
+}
+
+/// Builds the JSON payload for `POST /lora-adapters` when any adapter uses a custom scale (`!= 1.0`).
+/// Returns `None` when no adapters are configured or all scales are within `0.005` of `1.0`.
+pub fn build_lora_scale_payload(adapters: &[LoraAdapterConfig]) -> Option<serde_json::Value> {
+    if adapters.is_empty() || adapters.iter().all(|a| (a.scale - 1.0).abs() < 0.005) {
+        return None;
+    }
+
+    let entries: Vec<serde_json::Value> = adapters
+        .iter()
+        .enumerate()
+        .map(|(id, adapter)| {
+            let scale = (f64::from(adapter.scale) * 1000.0).round() / 1000.0;
+            serde_json::json!({
+                "id": id,
+                "scale": scale,
+            })
+        })
+        .collect();
+
+    Some(serde_json::Value::Array(entries))
 }
 
 /// Status snapshot of the sidecar process.
@@ -413,7 +461,57 @@ impl LlamaSidecarSupervisor {
             return Err(e);
         }
 
+        self.apply_lora_scales(&config).await;
+
         Ok(())
+    }
+
+    /// Applies custom per-adapter LoRA scales (`!= 1.0`) via loopback `POST /lora-adapters`.
+    async fn apply_lora_scales(&self, config: &LlamaServerConfig) {
+        let adapters = config.effective_lora_adapters();
+        let Some(payload) = build_lora_scale_payload(&adapters) else {
+            return;
+        };
+
+        if config.host != "127.0.0.1" && config.host != "localhost" && config.host != "::1" {
+            tracing::warn!(
+                target: "localghost::inference::sidecar",
+                host = %config.host,
+                "Blocked non-loopback /lora-adapters request (Air-Gapped Shield)"
+            );
+            return;
+        }
+
+        let url = format!("http://{}:{}/lora-adapters", config.host, config.port);
+        match self.client.post(&url).json(&payload).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                tracing::info!(
+                    target: "localghost::inference::sidecar",
+                    url = %url,
+                    adapter_count = adapters.len(),
+                    "Applied custom LoRA adapter scales via /lora-adapters"
+                );
+            }
+            Ok(resp) => {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                tracing::warn!(
+                    target: "localghost::inference::sidecar",
+                    url = %url,
+                    status = %status,
+                    body = %body,
+                    "llama-server /lora-adapters returned non-2xx status; continuing with default scales"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "localghost::inference::sidecar",
+                    url = %url,
+                    error = %err,
+                    "Failed to apply LoRA scales via /lora-adapters; continuing with default scales"
+                );
+            }
+        }
     }
 
     /// Formats the recent stderr tail for concise error reporting.
@@ -564,23 +662,26 @@ mod tests {
     fn test_build_args_with_zero_loras() {
         let cfg = LlamaServerConfig::default();
         let args = cfg.build_args();
+        assert!(!args.contains(&"--lora".to_string()));
         assert!(!args.contains(&"--lora-scaled".to_string()));
     }
 
     #[test]
-    fn test_build_args_with_single_lora() {
+    fn test_build_args_with_single_windows_lora() {
+        let win_path = r"G:\Модели для своей IDE\qwythos_v2_combined_lora_f16.gguf";
         let mut cfg = LlamaServerConfig::default();
         cfg.lora_adapters.push(LoraAdapterConfig {
-            path: "loras/dialogues.gguf".to_string(),
-            scale: 0.75,
+            path: win_path.to_string(),
+            scale: 1.0,
         });
 
         let args = cfg.build_args();
+        assert!(!args.contains(&"--lora-scaled".to_string()));
         let idx = args
             .iter()
-            .position(|a| a == "--lora-scaled")
-            .expect("Expected --lora-scaled argument");
-        assert_eq!(args[idx + 1], "loras/dialogues.gguf:0.75");
+            .position(|a| a == "--lora")
+            .expect("Expected --lora argument");
+        assert_eq!(args[idx + 1], win_path);
     }
 
     #[test]
@@ -588,11 +689,11 @@ mod tests {
         let cfg = LlamaServerConfig {
             lora_adapters: vec![
                 LoraAdapterConfig {
-                    path: "loras/dialogues.gguf".to_string(),
+                    path: r"G:\loras\dialogues.gguf".to_string(),
                     scale: 0.6,
                 },
                 LoraAdapterConfig {
-                    path: "loras/tools.gguf".to_string(),
+                    path: r"G:\loras\tools.gguf".to_string(),
                     scale: 0.4,
                 },
             ],
@@ -600,18 +701,54 @@ mod tests {
         };
 
         let args = cfg.build_args();
-        let lora_pairs: Vec<(&str, &str)> = args
-            .windows(2)
-            .filter(|w| w[0] == "--lora-scaled")
-            .map(|w| (w[0].as_str(), w[1].as_str()))
-            .collect();
-
+        assert!(!args.contains(&"--lora-scaled".to_string()));
+        let idx = args
+            .iter()
+            .position(|a| a == "--lora")
+            .expect("Expected --lora argument");
         assert_eq!(
-            lora_pairs,
-            vec![
-                ("--lora-scaled", "loras/dialogues.gguf:0.60"),
-                ("--lora-scaled", "loras/tools.gguf:0.40"),
-            ]
+            args[idx + 1],
+            r"G:\loras\dialogues.gguf,G:\loras\tools.gguf"
+        );
+    }
+
+    #[test]
+    fn test_build_lora_scale_payload_none_for_empty_or_default_scales() {
+        assert_eq!(build_lora_scale_payload(&[]), None);
+
+        let default_adapters = vec![
+            LoraAdapterConfig {
+                path: r"G:\loras\one.gguf".to_string(),
+                scale: 1.0,
+            },
+            LoraAdapterConfig {
+                path: r"G:\loras\two.gguf".to_string(),
+                scale: 1.002,
+            },
+        ];
+        assert_eq!(build_lora_scale_payload(&default_adapters), None);
+    }
+
+    #[test]
+    fn test_build_lora_scale_payload_returns_indexed_scales() {
+        let adapters = vec![
+            LoraAdapterConfig {
+                path: r"G:\loras\dialogues.gguf".to_string(),
+                scale: 0.6,
+            },
+            LoraAdapterConfig {
+                path: r"G:\loras\tools.gguf".to_string(),
+                scale: 0.4,
+            },
+        ];
+
+        let payload = build_lora_scale_payload(&adapters);
+        assert_eq!(
+            payload,
+            Some(serde_json::json!([
+                {"id": 0, "scale": 0.6},
+                {"id": 1, "scale": 0.4},
+            ]))
         );
     }
 
