@@ -3,6 +3,7 @@ import { FileCode } from 'lucide-react';
 import type * as monaco from 'monaco-editor';
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
+import type { JsonObject } from '../../core/ipc/settingsTypes';
 import type { InlineTargetRange } from '../../core/ipc/types';
 import { MONACO_THEME_MAP, applyMonacoTheme } from '../../features/settings/monacoThemePresets';
 import { useAppStore } from '../../stores/appStore';
@@ -13,7 +14,39 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useTelemetryStore } from '../../stores/telemetryStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { InlineAgentOverlay } from '../inline/InlineAgentOverlay';
-import { ensureLocalghostTheme, getLanguageFromPath } from './monacoConfig';
+import {
+  MONACO_UNICODE_HIGHLIGHT_OPTIONS,
+  ensureLocalghostTheme,
+  getLanguageFromPath,
+} from './monacoConfig';
+
+type MonacoWordWrap = 'off' | 'on' | 'wordWrapColumn' | 'bounded';
+
+function hasExplicitWordWrapSetting(source: JsonObject | null | undefined): boolean {
+  if (!source) return false;
+  const editorSection = source.editor;
+  if (typeof editorSection !== 'object' || editorSection === null || Array.isArray(editorSection)) {
+    return false;
+  }
+  return (editorSection as JsonObject).wordWrap !== undefined;
+}
+
+function resolveEditorWordWrap(
+  configuredWordWrap: string | undefined,
+  hasExplicitSetting: boolean,
+): MonacoWordWrap {
+  if (
+    configuredWordWrap === 'on' ||
+    configuredWordWrap === 'wordWrapColumn' ||
+    configuredWordWrap === 'bounded'
+  ) {
+    return configuredWordWrap;
+  }
+  if (configuredWordWrap === 'off' && hasExplicitSetting) {
+    return 'off';
+  }
+  return 'on';
+}
 
 export const MonacoEditorPane: React.FC = () => {
   const openTabs = useWorkspaceStore((state) => state.openTabs);
@@ -36,7 +69,13 @@ export const MonacoEditorPane: React.FC = () => {
   const customColors = useSettingsStore(
     (state) => state.effectiveSettings?.appearance?.customColors ?? null,
   );
+  const configuredWordWrap = useSettingsStore((state) => state.effectiveSettings?.editor?.wordWrap);
+  const hasExplicitWordWrap = useSettingsStore(
+    (state) =>
+      hasExplicitWordWrapSetting(state.workspace) || hasExplicitWordWrapSetting(state.userGlobal),
+  );
   const monacoThemeName = MONACO_THEME_MAP[themeId] ?? 'localghost-dark';
+  const resolvedWordWrap = resolveEditorWordWrap(configuredWordWrap, hasExplicitWordWrap);
 
   const [hoveredGutterLine, setHoveredGutterLine] = useState<number | null>(null);
 
@@ -54,7 +93,7 @@ export const MonacoEditorPane: React.FC = () => {
 
   // ResizeObserver with requestAnimationFrame debouncing (Регламент 11)
   useEffect(() => {
-    if (!containerRef.current) return;
+    if (!containerRef.current || typeof ResizeObserver === 'undefined') return;
 
     let animFrameId: number | null = null;
     const observer = new ResizeObserver(() => {
@@ -410,7 +449,8 @@ export const MonacoEditorPane: React.FC = () => {
           cursorBlinking: 'smooth',
           cursorSmoothCaretAnimation: 'on',
           automaticLayout: true,
-          wordWrap: 'off',
+          wordWrap: resolvedWordWrap,
+          unicodeHighlight: MONACO_UNICODE_HIGHLIGHT_OPTIONS,
         }}
       />
     </div>

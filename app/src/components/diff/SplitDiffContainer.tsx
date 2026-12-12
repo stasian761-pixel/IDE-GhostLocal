@@ -6,7 +6,11 @@ import { useEffect, useRef, useState } from 'react';
 import { MONACO_THEME_MAP, applyMonacoTheme } from '../../features/settings/monacoThemePresets';
 import { useDiffViewerStore } from '../../stores/diffViewerStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { ensureLocalghostTheme, getLanguageFromPath } from '../workspace/monacoConfig';
+import {
+  MONACO_UNICODE_HIGHLIGHT_OPTIONS,
+  ensureLocalghostTheme,
+  getLanguageFromPath,
+} from '../workspace/monacoConfig';
 import { DiffHeaderToolbar } from './DiffHeaderToolbar';
 
 export const SplitDiffContainer: React.FC = () => {
@@ -173,6 +177,7 @@ export const SplitDiffContainer: React.FC = () => {
             scrollBeyondLastLine: false,
             cursorBlinking: 'smooth',
             lineNumbers: 'on',
+            unicodeHighlight: MONACO_UNICODE_HIGHLIGHT_OPTIONS,
           }}
         />
       </div>

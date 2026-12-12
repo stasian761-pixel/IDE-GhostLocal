@@ -50,6 +50,12 @@ export function applyMonacoTheme(themeId: ThemeId, customColors?: CustomThemeCol
   applyMonacoThemeBase(themeId, customColors, monaco);
 }
 
+export const MONACO_UNICODE_HIGHLIGHT_OPTIONS: monaco.editor.IUnicodeHighlightOptions = {
+  ambiguousCharacters: false,
+  invisibleCharacters: false,
+  nonBasicASCII: false,
+};
+
 export { MONACO_THEME_MAP };
 
 export function getLanguageFromPath(filePath: string): string {

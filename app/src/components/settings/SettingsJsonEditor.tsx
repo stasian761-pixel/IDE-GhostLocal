@@ -154,6 +154,11 @@ export const SettingsJsonEditor: React.FC<SettingsJsonEditorProps> = ({
             automaticLayout: true,
             formatOnPaste: true,
             scrollBeyondLastLine: false,
+            unicodeHighlight: {
+              ambiguousCharacters: false,
+              invisibleCharacters: false,
+              nonBasicASCII: false,
+            },
           }}
         />
       </div>

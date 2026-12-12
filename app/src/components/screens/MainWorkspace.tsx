@@ -1,8 +1,9 @@
 import { type UnlistenFn, listen } from '@tauri-apps/api/event';
-import { Command, PanelLeft, Play, Search, X } from 'lucide-react';
+import { Command, PanelLeft, PanelLeftClose, PanelLeftOpen, Play, Search, X } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EditorTab } from '../../core/ipc/types';
+import { useHorizontalResize } from '../../hooks/useHorizontalResize';
 import { useAppStore } from '../../stores/appStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useCheckpointStore } from '../../stores/checkpointStore';
@@ -87,6 +88,32 @@ export const MainWorkspace: React.FC = () => {
   const [isSshModalOpen, setIsSshModalOpen] = useState(false);
   const [closingDirtyTab, setClosingDirtyTab] = useState<EditorTab | null>(null);
   const [activeAuxDrawer, setActiveAuxDrawer] = useState<AuxDrawerTab>(null);
+  const [isFileTreeCollapsed, setIsFileTreeCollapsed] = useState(false);
+  const workspaceBodyRef = useRef<HTMLDivElement>(null);
+
+  const getMaxAuxDrawerWidth = useCallback(() => {
+    const containerWidth =
+      workspaceBodyRef.current?.clientWidth ||
+      (typeof window !== 'undefined' ? window.innerWidth : 1280);
+    return Math.max(320, Math.floor(containerWidth * 0.82));
+  }, []);
+
+  const auxDrawerResize = useHorizontalResize({
+    initialWidth: 560,
+    minWidth: 320,
+    maxWidth: getMaxAuxDrawerWidth,
+    direction: 'left',
+    keyboardStep: 24,
+  });
+
+  const fileTreeResize = useHorizontalResize({
+    initialWidth: 156,
+    minWidth: 110,
+    maxWidth: 320,
+    direction: 'right',
+    keyboardStep: 16,
+  });
+
   const gitBranch = useGitStore((state) => state.currentBranch || 'main');
 
   // Subscribe to Tauri rollback events
@@ -452,7 +479,7 @@ export const MainWorkspace: React.FC = () => {
 
         {/* Center + Optional Right Aux Drawer + Bottom Terminal */}
         <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
-          <div className="relative flex flex-1 min-h-0 overflow-hidden">
+          <div ref={workspaceBodyRef} className="relative flex flex-1 min-h-0 overflow-hidden">
             {/* Centerpiece: Antigravity Chat Canvas */}
             <div className="relative flex flex-1 min-w-0 flex-row overflow-hidden bg-[var(--background)]">
               <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
@@ -491,84 +518,157 @@ export const MainWorkspace: React.FC = () => {
 
             {/* Expandable Auxiliary Workspace Drawer (Files+Monaco / Review+Diff / Debugger) */}
             {effectiveAuxDrawer && (
-              <div className="flex w-[48%] min-w-[360px] max-w-[780px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--card)]/50">
-                <div className="flex h-8 items-center justify-between border-b border-[var(--border)] bg-[var(--card)] px-3 text-xs">
-                  <div className="flex items-center gap-1.5">
-                    {(['files', 'review', 'debugger'] as const).map((tab) => (
-                      <button
-                        key={tab}
-                        type="button"
-                        onClick={() => setActiveAuxDrawer(tab)}
-                        className={`rounded px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
-                          effectiveAuxDrawer === tab
-                            ? 'bg-[var(--muted)] font-semibold text-[var(--foreground)]'
-                            : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-                        }`}
-                      >
-                        {tab === 'files'
-                          ? 'Файлы и Код'
-                          : tab === 'review'
-                            ? 'Ревью / Git'
-                            : 'Отладчик'}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isDiffOpen) {
-                        useDiffViewerStore.getState().closeDiff();
-                      }
-                      setActiveAuxDrawer(null);
-                    }}
-                    aria-label="Закрыть дополнительную панель"
-                    className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                {effectiveAuxDrawer === 'files' && (
-                  <div className="flex flex-1 min-h-0 overflow-hidden">
-                    <div className="w-52 shrink-0 border-r border-[var(--border)] overflow-hidden">
-                      <FileTreeExplorer />
+              <>
+                <div
+                  role="separator"
+                  tabIndex={0}
+                  aria-orientation="vertical"
+                  aria-label="Изменить ширину панели Файлы и Код"
+                  aria-valuenow={auxDrawerResize.width}
+                  aria-valuemin={320}
+                  data-testid="aux-drawer-resize-handle"
+                  onMouseDown={auxDrawerResize.handleMouseDown}
+                  onKeyDown={auxDrawerResize.handleKeyDown}
+                  className={`w-1.5 shrink-0 cursor-col-resize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${
+                    auxDrawerResize.isDragging
+                      ? 'bg-[var(--primary)]/60'
+                      : 'bg-transparent hover:bg-[var(--primary)]/50'
+                  }`}
+                />
+                <div
+                  data-testid="aux-drawer-panel"
+                  style={{ width: `${auxDrawerResize.width}px` }}
+                  className="flex min-w-[320px] max-w-[82%] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--card)]/50"
+                >
+                  <div className="flex h-8 items-center justify-between border-b border-[var(--border)] bg-[var(--card)] px-3 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      {(['files', 'review', 'debugger'] as const).map((tab) => (
+                        <button
+                          key={tab}
+                          type="button"
+                          onClick={() => setActiveAuxDrawer(tab)}
+                          className={`rounded px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                            effectiveAuxDrawer === tab
+                              ? 'bg-[var(--muted)] font-semibold text-[var(--foreground)]'
+                              : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                          }`}
+                        >
+                          {tab === 'files'
+                            ? 'Файлы и Код'
+                            : tab === 'review'
+                              ? 'Ревью / Git'
+                              : 'Отладчик'}
+                        </button>
+                      ))}
                     </div>
-                    <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
-                      <EditorTabsBar
-                        tabs={openTabs}
-                        activeTabId={activeTabId}
-                        onSelectTab={setActiveTab}
-                        onCloseTab={handleCloseTabRequest}
-                        onCloseOtherTabs={closeOtherTabs}
-                        onCloseSavedTabs={closeSavedTabs}
-                      />
-                      <div className="relative flex-1 overflow-hidden">
-                        {activeTab?.tabType === 'side-question' ? (
-                          <SideQuestionPane
-                            tabId={activeTab.id}
-                            initialQuote={activeTab.initialQuote}
-                            onClose={() => handleCloseTabRequest(activeTab)}
+                    <div className="flex items-center gap-1">
+                      {effectiveAuxDrawer === 'files' && (
+                        <button
+                          type="button"
+                          onClick={() => setIsFileTreeCollapsed((prev) => !prev)}
+                          aria-label={
+                            isFileTreeCollapsed
+                              ? 'Показать дерево файлов'
+                              : 'Свернуть дерево файлов'
+                          }
+                          title={
+                            isFileTreeCollapsed
+                              ? 'Показать дерево файлов'
+                              : 'Свернуть дерево файлов'
+                          }
+                          data-testid="toggle-file-tree-btn"
+                          className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
+                        >
+                          {isFileTreeCollapsed ? (
+                            <PanelLeftOpen className="h-3.5 w-3.5" />
+                          ) : (
+                            <PanelLeftClose className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isDiffOpen) {
+                            useDiffViewerStore.getState().closeDiff();
+                          }
+                          setActiveAuxDrawer(null);
+                        }}
+                        aria-label="Закрыть дополнительную панель"
+                        className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {effectiveAuxDrawer === 'files' && (
+                    <div className="flex flex-1 min-h-0 overflow-hidden">
+                      {!isFileTreeCollapsed && (
+                        <>
+                          <div
+                            data-testid="file-tree-panel"
+                            style={{ width: `${fileTreeResize.width}px` }}
+                            className="shrink-0 overflow-hidden"
+                          >
+                            <FileTreeExplorer />
+                          </div>
+                          <div
+                            role="separator"
+                            tabIndex={0}
+                            aria-orientation="vertical"
+                            aria-label="Изменить ширину дерева файлов"
+                            aria-valuenow={fileTreeResize.width}
+                            aria-valuemin={110}
+                            aria-valuemax={320}
+                            data-testid="file-tree-resize-handle"
+                            onMouseDown={fileTreeResize.handleMouseDown}
+                            onKeyDown={fileTreeResize.handleKeyDown}
+                            className={`w-1 shrink-0 cursor-col-resize border-r border-[var(--border)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${
+                              fileTreeResize.isDragging
+                                ? 'bg-[var(--primary)]/60'
+                                : 'bg-transparent hover:bg-[var(--primary)]/50'
+                            }`}
                           />
-                        ) : (
-                          <MonacoEditorPane />
-                        )}
+                        </>
+                      )}
+                      <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
+                        <EditorTabsBar
+                          tabs={openTabs}
+                          activeTabId={activeTabId}
+                          onSelectTab={setActiveTab}
+                          onCloseTab={handleCloseTabRequest}
+                          onCloseOtherTabs={closeOtherTabs}
+                          onCloseSavedTabs={closeSavedTabs}
+                        />
+                        <div className="relative flex-1 overflow-hidden">
+                          {activeTab?.tabType === 'side-question' ? (
+                            <SideQuestionPane
+                              tabId={activeTab.id}
+                              initialQuote={activeTab.initialQuote}
+                              onClose={() => handleCloseTabRequest(activeTab)}
+                            />
+                          ) : (
+                            <MonacoEditorPane />
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {effectiveAuxDrawer === 'review' && (
-                  <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
-                    {isDiffOpen ? <SplitDiffContainer /> : <GitStagingPanel />}
-                  </div>
-                )}
+                  {effectiveAuxDrawer === 'review' && (
+                    <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+                      {isDiffOpen ? <SplitDiffContainer /> : <GitStagingPanel />}
+                    </div>
+                  )}
 
-                {effectiveAuxDrawer === 'debugger' && (
-                  <div className="flex flex-1 min-h-0 overflow-hidden">
-                    <DebugSidebarPanel projectId={activeProjectId || 'default'} />
-                  </div>
-                )}
-              </div>
+                  {effectiveAuxDrawer === 'debugger' && (
+                    <div className="flex flex-1 min-h-0 overflow-hidden">
+                      <DebugSidebarPanel projectId={activeProjectId || 'default'} />
+                    </div>
+                  )}
+                </div>
+              </>
             )}
           </div>
 

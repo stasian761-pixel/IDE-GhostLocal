@@ -5,19 +5,26 @@ import type { FileDiffCalculationResult } from '../../core/ipc/types';
 import { useDiffViewerStore } from '../../stores/diffViewerStore';
 import { SplitDiffContainer } from './SplitDiffContainer';
 
+let capturedDiffOptions: Record<string, unknown> | undefined;
+
 vi.mock('@monaco-editor/react', () => ({
   DiffEditor: ({
     original,
     modified,
+    options,
   }: {
     original?: string;
     modified?: string;
-  }) => (
-    <div data-testid="monaco-diff-editor">
-      <div data-testid="diff-original">{original}</div>
-      <div data-testid="diff-modified">{modified}</div>
-    </div>
-  ),
+    options?: Record<string, unknown>;
+  }) => {
+    capturedDiffOptions = options;
+    return (
+      <div data-testid="monaco-diff-editor">
+        <div data-testid="diff-original">{original}</div>
+        <div data-testid="diff-modified">{modified}</div>
+      </div>
+    );
+  },
   loader: {
     config: vi.fn(),
   },
@@ -53,6 +60,7 @@ describe('SplitDiffContainer Component (TASK-014 / FEAT-SCR02-007)', () => {
   };
 
   beforeEach(() => {
+    capturedDiffOptions = undefined;
     vi.clearAllMocks();
     useDiffViewerStore.getState().reset();
   });
@@ -95,6 +103,11 @@ describe('SplitDiffContainer Component (TASK-014 / FEAT-SCR02-007)', () => {
     expect(screen.getByTestId('diff-modified')).toHaveTextContent(
       'export const Button = () => <button>Click</button>;',
     );
+    expect(capturedDiffOptions?.unicodeHighlight).toEqual({
+      ambiguousCharacters: false,
+      invisibleCharacters: false,
+      nonBasicASCII: false,
+    });
   });
 
   it('toggles side-by-side mode on button click', () => {
