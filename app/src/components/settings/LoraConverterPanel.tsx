@@ -4,6 +4,8 @@ import {
   AlertCircle,
   ArrowRightLeft,
   CheckCircle2,
+  FilePlus2,
+  FolderOpen,
   Loader2,
   ShieldCheck,
   ShieldQuestion,
@@ -18,6 +20,7 @@ import type {
   LoraOutType,
   PeftLoraMetadata,
 } from '../../core/ipc/types';
+import { pickFolderFromDisk, pickLoraFilesFromDisk } from './loraDialogs';
 
 type BaseConfigSource = 'none' | 'hf_consent' | 'local_dir';
 
@@ -26,6 +29,7 @@ const MAX_LOG_LINES = 6;
 export interface LoraConverterPanelProps {
   modelId: string;
   initialPath: string;
+  modelGgufPath?: string;
   onClose: () => void;
   onConverted: (result: LoraConvertResult) => void;
 }
@@ -199,6 +203,7 @@ interface BaseConfigSourceSectionProps {
   disabled: boolean;
   onSelectSource: (source: BaseConfigSource) => void;
   onChangeCustomDir: (dir: string) => void;
+  onPickCustomDir: () => void;
 }
 
 const BaseConfigSourceSection: React.FC<BaseConfigSourceSectionProps> = ({
@@ -208,6 +213,7 @@ const BaseConfigSourceSection: React.FC<BaseConfigSourceSectionProps> = ({
   disabled,
   onSelectSource,
   onChangeCustomDir,
+  onPickCustomDir,
 }) => {
   if (metadata.hasLocalBaseConfig) {
     return (
@@ -263,14 +269,26 @@ const BaseConfigSourceSection: React.FC<BaseConfigSourceSectionProps> = ({
       </label>
 
       {configSource === 'local_dir' && (
-        <input
-          type="text"
-          value={customBaseConfigDir}
-          onChange={(e) => onChangeCustomDir(e.target.value)}
-          placeholder="Путь к локальной папке с config.json..."
-          aria-label="Локальная папка с config.json"
-          className="mt-1 px-2.5 py-1.5 rounded bg-[#131B26] border border-[#243449] text-xs font-mono text-slate-100 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
-        />
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={customBaseConfigDir}
+            onChange={(e) => onChangeCustomDir(e.target.value)}
+            placeholder="Путь к локальной папке с config.json..."
+            aria-label="Локальная папка с config.json"
+            className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded bg-[#131B26] border border-[#243449] text-xs font-mono text-slate-100 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
+          />
+          <button
+            type="button"
+            onClick={onPickCustomDir}
+            disabled={disabled}
+            aria-label="Выбрать папку с config.json"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-[#141D2B] hover:bg-[#1C283B] text-slate-200 border border-[#243449] transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
+          >
+            <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Выбрать папку…</span>
+          </button>
+        </div>
       )}
     </fieldset>
   );
@@ -329,6 +347,8 @@ interface PeftPathInputRowProps {
   disabled: boolean;
   onChangeDraft: (value: string) => void;
   onInspect: () => void;
+  onPickFile: () => void;
+  onPickFolder: () => void;
 }
 
 const PeftPathInputRow: React.FC<PeftPathInputRowProps> = ({
@@ -336,6 +356,8 @@ const PeftPathInputRow: React.FC<PeftPathInputRowProps> = ({
   disabled,
   onChangeDraft,
   onInspect,
+  onPickFile,
+  onPickFolder,
 }) => (
   <div className="flex flex-wrap items-center gap-2">
     <input
@@ -355,6 +377,26 @@ const PeftPathInputRow: React.FC<PeftPathInputRowProps> = ({
     />
     <button
       type="button"
+      onClick={onPickFile}
+      disabled={disabled}
+      aria-label="Выбрать файл адаптера (.safetensors или .gguf)"
+      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-[#141D2B] hover:bg-[#1C283B] text-slate-200 border border-[#243449] transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
+    >
+      <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
+      <span>Выбрать файл…</span>
+    </button>
+    <button
+      type="button"
+      onClick={onPickFolder}
+      disabled={disabled}
+      aria-label="Выбрать папку PEFT-адаптера"
+      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-[#141D2B] hover:bg-[#1C283B] text-slate-200 border border-[#243449] transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
+    >
+      <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+      <span>Выбрать папку…</span>
+    </button>
+    <button
+      type="button"
       onClick={onInspect}
       disabled={disabled || draftPath.trim().length === 0}
       className="px-2.5 py-1.5 rounded text-xs font-medium bg-[#141D2B] hover:bg-[#1C283B] text-slate-200 border border-[#243449] transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
@@ -367,6 +409,7 @@ const PeftPathInputRow: React.FC<PeftPathInputRowProps> = ({
 export const LoraConverterPanel: React.FC<LoraConverterPanelProps> = ({
   modelId,
   initialPath,
+  modelGgufPath,
   onClose,
   onConverted,
 }) => {
@@ -390,6 +433,47 @@ export const LoraConverterPanel: React.FC<LoraConverterPanelProps> = ({
     setConvertError(null);
     setConsentNotice(null);
   }, [initialPath]);
+
+  const applySelectedPeftPath = (selectedPath: string) => {
+    setDraftPath(selectedPath);
+    setConfigSource('none');
+    setConvertError(null);
+    setConsentNotice(null);
+    setActivePath(selectedPath.trim());
+  };
+
+  const handlePickPeftFile = async () => {
+    try {
+      const picked = await pickLoraFilesFromDisk(draftPath.trim() || modelGgufPath || null);
+      if (picked.length > 0) {
+        applySelectedPeftPath(picked[0]);
+      }
+    } catch {
+      // Отмена системного диалога
+    }
+  };
+
+  const handlePickPeftFolder = async () => {
+    try {
+      const folder = await pickFolderFromDisk();
+      if (folder) {
+        applySelectedPeftPath(folder);
+      }
+    } catch {
+      // Отмена системного диалога
+    }
+  };
+
+  const handlePickBaseConfigFolder = async () => {
+    try {
+      const folder = await pickFolderFromDisk();
+      if (folder) {
+        setCustomBaseConfigDir(folder);
+      }
+    } catch {
+      // Отмена системного диалога
+    }
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (e.key === 'Escape' && !isConverting) {
@@ -470,12 +554,9 @@ export const LoraConverterPanel: React.FC<LoraConverterPanelProps> = ({
         draftPath={draftPath}
         disabled={isConverting}
         onChangeDraft={setDraftPath}
-        onInspect={() => {
-          setConfigSource('none');
-          setConvertError(null);
-          setConsentNotice(null);
-          setActivePath(draftPath.trim());
-        }}
+        onPickFile={() => void handlePickPeftFile()}
+        onPickFolder={() => void handlePickPeftFolder()}
+        onInspect={() => applySelectedPeftPath(draftPath)}
       />
 
       {isInspecting && (
@@ -537,6 +618,7 @@ export const LoraConverterPanel: React.FC<LoraConverterPanelProps> = ({
               setConsentNotice(null);
             }}
             onChangeCustomDir={setCustomBaseConfigDir}
+            onPickCustomDir={() => void handlePickBaseConfigFolder()}
           />
         </>
       )}

@@ -7,8 +7,9 @@ use tracing::info;
 use crate::inference::hot_swap::ModelHotSwapDispatcher;
 use crate::inference::lora_converter::{
     ensure_base_model_config, inspect_peft_lora_dir, parse_outtype, resolve_converter_script_path,
-    resolve_default_outfile, run_convert_lora_to_gguf, BaseConfigResolution,
-    LoraConvertProgressEvent, LoraConvertRequest, LoraConvertResult, PeftLoraMetadata,
+    resolve_default_outfile, run_convert_lora_to_gguf, validate_no_path_traversal,
+    BaseConfigResolution, LoraConvertProgressEvent, LoraConvertRequest, LoraConvertResult,
+    PeftLoraMetadata,
 };
 use crate::supervisor::job_object::Win32JobSupervisor;
 
@@ -171,4 +172,94 @@ pub async fn cmd_convert_lora_safetensors_to_gguf(
         outtype,
     )
     .await
+}
+
+/// Resolves an optional initial directory for the native LoRA file dialog.
+/// Accepts either an existing directory or an existing file path (returns its parent directory).
+/// Rejects path traversal (`..`) and non-existent paths by returning `None`.
+pub(crate) fn resolve_dialog_initial_dir(initial_dir: Option<&str>) -> Option<PathBuf> {
+    let trimmed = initial_dir?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let candidate = Path::new(trimmed);
+    if validate_no_path_traversal(candidate).is_err() {
+        return None;
+    }
+
+    if candidate.is_dir() {
+        return Some(candidate.to_path_buf());
+    }
+
+    if candidate.is_file() {
+        return candidate
+            .parent()
+            .filter(|parent| parent.is_dir())
+            .map(Path::to_path_buf);
+    }
+
+    None
+}
+
+/// Opens a native file picker pre-filtered for `.gguf` and `.safetensors` LoRA adapters.
+#[tauri::command]
+pub async fn cmd_dialog_pick_lora_files(
+    initial_dir: Option<String>,
+) -> Result<Vec<String>, String> {
+    info!("[IPC] cmd_dialog_pick_lora_files requested");
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title("Выберите LoRA-адаптер (.gguf или .safetensors)")
+        .add_filter(
+            "LoRA-адаптеры (.gguf, .safetensors)",
+            &["gguf", "safetensors"],
+        )
+        .add_filter("GGUF LoRA (.gguf)", &["gguf"])
+        .add_filter("Hugging Face PEFT (.safetensors)", &["safetensors"])
+        .add_filter("Все файлы", &["*"]);
+
+    if let Some(dir) = resolve_dialog_initial_dir(initial_dir.as_deref()) {
+        dialog = dialog.set_directory(dir);
+    }
+
+    match dialog.pick_files().await {
+        Some(handles) => Ok(handles
+            .into_iter()
+            .map(|h| h.path().to_string_lossy().to_string())
+            .collect()),
+        None => Ok(Vec::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_dialog_initial_dir;
+
+    #[test]
+    fn resolve_dialog_initial_dir_handles_dir_file_missing_and_traversal() {
+        let temp_dir = tempfile::tempdir().expect("tempdir creation failed");
+        let dir_path = temp_dir.path();
+        let file_path = dir_path.join("qwythos-9b-v2.gguf");
+        std::fs::write(&file_path, b"GGUF").expect("write dummy file failed");
+
+        // Directory path -> returns the directory itself
+        let resolved_dir = resolve_dialog_initial_dir(dir_path.to_str());
+        assert_eq!(resolved_dir.as_deref(), Some(dir_path));
+
+        // File path -> returns parent directory
+        let resolved_parent = resolve_dialog_initial_dir(file_path.to_str());
+        assert_eq!(resolved_parent.as_deref(), Some(dir_path));
+
+        // Missing path -> None
+        let missing = dir_path.join("does_not_exist.gguf");
+        assert_eq!(resolve_dialog_initial_dir(missing.to_str()), None);
+
+        // Traversal path -> None
+        let traversal = format!("{}/../secret.gguf", dir_path.to_string_lossy());
+        assert_eq!(resolve_dialog_initial_dir(Some(&traversal)), None);
+
+        // Empty / None -> None
+        assert_eq!(resolve_dialog_initial_dir(None), None);
+        assert_eq!(resolve_dialog_initial_dir(Some("   ")), None);
+    }
 }

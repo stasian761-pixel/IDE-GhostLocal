@@ -135,20 +135,51 @@ describe('ModelLoraSection', () => {
     expect(removeLoraAdapterSpy).toHaveBeenCalledWith('qwythos-9b-v2', 'lora-1');
   });
 
-  it('attaches a .gguf file chosen from native dialog', async () => {
+  it('attaches a .gguf file chosen from native dialog with modelGgufPath as initialDir', async () => {
     vi.mocked(invoke).mockResolvedValueOnce(['C:/models/loras/custom.gguf']);
+
+    render(
+      <ModelLoraSection
+        modelId="qwythos-9b-v2"
+        modelName="Qwythos-9B-v2"
+        modelGgufPath="C:/models/qwythos-9b-v2.gguf"
+        isActiveModel={true}
+      />,
+    );
+
+    const attachBtn = screen.getByRole('button', { name: 'Добавить LoRA (.gguf) с диска' });
+    expect(attachBtn.textContent).toContain('+ Добавить LoRA с диска');
+    fireEvent.click(attachBtn);
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_lora_files', {
+        initialDir: 'C:/models/qwythos-9b-v2.gguf',
+      });
+      expect(attachLoraAdapterSpy).toHaveBeenCalledWith({
+        modelId: 'qwythos-9b-v2',
+        loraGgufPath: 'C:/models/loras/custom.gguf',
+        scale: 1.0,
+      });
+    });
+  });
+
+  it('falls back to cmd_dialog_pick_files when cmd_dialog_pick_lora_files is unavailable', async () => {
+    vi.mocked(invoke)
+      .mockRejectedValueOnce(new Error('Command cmd_dialog_pick_lora_files not found'))
+      .mockResolvedValueOnce(['C:/models/loras/fallback.gguf']);
 
     render(
       <ModelLoraSection modelId="qwythos-9b-v2" modelName="Qwythos-9B-v2" isActiveModel={true} />,
     );
 
-    const attachBtn = screen.getByRole('button', { name: /\+ Прикрепить LoRA/i });
-    fireEvent.click(attachBtn);
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить LoRA (.gguf) с диска' }));
 
     await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_lora_files', { initialDir: null });
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_files');
       expect(attachLoraAdapterSpy).toHaveBeenCalledWith({
         modelId: 'qwythos-9b-v2',
-        loraGgufPath: 'C:/models/loras/custom.gguf',
+        loraGgufPath: 'C:/models/loras/fallback.gguf',
         scale: 1.0,
       });
     });
@@ -183,7 +214,7 @@ describe('ModelLoraSection', () => {
       />,
     );
 
-    const attachBtn = screen.getByRole('button', { name: /\+ Прикрепить LoRA/i });
+    const attachBtn = screen.getByRole('button', { name: 'Добавить LoRA (.gguf) с диска' });
     fireEvent.click(attachBtn);
 
     await waitFor(() => {
@@ -247,21 +278,36 @@ describe('ModelLoraSection', () => {
     ).toBeDefined();
   });
 
-  it('supports manual path input form', async () => {
+  it('supports manual path input form and browse button', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(['D:/loras/browsed.gguf']);
+
     render(
-      <ModelLoraSection modelId="qwythos-9b-v2" modelName="Qwythos-9B-v2" isActiveModel={false} />,
+      <ModelLoraSection
+        modelId="qwythos-9b-v2"
+        modelName="Qwythos-9B-v2"
+        modelGgufPath="D:/models/qwythos.gguf"
+        isActiveModel={false}
+      />,
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Ввести путь к LoRA вручную' }));
 
-    const input = screen.getByLabelText('Путь к файлу LoRA-адаптера');
-    fireEvent.change(input, { target: { value: 'D:/loras/manual.gguf' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор файлов LoRA на диске' }));
+
+    const input = screen.getByLabelText('Путь к файлу LoRA-адаптера') as HTMLInputElement;
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_lora_files', {
+        initialDir: 'D:/models/qwythos.gguf',
+      });
+      expect(input.value).toBe('D:/loras/browsed.gguf');
+    });
+
     fireEvent.click(screen.getByRole('button', { name: 'Добавить' }));
 
     await waitFor(() => {
       expect(attachLoraAdapterSpy).toHaveBeenCalledWith({
         modelId: 'qwythos-9b-v2',
-        loraGgufPath: 'D:/loras/manual.gguf',
+        loraGgufPath: 'D:/loras/browsed.gguf',
         scale: 1.0,
       });
     });
@@ -288,18 +334,37 @@ describe('ModelLoraSection', () => {
     ).toBe(true);
   });
 
-  it('renders loraError banner and dismisses it on click', () => {
+  it('renders loraError banner with disk picker shortcut and dismisses it on click', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(['C:/models/loras/recovered.gguf']);
     useModelRegistryStore.setState({
       loraError: 'Файл не является валидным GGUF',
     });
 
     render(
-      <ModelLoraSection modelId="qwythos-9b-v2" modelName="Qwythos-9B-v2" isActiveModel={true} />,
+      <ModelLoraSection
+        modelId="qwythos-9b-v2"
+        modelName="Qwythos-9B-v2"
+        modelGgufPath="C:/models/qwythos.gguf"
+        isActiveModel={true}
+      />,
     );
 
     expect(screen.getByText('Файл не является валидным GGUF')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать файл с диска' }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_lora_files', {
+        initialDir: 'C:/models/qwythos.gguf',
+      });
+      expect(attachLoraAdapterSpy).toHaveBeenCalledWith({
+        modelId: 'qwythos-9b-v2',
+        loraGgufPath: 'C:/models/loras/recovered.gguf',
+        scale: 1.0,
+      });
+    });
+
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть ошибку LoRA' }));
-    expect(clearLoraErrorSpy).toHaveBeenCalledTimes(1);
+    expect(clearLoraErrorSpy).toHaveBeenCalled();
   });
 
   it('triggers file picker when triggerAttachCounter increments and invokes onAttachTriggered', async () => {
@@ -310,6 +375,7 @@ describe('ModelLoraSection', () => {
       <ModelLoraSection
         modelId="qwythos-9b-v2"
         modelName="Qwythos-9B-v2"
+        modelGgufPath="C:/models/qwythos.gguf"
         isActiveModel={true}
         triggerAttachCounter={1}
         onAttachTriggered={onAttachTriggered}
@@ -317,7 +383,9 @@ describe('ModelLoraSection', () => {
     );
 
     await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_files');
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_lora_files', {
+        initialDir: 'C:/models/qwythos.gguf',
+      });
     });
     expect(onAttachTriggered).toHaveBeenCalledTimes(1);
     await waitFor(() => {

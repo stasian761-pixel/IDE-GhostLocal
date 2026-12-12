@@ -307,4 +307,64 @@ describe('LoraConverterPanel', () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('picks PEFT file, PEFT folder, and local base config folder via native dialogs', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'cmd_dialog_pick_lora_files') {
+        return ['C:/models/loras/picked_peft/adapter_model.safetensors'];
+      }
+      if (cmd === 'cmd_dialog_pick_folder') {
+        return 'D:/models/base_configs/qwythos_9b';
+      }
+      if (cmd === 'cmd_inspect_peft_lora') {
+        return mockMetadataNeedsConfig;
+      }
+      return null;
+    });
+
+    render(
+      <LoraConverterPanel
+        modelId="qwythos-9b-v2"
+        initialPath=""
+        modelGgufPath="C:/models/qwythos-9b-v2.gguf"
+        onClose={vi.fn()}
+        onConverted={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Выбрать файл адаптера (.safetensors или .gguf)' }),
+    );
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_lora_files', {
+        initialDir: 'C:/models/qwythos-9b-v2.gguf',
+      });
+      expect(invoke).toHaveBeenCalledWith('cmd_inspect_peft_lora', {
+        path: 'C:/models/loras/picked_peft/adapter_model.safetensors',
+      });
+    });
+
+    await screen.findByText('empero-ai/Qwythos-9B-v2');
+
+    // Pick PEFT folder directly
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать папку PEFT-адаптера' }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_folder');
+      expect(invoke).toHaveBeenCalledWith('cmd_inspect_peft_lora', {
+        path: 'D:/models/base_configs/qwythos_9b',
+      });
+    });
+
+    // Switch to local_dir and pick base config folder
+    fireEvent.click(screen.getByRole('radio', { name: /Указать локальную папку с config\.json/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать папку с config.json' }));
+
+    const baseConfigInput = screen.getByLabelText(
+      'Локальная папка с config.json',
+    ) as HTMLInputElement;
+    await waitFor(() => {
+      expect(baseConfigInput.value).toBe('D:/models/base_configs/qwythos_9b');
+    });
+  });
 });

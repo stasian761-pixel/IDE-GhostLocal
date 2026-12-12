@@ -1,10 +1,10 @@
-import { invoke } from '@tauri-apps/api/core';
 import {
   AlertCircle,
   ArrowRightLeft,
   CheckCircle2,
   FilePlus2,
   FolderInput,
+  FolderOpen,
   Layers,
   RefreshCw,
   Trash2,
@@ -15,12 +15,14 @@ import { useEffect, useRef, useState } from 'react';
 import type { LoraConvertResult, ModelLoraAdapter } from '../../core/ipc/types';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
 import { LoraConverterPanel } from './LoraConverterPanel';
+import { pickLoraFilesFromDisk } from './loraDialogs';
 
 const EMPTY_LORAS: ModelLoraAdapter[] = [];
 
 export interface ModelLoraSectionProps {
   modelId: string;
   modelName: string;
+  modelGgufPath?: string;
   isActiveModel: boolean;
   onSafetensorsSelected?: (path: string) => void;
   triggerAttachCounter?: number;
@@ -56,16 +58,29 @@ const ConversionSuccessBanner: React.FC<ConversionSuccessBannerProps> = ({
 
 interface ManualLoraPathFormProps {
   disabled: boolean;
+  modelGgufPath?: string;
   onSubmitPath: (path: string) => Promise<void>;
   onCancel: () => void;
 }
 
 const ManualLoraPathForm: React.FC<ManualLoraPathFormProps> = ({
   disabled,
+  modelGgufPath,
   onSubmitPath,
   onCancel,
 }) => {
   const [pathValue, setPathValue] = useState('');
+
+  const handleBrowse = async () => {
+    try {
+      const picked = await pickLoraFilesFromDisk(pathValue.trim() || modelGgufPath || null);
+      if (picked.length > 0) {
+        setPathValue(picked[0]);
+      }
+    } catch {
+      // Отмена или недоступность системного диалога
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,6 +107,16 @@ const ManualLoraPathForm: React.FC<ManualLoraPathFormProps> = ({
         disabled={disabled}
         className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded bg-[#131B26] border border-[#223044] text-xs font-mono text-slate-100 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
       />
+      <button
+        type="button"
+        onClick={() => void handleBrowse()}
+        disabled={disabled}
+        aria-label="Обзор файлов LoRA на диске"
+        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-[#141D2B] hover:bg-[#1C283B] text-slate-200 border border-[#243449] transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
+      >
+        <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>Обзор…</span>
+      </button>
       <button
         type="submit"
         disabled={disabled || !pathValue.trim()}
@@ -200,6 +225,7 @@ const LoraAdapterRow: React.FC<LoraAdapterRowProps> = ({
 export const ModelLoraSection: React.FC<ModelLoraSectionProps> = ({
   modelId,
   modelName,
+  modelGgufPath,
   isActiveModel,
   onSafetensorsSelected,
   triggerAttachCounter = 0,
@@ -239,8 +265,8 @@ export const ModelLoraSection: React.FC<ModelLoraSectionProps> = ({
   const handlePickLoraFile = async () => {
     clearLoraError();
     try {
-      const picked = await invoke<string[]>('cmd_dialog_pick_files');
-      if (!Array.isArray(picked) || picked.length === 0) {
+      const picked = await pickLoraFilesFromDisk(modelGgufPath ?? null);
+      if (picked.length === 0) {
         return;
       }
       for (const filePath of picked) {
@@ -265,8 +291,8 @@ export const ModelLoraSection: React.FC<ModelLoraSectionProps> = ({
     clearLoraError();
     setConversionNotice(null);
     try {
-      const picked = await invoke<string[]>('cmd_dialog_pick_files');
-      if (Array.isArray(picked) && picked.length > 0) {
+      const picked = await pickLoraFilesFromDisk(modelGgufPath ?? null);
+      if (picked.length > 0) {
         setConverterPath(picked[0]);
         onSafetensorsSelected?.(picked[0]);
         return;
@@ -330,10 +356,11 @@ export const ModelLoraSection: React.FC<ModelLoraSectionProps> = ({
             type="button"
             onClick={() => void handlePickLoraFile()}
             disabled={controlsDisabled}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium bg-[#1D3043] hover:bg-[#253D56] text-[#5BF0B8] border border-[#5BF0B8]/40 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
+            aria-label="Добавить LoRA (.gguf) с диска"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 shadow-sm transition-opacity disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
           >
-            <FilePlus2 className="w-3.5 h-3.5" />
-            <span>+ Прикрепить LoRA (.gguf)</span>
+            <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>+ Добавить LoRA с диска</span>
           </button>
         </div>
       </div>
@@ -341,6 +368,7 @@ export const ModelLoraSection: React.FC<ModelLoraSectionProps> = ({
       {showManualInput && (
         <ManualLoraPathForm
           disabled={controlsDisabled}
+          modelGgufPath={modelGgufPath}
           onSubmitPath={async (path) => {
             await handleCandidatePath(path);
             setShowManualInput(false);
@@ -353,6 +381,7 @@ export const ModelLoraSection: React.FC<ModelLoraSectionProps> = ({
         <LoraConverterPanel
           modelId={modelId}
           initialPath={converterPath}
+          modelGgufPath={modelGgufPath}
           onClose={() => setConverterPath(null)}
           onConverted={handleLoraConverted}
         />
@@ -368,10 +397,20 @@ export const ModelLoraSection: React.FC<ModelLoraSectionProps> = ({
       {loraError && (
         <div
           role="alert"
-          className="flex items-center gap-2 p-2.5 rounded-lg bg-rose-950/40 border border-rose-900/60 text-rose-300 text-xs"
+          className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg bg-rose-950/40 border border-rose-900/60 text-rose-300 text-xs"
         >
           <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
           <span className="flex-1">{loraError}</span>
+          <button
+            type="button"
+            onClick={() => void handlePickLoraFile()}
+            disabled={controlsDisabled}
+            aria-label="Выбрать файл с диска"
+            className="inline-flex items-center gap-1 shrink-0 px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition-opacity disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+          >
+            <FolderOpen className="w-3 h-3" aria-hidden="true" />
+            <span>Выбрать файл с диска</span>
+          </button>
           <button
             type="button"
             onClick={clearLoraError}

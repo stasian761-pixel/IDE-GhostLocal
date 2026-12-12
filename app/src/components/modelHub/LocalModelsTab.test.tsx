@@ -379,7 +379,7 @@ describe('LocalModelsTab, GgufInspectorCard & VramFitGauge', () => {
 
     mockedInvoke.mockImplementation(async (cmd) => {
       if (cmd === 'cmd_list_model_loras') return [];
-      if (cmd === 'cmd_dialog_pick_files') return ['C:/Models/custom_lora.gguf'];
+      if (cmd === 'cmd_dialog_pick_lora_files') return ['C:/Models/custom_lora.gguf'];
       if (cmd === 'cmd_attach_lora_adapter') return createdLora;
       return null;
     });
@@ -401,7 +401,9 @@ describe('LocalModelsTab, GgufInspectorCard & VramFitGauge', () => {
     fireEvent.click(screen.getByTestId('local-models-attach-lora-btn'));
 
     await waitFor(() => {
-      expect(mockedInvoke).toHaveBeenCalledWith('cmd_dialog_pick_files');
+      expect(mockedInvoke).toHaveBeenCalledWith('cmd_dialog_pick_lora_files', {
+        initialDir: 'C:/Models/deepseek-coder-6.7b.gguf',
+      });
       expect(mockedInvoke).toHaveBeenCalledWith('cmd_attach_lora_adapter', {
         modelId: 'model-idle',
         displayName: null,

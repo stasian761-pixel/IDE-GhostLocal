@@ -547,6 +547,7 @@ export const LocalModelsTab: React.FC = () => {
             <ModelLoraSection
               modelId={effectiveLoraModel.id}
               modelName={effectiveLoraModel.modelName}
+              modelGgufPath={effectiveLoraModel.ggufPath}
               isActiveModel={effectiveLoraModel.isActive}
               triggerAttachCounter={
                 loraAttachRequest?.modelId === effectiveLoraModel.id ? loraAttachRequest.seq : 0

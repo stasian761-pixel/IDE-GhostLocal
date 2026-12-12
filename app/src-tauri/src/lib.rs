@@ -88,7 +88,9 @@ use commands::inference::{
 use commands::inline_agent::{
     cmd_inline_abort_generation, cmd_inline_resolve_context_files, cmd_inline_start_generation,
 };
-use commands::lora::{cmd_convert_lora_safetensors_to_gguf, cmd_inspect_peft_lora};
+use commands::lora::{
+    cmd_convert_lora_safetensors_to_gguf, cmd_dialog_pick_lora_files, cmd_inspect_peft_lora,
+};
 use commands::mcp_supervisor::{
     cmd_supervisor_delete_ai_skill, cmd_supervisor_get_ai_skills, cmd_supervisor_get_processes,
     cmd_supervisor_invoke_mcp_tool, cmd_supervisor_kill_process, cmd_supervisor_list_mcp_servers,
@@ -353,6 +355,7 @@ pub fn run() {
             cmd_apply_lora_hot_swap,
             cmd_inspect_peft_lora,
             cmd_convert_lora_safetensors_to_gguf,
+            cmd_dialog_pick_lora_files,
             cmd_welcome_get_recent_projects,
             cmd_welcome_toggle_pin,
             cmd_welcome_remove_recent,

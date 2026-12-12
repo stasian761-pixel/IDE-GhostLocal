@@ -165,7 +165,7 @@ describe('ModelRegistryManager', () => {
 
   it('expands active model LoRA section and triggers file picker when clicking header Прикрепить LoRA (.gguf) while collapsed', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
-      if (cmd === 'cmd_dialog_pick_files') {
+      if (cmd === 'cmd_dialog_pick_lora_files') {
         return ['C:/models/loras/qwythos_adapter.gguf'];
       }
       return [];
@@ -196,7 +196,9 @@ describe('ModelRegistryManager', () => {
     ).toBeDefined();
 
     await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_files');
+      expect(invoke).toHaveBeenCalledWith('cmd_dialog_pick_lora_files', {
+        initialDir: 'models/qwen2.5-coder-7b.gguf',
+      });
     });
     await waitFor(() => {
       expect(attachSpy).toHaveBeenCalledWith({

@@ -458,6 +458,7 @@ export const ModelRegistryManager: React.FC<ModelRegistryManagerProps> = ({ onCl
                           <ModelLoraSection
                             modelId={m.id}
                             modelName={m.modelName}
+                            modelGgufPath={m.ggufPath}
                             isActiveModel={isActive}
                             triggerAttachCounter={
                               loraAttachRequest?.modelId === m.id ? loraAttachRequest.seq : 0
