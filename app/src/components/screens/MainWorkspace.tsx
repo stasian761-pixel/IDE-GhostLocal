@@ -454,27 +454,32 @@ export const MainWorkspace: React.FC = () => {
         <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
           <div className="relative flex flex-1 min-h-0 overflow-hidden">
             {/* Centerpiece: Antigravity Chat Canvas */}
-            <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden bg-[var(--background)]">
-              {pipelineStatus !== 'idle' && (
-                <div className="mx-auto w-full max-w-3xl px-4 pt-2">
-                  <SubagentStatusBadge
-                    status={pipelineStatus}
-                    iteration={currentIteration}
-                    testReport={activeTestReport}
-                  />
-                </div>
-              )}
+            <div className="relative flex flex-1 min-w-0 flex-row overflow-hidden bg-[var(--background)]">
+              <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
+                {pipelineStatus !== 'idle' && (
+                  <div className="mx-auto w-full max-w-3xl px-4 pt-2">
+                    <SubagentStatusBadge
+                      status={pipelineStatus}
+                      iteration={currentIteration}
+                      testReport={activeTestReport}
+                    />
+                  </div>
+                )}
 
-              <div className="mx-auto flex w-full max-w-3xl flex-1 min-h-0 flex-col">
-                <AgentMessagesFeed messages={chatMessages} />
-                <div className="px-3 pb-3 pt-1">
-                  <ChatInputArea />
+                <div className="mx-auto flex w-full max-w-3xl flex-1 min-h-0 flex-col">
+                  <AgentMessagesFeed messages={chatMessages} />
+                  <div className="px-3 pb-3 pt-1">
+                    <ChatInputArea />
+                  </div>
                 </div>
               </div>
 
-              {/* Floating Overview Auxiliary Pane (top-right, Antigravity 2.0 reference) */}
+              {/* Overview Auxiliary Pane (non-overlapping right flex slot) */}
               {!effectiveAuxDrawer && (
-                <div className="pointer-events-none absolute right-4 top-3 z-20 hidden lg:block">
+                <div
+                  data-testid="agentic-aux-pane-slot"
+                  className="hidden shrink-0 items-start py-3 pr-4 pl-2 lg:flex"
+                >
                   <AgenticAuxPane
                     activeDrawer={effectiveAuxDrawer}
                     onSelectDrawer={setActiveAuxDrawer}

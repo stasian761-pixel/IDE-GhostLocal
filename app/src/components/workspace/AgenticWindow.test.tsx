@@ -1,12 +1,50 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { useAppStore } from '../../stores/appStore';
 import { useChatStore } from '../../stores/chatStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { MainWorkspace } from '../screens/MainWorkspace';
 import { AgenticAuxPane } from './AgenticAuxPane';
 import { AgenticLeftSidebar } from './AgenticLeftSidebar';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn().mockResolvedValue(vi.fn()),
+}));
+
+vi.mock('@monaco-editor/react', () => ({
+  default: () => <div data-testid="monaco-editor" />,
+  loader: {
+    config: vi.fn(),
+  },
+}));
+
+vi.mock('@xterm/xterm', () => ({
+  Terminal: vi.fn().mockImplementation(() => ({
+    open: vi.fn(),
+    loadAddon: vi.fn(),
+    dispose: vi.fn(),
+    clear: vi.fn(),
+    write: vi.fn(),
+    focus: vi.fn(),
+    onData: vi.fn().mockReturnValue({ dispose: vi.fn() }),
+    cols: 80,
+    rows: 24,
+  })),
+}));
+
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: vi.fn().mockImplementation(() => ({
+    fit: vi.fn(),
+  })),
+}));
+
+vi.mock('@xterm/addon-canvas', () => ({
+  CanvasAddon: vi.fn().mockImplementation(() => ({})),
 }));
 
 describe('Antigravity 2.0 Agentic Window Components', () => {
@@ -86,5 +124,31 @@ describe('Antigravity 2.0 Agentic Window Components', () => {
 
     fireEvent.click(screen.getByText('Safe Undo'));
     expect(onTriggerSafeUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders AgenticAuxPane in a non-absolute flex sibling slot inside MainWorkspace', () => {
+    useAppStore.setState({
+      activeProjectId: 'proj-1',
+      activeProjectPath: 'C:/TestWorkspace',
+      activeProjectName: 'TestWorkspace',
+      currentScreen: 'workspace',
+    });
+    useWorkspaceStore.setState({
+      projectPath: 'C:/TestWorkspace',
+      openTabs: [],
+      activeTabId: null,
+      sidebarCollapsed: false,
+    });
+
+    render(<MainWorkspace />);
+
+    const auxSlot = screen.getByTestId('agentic-aux-pane-slot');
+    expect(auxSlot).toBeInTheDocument();
+    expect(auxSlot).toHaveClass('shrink-0');
+    expect(auxSlot).not.toHaveClass('absolute');
+    expect(auxSlot.parentElement).toHaveClass('flex-row');
+    expect(
+      within(auxSlot).getByLabelText('Обзор рабочего пространства (Auxiliary Pane)'),
+    ).toBeInTheDocument();
   });
 });
