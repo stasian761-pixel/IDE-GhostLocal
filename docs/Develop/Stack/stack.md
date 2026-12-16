@@ -1,7 +1,7 @@
 # Технический стек: LocalGhost IDE
 
-> **Статус:** ✅ Утверждено пользователем (Gate C1 / ADR-001 — Расширенная спецификация под все 71 фичу)  
-> **Дата утверждения:** Ноябрь 2026  
+> **Статус:** ✅ Актуально (v1.0.0 — Фазы 0–5+ + NSIS Release Bundle)  
+> **Дата актуализации:** 16 Декабря 2026  
 > **Файл спецификации:** `docs/Develop/Stack/stack.md`  
 > **Смежные документы:**  
 > - 📜 [IDEA.md](file:///k:/New%20project%20IDE/docs/Idea/IDEA.md) — Продуктовая концепция и 5 киллер-фич  
@@ -9,7 +9,7 @@
 > - 🖥️ [Screens README.md](file:///k:/New%20project%20IDE/docs/Screens/README.md) — Реестр всех 13 экранов интерфейса (SCR-01 .. SCR-13)  
 > - 🛡️ [AGENTS.md](file:///k:/New%20project%20IDE/AGENTS.md) — Регламент взаимодействия субагентов и реестр навыков  
 > - 📜 [Rules Registry](file:///k:/New%20project%20IDE/Rules/README.md) — Нормативные регламенты 01–14 (Air-Gapped, Hardware, DB, QA, UI, TS, DRY, Pipeline, Rust Core, Tauri IPC, Monaco/xterm, Packaged Release, Complexity, A11y)  
-> - 🎯 [Skills Registry](file:///k:/New%20project%20IDE/Skills/README.md) — Реестр специализированных навыков (25 навыков)  
+> - 🎯 [Skills Registry](file:///k:/New%20project%20IDE/Skills/README.md) — Реестр специализированных навыков (28 навыков)  
 > - 🧭 [COMMAND_GUIDE.md](file:///k:/New%20project%20IDE/Command/COMMAND_GUIDE.md) — Руководство по командам и этапам разработки  
 
 ---
@@ -21,8 +21,8 @@
 Спецификация гарантирует согласованность всех уровней приложения: от аппаратного взаимодействия с графическим процессором и Win32 API до реактивного интерфейса, многопоточного индексатора и локального контура искусственного интеллекта.
 
 ### Ключевые архитектурные инварианты:
-1. **100% Offline-First & Air-Gapped изоляция:** Полный запрет на исходящие сокеты во внешнюю сеть в критическом контуре. Весь AI-инференс, эмбеддинги, векторная память, отладка и аудит плагинов функционируют строго на локальном хосте `127.0.0.1`. Единственное контролируемое исключение — шлюз скачивания моделей с Hugging Face через [FEAT-SCR11-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-024-air-gapped-download-gateway/README.md) и опциональная синхронизация Git ([FEAT-SCR09-021](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR09-021-remote-sync-precommit-shield/README.md)), требующие явного подтверждения пользователя.
-2. **Экстремальная легковесность оболочки (Zero Bloat):** Полный отказ от ресурсоемкого Electron в пользу **Tauri v2 (Rust)**. Потребление памяти оболочкой составляет всего **40–80 МБ ОЗУ** (в сравнении с 1.5–2.5 ГБ в VS Code/Cursor). До 98% системных ресурсов резервируется под KV-кэш нейросети, компиляцию проектов и кэши файлов.
+1. **100% Offline-First & Air-Gapped изоляция:** Полный запрет на исходящие сокеты во внешнюю сеть в критическом контуре. Весь AI-инференс (`llama-server.exe` Vulkan + Multi-LoRA), эмбеддинги, векторная память, отладка и аудит плагинов функционируют строго на локальном хосте `127.0.0.1`. Контролируемые исключения работают только через **Explicit Multi-Gateway** с явным согласием пользователя и Windows DPAPI: загрузка моделей/конфигов с Hugging Face ([FEAT-SCR11-024](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-024-air-gapped-download-gateway/README.md)), синхронизация Git ([FEAT-SCR09-021](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR09-021-remote-sync-precommit-shield/README.md)), веб-поиск Tavily/Web Reader и SSH VPS.
+2. **Экстремальная легковесность оболочки (Zero Bloat):** Полный отказ от ресурсоемкого Electron в пользу **Tauri v2 (Rust)** + **Vite 6 `manualChunks`** (`vendor-monaco`, `vendor-xterm`, `vendor-icons`, `vendor-react`) и релизного NSIS-инсталлятора `LocalGhost IDE_1.0.0_x64-setup.exe` (`24.10 MiB`). Потребление памяти оболочкой составляет **40–80 МБ ОЗУ**, а кэш пула SQLite ограничен `6 × 32 МБ`.
 3. **Аппаратная оптимизация под целевой профиль железа:**
    - **GPU:** AMD Radeon RX 580 (8 ГБ GDDR5, архитектура Polaris / GCN 4.0, Vulkan 1.3). Инференс через **llama.cpp Vulkan backend** (без устаревшего или отсутствующего на Windows ROCm). Скорость генерации: **25–35 токенов/сек**.
    - **CPU:** Intel Xeon E5-2630 v4 (10 ядер / 20 потоков, архитектура Broadwell-EP, инструкции AVX2 + FMA3). Распараллеливание задач нечеткого поиска, криптографии и эмбеддингов на 10 физических ядрах через `rayon`. Сборка бинарников строго с AVX2 (без AVX-512 для исключения сбоя `STATUS_ILLEGAL_INSTRUCTION`).

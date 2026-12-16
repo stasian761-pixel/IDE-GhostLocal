@@ -117,12 +117,14 @@
 | **[TASK-039](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-039-ai-skills-mcp-lsp-supervisor.md)**: AI Skills MCP & LSP | [SCR-12](file:///k:/New%20project%20IDE/docs/Screens/SCR-12-plugin-manager.md) | `FEAT-SCR12-025`, `026` | `dev-doc-guide`, `hardware-budget`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
 | **[TASK-040](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-040-offline-templates-project-configurator.md)**: Offline Templates Engine | [SCR-13](file:///k:/New%20project%20IDE/docs/Screens/SCR-13-project-wizard.md) | `FEAT-SCR13-023`, `024` | `dev-doc-guide`, `design-system`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
 | **[TASK-041](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-041-ai-kickstart-deployment-orchestrator.md)**: AI Kickstart CP-000 | [SCR-13](file:///k:/New%20project%20IDE/docs/Screens/SCR-13-project-wizard.md) | `FEAT-SCR13-025`, `026` | `dev-doc-guide`, `design-system`, `database-transaction`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-043](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-043-multi-lora-adapter-attachment.md)**: Multi-LoRA Attachment (`.gguf`) | [SCR-05](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md) / [SCR-11](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md) | `REQ-LORA-001`..`006` | `hardware-budget`, `database-transaction`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
+| **[TASK-044](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-044-lora-safetensors-to-gguf-converter.md)**: LoRA Safetensors → GGUF Converter | [SCR-05](file:///k:/New%20project%20IDE/docs/Screens/SCR-05-hardware-auto-tuner.md) / [SCR-11](file:///k:/New%20project%20IDE/docs/Screens/SCR-11-model-hub.md) | `REQ-LORACONV-001`..`006` | `air-gapped-shield`, `win32-sidecar-supervisor`, `code-quality`, `doc-updater` | `✅ DEV_VERIFIED` |
 
 ### Фаза 6: Multi-Screen Integration, Packaged App & Release Gate
 
 | Задача | Экран / Модуль | Целевые фичи | Применяемые навыки | Статус |
 | :--- | :---: | :--- | :--- | :---: |
-| **[TASK-042](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-042-packaged-app-release-verification.md)**: NSIS Installer & UAT | Release | Все 71 фича (SCR-01..13) | `dev-doc-guide`, `air-gapped-shield`, `hardware-budget`, `tauri-audit`, `code-quality`, `doc-updater` | `READY` |
+| **[TASK-042](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-042-packaged-app-release-verification.md)**: NSIS Installer & UAT | Release | Все 71 фича (SCR-01..13) + LoRA + Agentic Window | `dev-doc-guide`, `air-gapped-shield`, `hardware-budget`, `tauri-audit`, `tauri-packager`, `code-quality`, `doc-updater` | `🟡 PACKAGED_BUILT_PENDING_UAT` |
 
 ---
 

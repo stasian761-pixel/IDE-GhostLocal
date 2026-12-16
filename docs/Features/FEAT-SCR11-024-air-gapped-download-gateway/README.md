@@ -62,9 +62,11 @@
 
 ## 6. Бизнес-правила и эргономика (Business Rules & Ergonomics)
 
-1. **Архитектура санкционированных шлюзов (Dual Gateway):** В LocalGhost IDE предусмотрено ровно два санкционированных сетевых шлюза:
-   - **Model Hub Gateway (FEAT-024 / SCR-11):** Загрузка весов моделей с Hugging Face / CDN с явным согласием пользователя (User Consent Gate).
-   - **Git Remote Gateway ([FEAT-SCR09-021](../../Features/FEAT-SCR09-021-remote-sync-precommit-shield/README.md) / [SCR-09](../../Screens/SCR-09-git-gui-panel.md)):** Сетевая синхронизация с доверенными Git-репозиториями с обязательным Pre-Push диалогом и проверкой staged-файлов сканером утечек секретов.
+1. **Архитектура санкционированных шлюзов (Explicit Multi-Gateway):** В LocalGhost IDE все внешние сетевые выходы строго изолированы и работают исключительно через явные санкционированные шлюзы с User Consent Gate и аудит-логом:
+   - **Model Hub Gateway (FEAT-024 / SCR-11):** Загрузка весов моделей с Hugging Face / CDN и лёгких JSON-конфигов для LoRA-конвертера (`TASK-044`) с явным согласием пользователя.
+   - **Git Remote Gateway ([FEAT-SCR09-021](../../Features/FEAT-SCR09-021-remote-sync-precommit-shield/README.md) / [SCR-09](../../Screens/SCR-09-git-gui-panel.md)):** Сетевая синхронизация с доверенными Git-репозиториями с Pre-Push диалогом и сканером утечек секретов.
+   - **Web Search & URL Reader Gateway (`WebGatewayTab.tsx` / `web_gateway.rs`):** Явный веб-поиск агента через Tavily Search API (ключ `tvly-...` зашифрован Windows DPAPI) с оффлайн-безопасным fallback и защитой от SSRF.
+   - **SSH VPS Explicit Gateway (`SshServersModal.tsx` / `ssh_vps.rs`):** Подключение к явно добавленным пользователем VPS-профилям с защитой учётных данных через DPAPI и подтверждением мутирующих команд.
    Все остальные модули и компоненты IDE работают в 100% Air-Gapped режиме.
 2. **Гарантии приватности (Security Invariants):**
    - Никакие файлы проекта, промпты, токены или фрагменты кода пользователя ни при каких условиях не передаются в сетевой запрос скачивания моделей.

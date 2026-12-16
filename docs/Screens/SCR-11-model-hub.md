@@ -49,7 +49,9 @@
 - 🌟 **[FEAT-SCR11-027: Менеджер локального хранилища, Drag & Drop и инспектор метаданных GGML](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-027-local-model-storage-inspector/README.md)** — сканер папки `models/`, импорт перетаскиванием (Drag & Drop), монитор диска и быстрый парсер заголовков GGUF v3.
 - 🌟 **[FEAT-SCR11-028: Динамический калькулятор VRAM Fit и диспетчер горячей активации](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR11-028-vram-fit-hot-swap-dispatcher/README.md)** — расчет совместимости памяти под AMD RX 580 (8GB), 4-фазный пайплайн горячей замены в рантайме и переход в Auto-Tuner.
 - 🔗 **[FEAT-SCR01-002: Аппаратный статус-монитор и автозагрузка AI](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR01-002-hardware-status-monitor/README.md)** — переход в Model Hub из лаунчера при отсутствии локальной модели на диске.
-- 🔗 **[FEAT-SCR03-007: Селектор моделей и визуальный калькулятор VRAM](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-007-model-selector-vram-calculator/README.md)** — расчет VRAM-стека под архитектуру RX 580 и переход для скачивания рекомендуемого GGUF.
+- 🔗 **[FEAT-SCR03-007: Селектор моделей и визуальный калькулятор VRAM](file:///k:/New%20project%20IDE/docs/Features/FEAT-SCR03-007-model-selector-vram-calculator/README.md)** — расчет VRAM-стека под архитектуру RX 580 и переход для скачивания рекомендуемого GGUF (включая флагманскую рекомендацию `Qwythos-9B-v2 Q4_K_M`).
+- 🧩 **[TASK-043](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-043-multi-lora-adapter-attachment.md) & [TASK-044](file:///k:/New%20project%20IDE/docs/Roadmap/Task/TASK-044-lora-safetensors-to-gguf-converter.md)** — управление Multi-LoRA адаптерами и встроенная конвертация PEFT `.safetensors` → `.gguf`.
+- 🌐 **Tavily Web Search & URL Reader (`WebGatewayTab.tsx`)** — контролируемый веб-шлюз с DPAPI-хранением ключа `tvly-...` и авто-fallback на Wikipedia/HN/DuckDuckGo.
 
 ---
 
