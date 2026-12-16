@@ -92,8 +92,13 @@ export const WelcomeScreen: React.FC = () => {
         {/* Banner Section */}
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--card)] p-5">
           <div className="flex items-center gap-4">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--primary)] text-2xl text-[var(--primary-foreground)] shadow-lg shadow-[var(--primary)]/20">
-              👻
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--muted)]/50 p-1 shadow-sm">
+              <img
+                src="/ghost-icon.png"
+                alt="LocalGhost IDE"
+                className="h-full w-full object-contain"
+                draggable={false}
+              />
             </div>
             <div>
               <h1 className="text-xl font-bold font-[var(--font-display)] text-[var(--foreground)]">

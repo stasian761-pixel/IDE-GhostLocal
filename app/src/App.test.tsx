@@ -89,7 +89,7 @@ describe('App Component', () => {
     render(<App />);
 
     expect(screen.getByText('LocalGhost IDE')).toBeDefined();
-    expect(screen.getByText('Закрыть проект')).toBeDefined();
+    expect(screen.getByText('Файлы / Код')).toBeDefined();
   });
 
   it('renders SetupWizard when currentScreen is wizard', () => {

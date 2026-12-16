@@ -93,9 +93,12 @@ export const TitleBar: React.FC = () => {
     >
       {/* Left: App Branding */}
       <div className="flex items-center gap-2 pointer-events-none" data-tauri-drag-region>
-        <div className="flex h-5 w-5 items-center justify-center rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-bold text-xs">
-          👻
-        </div>
+        <img
+          src="/ghost-icon.png"
+          alt="LocalGhost IDE"
+          className="h-6 w-6 shrink-0 object-contain"
+          draggable={false}
+        />
         <span className="font-semibold tracking-wide text-[var(--foreground)] font-[var(--font-display)]">
           LocalGhost IDE
         </span>

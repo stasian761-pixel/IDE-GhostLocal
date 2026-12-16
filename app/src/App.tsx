@@ -24,7 +24,7 @@ export const App: React.FC = () => {
   const activeProjectPath = useAppStore((state) => state.activeProjectPath);
   const initApp = useAppStore((state) => state.initApp);
   const pollTelemetry = useAppStore((state) => state.pollTelemetry);
-  const activeTheme = useSettingsStore((state) => state.effectiveSettings.appearance?.themeId);
+  const activeTheme = useSettingsStore((state) => state.effectiveSettings?.appearance?.themeId);
   const toasterTheme =
     activeTheme === 'light-paper' || activeTheme === 'beige-gold-warm' ? 'light' : 'dark';
 
