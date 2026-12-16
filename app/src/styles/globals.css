@@ -423,9 +423,8 @@ html[data-theme="beige-gold-warm"] ::-webkit-scrollbar-thumb {
 }
 
 /* Light & Warm themes: crisp blue inline skill/subagent chips (Antigravity style) */
-[data-theme="light-soft"] .command-chip,
-[data-theme="light-cream"] .command-chip,
-[data-theme="warm-earth"] .command-chip {
+html[data-theme="light-paper"] .command-chip,
+html[data-theme="beige-gold-warm"] .command-chip {
   color: #1D4ED8 !important;
   background-color: rgba(37, 99, 235, 0.1) !important;
   border-color: rgba(37, 99, 235, 0.28) !important;

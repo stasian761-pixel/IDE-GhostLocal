@@ -14,13 +14,20 @@ export const SidecarLogsView: React.FC = () => {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    let isMounted = true;
     let unlistenFn: (() => void) | undefined;
 
     const setupListener = async () => {
       try {
         const unlisten = await listen<string>('sidecar-log', (event) => {
-          setLogs((prev) => [...prev.slice(-999), event.payload]);
+          if (isMounted) {
+            setLogs((prev) => [...prev.slice(-999), event.payload]);
+          }
         });
+        if (!isMounted) {
+          unlisten();
+          return;
+        }
         unlistenFn = unlisten;
       } catch {
         // Tauri event listener safe fallback
@@ -30,6 +37,7 @@ export const SidecarLogsView: React.FC = () => {
     void setupListener();
 
     return () => {
+      isMounted = false;
       unlistenFn?.();
     };
   }, []);

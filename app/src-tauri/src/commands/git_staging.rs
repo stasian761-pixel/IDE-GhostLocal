@@ -106,7 +106,16 @@ pub fn resolve_path_buf(project_path: Option<String>, app: Option<&AppHandle>) -
             }
         }
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(PathBuf::from)
+        .or_else(|_| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(PathBuf::from))
+                .ok_or(())
+        })
+        .unwrap_or_else(|_| std::env::temp_dir())
 }
 
 /// Checks if `.git/index.lock` exists and determines owner PID if possible.

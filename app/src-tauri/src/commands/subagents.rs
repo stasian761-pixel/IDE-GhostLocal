@@ -108,51 +108,59 @@ pub struct AgentMessageDto {
     pub patch_diff: Option<String>,
 }
 
+static SECRET_REGEXES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    [
+        (r"sk-[a-zA-Z0-9_\-]{20,}", "[REDACTED]"),
+        (r"ghp_[a-zA-Z0-9]{36}", "[REDACTED]"),
+        (r"glpat-[a-zA-Z0-9_\-]{20,}", "[REDACTED]"),
+        (r"hf_[a-zA-Z0-9]{34}", "[REDACTED]"),
+        (r"AKIA[0-9A-Z]{16}", "[REDACTED]"),
+        (
+            r#"(?i)(password|secret|token|api[_\-]?key)\s*([:=])\s*["']([^"']+)["']"#,
+            "$1$2\"[REDACTED]\"",
+        ),
+        (
+            r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----",
+            "[REDACTED_PRIVATE_KEY]",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(pat, repl)| Regex::new(pat).ok().map(|re| (re, repl)))
+    .collect()
+});
+
+static VITEST_FAILED_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*Tests\s+.*?(\d+)\s+failed").ok());
+static VITEST_PASSED_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*Tests\s+.*?(\d+)\s+passed").ok());
+static VITEST_TOTAL_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*Tests\s+.*?\((\d+)\)").ok());
+static VITEST_TIME_S_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"Duration\s+([\d.]+)\s*s").ok());
+static VITEST_TIME_MS_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"Duration\s+([\d.]+)\s*ms").ok());
+static CARGO_RESULT_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed;").ok());
+static CARGO_TIME_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"finished in ([\d.]+)s").ok());
+
+static LLAMA_STREAM_CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(120))
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .build()
+        .ok()
+});
+
 /// Censors secrets (API keys, passwords, private tokens) before passing text to LLM or logs.
 pub fn censor_secrets(text: &str) -> String {
     let mut censored = text.to_string();
-
-    // 1. OpenAI / generic sk- keys
-    if let Ok(re) = Regex::new(r"sk-[a-zA-Z0-9_\-]{20,}") {
-        censored = re.replace_all(&censored, "[REDACTED]").to_string();
+    for (re, repl) in SECRET_REGEXES.iter() {
+        censored = re.replace_all(&censored, *repl).to_string();
     }
-
-    // 2. GitHub Personal Access Tokens (ghp_...)
-    if let Ok(re) = Regex::new(r"ghp_[a-zA-Z0-9]{36}") {
-        censored = re.replace_all(&censored, "[REDACTED]").to_string();
-    }
-
-    // 3. GitLab Personal Access Tokens (glpat-...)
-    if let Ok(re) = Regex::new(r"glpat-[a-zA-Z0-9_\-]{20,}") {
-        censored = re.replace_all(&censored, "[REDACTED]").to_string();
-    }
-
-    // 4. Hugging Face Access Tokens (hf_...)
-    if let Ok(re) = Regex::new(r"hf_[a-zA-Z0-9]{34}") {
-        censored = re.replace_all(&censored, "[REDACTED]").to_string();
-    }
-
-    // 5. AWS Access Key ID (AKIA...)
-    if let Ok(re) = Regex::new(r"AKIA[0-9A-Z]{16}") {
-        censored = re.replace_all(&censored, "[REDACTED]").to_string();
-    }
-
-    // 6. Generic password/secret/token assignments: (password|token|secret|api_key) = "..."
-    if let Ok(re) =
-        Regex::new(r#"(?i)(password|secret|token|api[_\-]?key)\s*([:=])\s*["']([^"']+)["']"#)
-    {
-        censored = re.replace_all(&censored, "$1$2\"[REDACTED]\"").to_string();
-    }
-
-    // 7. RSA/EC/OPENSSH Private Keys
-    if let Ok(re) =
-        Regex::new(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----")
-    {
-        censored = re
-            .replace_all(&censored, "[REDACTED_PRIVATE_KEY]")
-            .to_string();
-    }
-
     censored
 }
 
@@ -167,25 +175,28 @@ pub fn parse_test_output(stdout: &str, stderr: &str) -> TestExecutionReport {
 
     // 1. Vitest: lines starting with "Tests", e.g.:
     // "Tests 4 passed (4)" or "Tests 1 failed | 3 passed (4)"
-    let vitest_failed_re = Regex::new(r"(?m)^\s*Tests\s+.*?(\d+)\s+failed").unwrap();
-    let vitest_passed_re = Regex::new(r"(?m)^\s*Tests\s+.*?(\d+)\s+passed").unwrap();
-    let vitest_total_tests_re = Regex::new(r"(?m)^\s*Tests\s+.*?\((\d+)\)").unwrap();
-    let vitest_time_s_re = Regex::new(r"Duration\s+([\d.]+)\s*s").unwrap();
-    let vitest_time_ms_re = Regex::new(r"Duration\s+([\d.]+)\s*ms").unwrap();
-
-    if let Some(caps) = vitest_failed_re.captures(&combined) {
+    if let Some(caps) = VITEST_FAILED_RE
+        .as_ref()
+        .and_then(|re| re.captures(&combined))
+    {
         if let Some(m) = caps.get(1) {
             failed_tests = m.as_str().parse().unwrap_or(0);
         }
     }
 
-    if let Some(caps) = vitest_passed_re.captures(&combined) {
+    if let Some(caps) = VITEST_PASSED_RE
+        .as_ref()
+        .and_then(|re| re.captures(&combined))
+    {
         if let Some(m) = caps.get(1) {
             passed_tests = m.as_str().parse().unwrap_or(0);
         }
     }
 
-    if let Some(caps) = vitest_total_tests_re.captures(&combined) {
+    if let Some(caps) = VITEST_TOTAL_RE
+        .as_ref()
+        .and_then(|re| re.captures(&combined))
+    {
         if let Some(m) = caps.get(1) {
             total_tests = m.as_str().parse().unwrap_or(0);
         }
@@ -196,12 +207,18 @@ pub fn parse_test_output(stdout: &str, stderr: &str) -> TestExecutionReport {
     }
 
     // Vitest Duration
-    if let Some(caps) = vitest_time_s_re.captures(&combined) {
+    if let Some(caps) = VITEST_TIME_S_RE
+        .as_ref()
+        .and_then(|re| re.captures(&combined))
+    {
         if let Some(m) = caps.get(1) {
             let secs: f64 = m.as_str().parse().unwrap_or(0.0);
             execution_time_ms = (secs * 1000.0) as u64;
         }
-    } else if let Some(caps) = vitest_time_ms_re.captures(&combined) {
+    } else if let Some(caps) = VITEST_TIME_MS_RE
+        .as_ref()
+        .and_then(|re| re.captures(&combined))
+    {
         if let Some(m) = caps.get(1) {
             let ms: f64 = m.as_str().parse().unwrap_or(0.0);
             execution_time_ms = ms as u64;
@@ -209,8 +226,10 @@ pub fn parse_test_output(stdout: &str, stderr: &str) -> TestExecutionReport {
     }
 
     // 2. Cargo test: test result: ok/FAILED. X passed; Y failed;
-    let cargo_re = Regex::new(r"test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed;").unwrap();
-    if let Some(caps) = cargo_re.captures(&combined) {
+    if let Some(caps) = CARGO_RESULT_RE
+        .as_ref()
+        .and_then(|re| re.captures(&combined))
+    {
         if let (Some(p), Some(f)) = (caps.get(1), caps.get(2)) {
             passed_tests = p.as_str().parse().unwrap_or(0);
             failed_tests = f.as_str().parse().unwrap_or(0);
@@ -218,8 +237,7 @@ pub fn parse_test_output(stdout: &str, stderr: &str) -> TestExecutionReport {
         }
     }
 
-    let cargo_time_re = Regex::new(r"finished in ([\d.]+)s").unwrap();
-    if let Some(caps) = cargo_time_re.captures(&combined) {
+    if let Some(caps) = CARGO_TIME_RE.as_ref().and_then(|re| re.captures(&combined)) {
         if let Some(m) = caps.get(1) {
             let secs: f64 = m.as_str().parse().unwrap_or(0.0);
             execution_time_ms = (secs * 1000.0) as u64;
@@ -950,17 +968,9 @@ async fn stream_local_llama_chat_once<F>(
 where
     F: FnMut(&str),
 {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        // Use per-chunk idle read_timeout instead of a total request timeout so long
-        // Qwen3 <think> + detailed responses at 7-15 t/s never abort at 120s with
-        // "error decoding response body".
-        .read_timeout(Duration::from_secs(120))
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .build()
-        .map_err(|e| format!("Ошибка инициализации HTTP-клиента: {e}"))?;
+    let client = LLAMA_STREAM_CLIENT
+        .as_ref()
+        .ok_or_else(|| "Ошибка инициализации HTTP-клиента".to_string())?;
 
     let url = format!("http://{host}:{port}/v1/chat/completions");
     let payload = serde_json::json!({

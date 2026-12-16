@@ -94,9 +94,11 @@ export const PtyTerminal: React.FC<PtyTerminalProps> = ({
             termRef.current.write(event.payload);
           }
         });
+        if (isDisposed) {
+          unlisten();
+          return;
+        }
         unlistenFn = unlisten;
-
-        if (isDisposed) return;
 
         const cols = term.cols || 80;
         const rows = term.rows || 24;
@@ -128,20 +130,27 @@ export const PtyTerminal: React.FC<PtyTerminalProps> = ({
 
     void setupBackend();
 
-    // 6. Safe resize observer
+    // 6. Safe resize observer (rAF-debounced to avoid IPC flood during drag resize)
+    let resizeRafId: number | null = null;
     if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
       resizeObserver = new ResizeObserver(() => {
-        if (isDisposed || !fitAddonRef.current || !termRef.current) return;
-        try {
-          fitAddonRef.current.fit();
-          const cols = termRef.current.cols;
-          const rows = termRef.current.rows;
-          if (cols > 0 && rows > 0) {
-            invoke('cmd_terminal_resize', { sessionId, cols, rows }).catch(() => {});
-          }
-        } catch {
-          // safe resize
+        if (resizeRafId !== null) {
+          cancelAnimationFrame(resizeRafId);
         }
+        resizeRafId = requestAnimationFrame(() => {
+          resizeRafId = null;
+          if (isDisposed || !fitAddonRef.current || !termRef.current) return;
+          try {
+            fitAddonRef.current.fit();
+            const cols = termRef.current.cols;
+            const rows = termRef.current.rows;
+            if (cols > 0 && rows > 0) {
+              invoke('cmd_terminal_resize', { sessionId, cols, rows }).catch(() => {});
+            }
+          } catch {
+            // safe resize
+          }
+        });
       });
       resizeObserver.observe(containerRef.current);
     }
@@ -149,6 +158,9 @@ export const PtyTerminal: React.FC<PtyTerminalProps> = ({
     // Cleanup
     return () => {
       isDisposed = true;
+      if (resizeRafId !== null) {
+        cancelAnimationFrame(resizeRafId);
+      }
       resizeObserver?.disconnect();
       onDataDisposable.dispose();
       unlistenFn?.();

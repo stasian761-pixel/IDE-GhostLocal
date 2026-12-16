@@ -1,6 +1,6 @@
 # TASK-044: Конвертер LoRA-адаптеров из Hugging Face `.safetensors` в `.gguf` внутри IDE (Offline-First)
 
-> **Статус:** 📋 `NOT_STARTED` (Road Map 3.0 / Phase 5+ — Local Inference & Customization)  
+> **Статус:** ✅ `DEV_VERIFIED` (Road Map 3.0 / Phase 5+ — Local Inference & Customization)  
 > **Целевой релиз:** v1.1.0  
 > **Связанные экраны:** `SCR-05` (`Hardware Auto-Tuner & Управление моделями`), `SCR-11` (`Каталог локальных моделей`)  
 > **Зависимости:** `TASK-001` (`Win32JobSupervisor`), `TASK-003` (`Air-Gapped Network Shield / Consent Gate`), `TASK-035` (`Model Hub`), `TASK-043` (подключение LoRA `.gguf` к базовой модели)  

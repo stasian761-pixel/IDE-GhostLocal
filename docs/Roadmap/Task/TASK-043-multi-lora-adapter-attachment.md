@@ -1,6 +1,6 @@
 # TASK-043: Поддержка подключения одного или нескольких LoRA-адаптеров (`.gguf`) к локальной базовой модели без пересборки GGUF
 
-> **Статус:** 📋 `NOT_STARTED` (Road Map 3.0 / Phase 5+ — Local Inference & Customization)  
+> **Статус:** ✅ `DEV_VERIFIED` (Road Map 3.0 / Phase 5+ — Local Inference & Customization)  
 > **Целевой релиз:** v1.1.0 (или расширение Фазы 5)  
 > **Связанные экраны:** `SCR-05` (`Hardware Auto-Tuner & Управление моделями`), `SCR-11` (`Каталог локальных моделей`), `SCR-02` (Селектор активной модели в статус-баре)  
 > **Зависимости:** `TASK-002` (`sidecar.rs`), `TASK-004` (`app_state.db`), `TASK-010` (`hot_swap.rs`), `TASK-037` (GGUF метаданные и VRAM-бюджет)  

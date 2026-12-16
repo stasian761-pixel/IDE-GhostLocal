@@ -206,25 +206,29 @@ export const MonacoEditorPane: React.FC = () => {
     );
   };
 
-  // Window-level Ctrl+S & Ctrl+K hotkeys
+  const hotkeysRef = useRef({ saveActiveFile, handleTriggerInlineAgent });
+  hotkeysRef.current = { saveActiveFile, handleTriggerInlineAgent };
+
+  // Window-level Ctrl+S & Ctrl+K hotkeys (subscribed once on mount)
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && (e.key === 's' || e.key === 'ы' || e.key === 'Ы')) {
         e.preventDefault();
-        saveActiveFile();
+        hotkeysRef.current.saveActiveFile();
       } else if (e.ctrlKey && (e.key === 'k' || e.key === 'K' || e.key === 'л' || e.key === 'Л')) {
         e.preventDefault();
-        handleTriggerInlineAgent();
+        hotkeysRef.current.handleTriggerInlineAgent();
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  });
+  }, []);
 
   // Clean disposal on unmount (Регламент 11)
   useEffect(() => {
     return () => {
       if (editorRef.current) {
+        editorRef.current.getModel()?.dispose();
         editorRef.current.dispose();
         editorRef.current = null;
       }

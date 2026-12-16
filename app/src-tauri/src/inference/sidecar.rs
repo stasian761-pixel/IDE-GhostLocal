@@ -625,15 +625,16 @@ impl LlamaSidecarSupervisor {
         if cfg.port != 8080 {
             endpoints.push(("127.0.0.1".to_string(), 8080));
         }
-        let probe_client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(800))
-            .build()
-            .ok()?;
-
         for (host, port) in endpoints {
             for path in ["/health", "/v1/models"] {
                 let url = format!("http://{host}:{port}{path}");
-                if let Ok(resp) = probe_client.get(&url).send().await {
+                if let Ok(resp) = self
+                    .client
+                    .get(&url)
+                    .timeout(Duration::from_millis(800))
+                    .send()
+                    .await
+                {
                     if resp.status().is_success() {
                         return Some((host, port));
                     }

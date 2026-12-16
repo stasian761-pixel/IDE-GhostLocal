@@ -192,12 +192,8 @@ pub fn start_dap_session_impl(
         configs
             .get(project_id)
             .and_then(|list| list.iter().find(|c| c.id == config_id).cloned())
-            .unwrap_or_else(|| {
-                create_default_launch_configs(project_id)
-                    .into_iter()
-                    .next()
-                    .unwrap()
-            })
+            .or_else(|| create_default_launch_configs(project_id).into_iter().next())
+            .ok_or_else(|| "Не найдена конфигурация запуска DAP".to_string())?
     };
 
     // Find initial breakpoint to pause on (if any exist)

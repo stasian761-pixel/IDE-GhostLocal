@@ -551,10 +551,13 @@ pub fn index_single_file(
     let chunks = chunk_source_code(&file_id, &rel_path, &content);
     let total_chunks = chunks.len();
 
-    // 4. Insert chunks and embeddings
+    // 4. Insert chunks and embeddings inside a single SAVEPOINT for fast atomic batching
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start chunk transaction: {e}"))?;
     for chunk in chunks {
         let chunk_id = Uuid::new_v4().to_string();
-        conn.execute(
+        tx.execute(
             "INSERT INTO code_chunks (id, file_id, chunk_index, symbol_name, chunk_type, content, start_line, end_line, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rusqlite::params![
@@ -576,13 +579,15 @@ pub fn index_single_file(
         let blob = vector_to_blob(&embedding);
         let emb_id = Uuid::new_v4().to_string();
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO chunk_embeddings (id, chunk_id, model_name, dimensions, embedding_blob, created_at, updated_at)
              VALUES (?, ?, 'nomic-embed-text-v1.5', 768, ?, ?, ?)",
             rusqlite::params![&emb_id, &chunk_id, &blob, &now, &now],
         )
         .map_err(|e| format!("Failed to insert chunk_embeddings: {e}"))?;
     }
+    tx.commit()
+        .map_err(|e| format!("Failed to commit chunk transaction: {e}"))?;
 
     Ok(total_chunks)
 }

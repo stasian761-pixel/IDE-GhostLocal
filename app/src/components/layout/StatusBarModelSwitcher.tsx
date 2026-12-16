@@ -37,11 +37,19 @@ export const StatusBarModelSwitcher: React.FC<StatusBarModelSwitcherProps> = ({
   }, [isInitialized, fetchModels]);
 
   useEffect(() => {
+    let isMounted = true;
     let cleanup: (() => void) | undefined;
-    initListeners().then((unlisten) => {
-      cleanup = unlisten;
-    });
+    initListeners()
+      .then((unlisten) => {
+        if (!isMounted) {
+          unlisten();
+          return;
+        }
+        cleanup = unlisten;
+      })
+      .catch(() => {});
     return () => {
+      isMounted = false;
       cleanup?.();
     };
   }, [initListeners]);

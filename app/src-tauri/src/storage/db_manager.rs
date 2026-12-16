@@ -35,13 +35,13 @@ impl DatabaseManager {
                     PRAGMA foreign_keys = ON;
                     PRAGMA busy_timeout = 5000;
                     PRAGMA temp_store = MEMORY;
-                    PRAGMA cache_size = -64000;
+                    PRAGMA cache_size = -32000;
                     ",
                 )
             });
 
         let pool = Pool::builder()
-            .max_size(8)
+            .max_size(6)
             .build(manager)
             .map_err(|e| format!("Failed to build global connection pool: {e}"))?;
 
@@ -83,7 +83,7 @@ impl DatabaseManager {
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
             PRAGMA temp_store = MEMORY;
-            PRAGMA cache_size = -128000;
+            PRAGMA cache_size = -32000;
             PRAGMA auto_vacuum = INCREMENTAL;
             ",
         )
@@ -121,14 +121,14 @@ impl DatabaseManager {
                     PRAGMA foreign_keys = ON;
                     PRAGMA busy_timeout = 5000;
                     PRAGMA temp_store = MEMORY;
-                    PRAGMA cache_size = -128000;
+                    PRAGMA cache_size = -32000;
                     PRAGMA auto_vacuum = INCREMENTAL;
                     ",
                 )
             });
 
         let pool = Pool::builder()
-            .max_size(12)
+            .max_size(6)
             .build(manager)
             .map_err(|e| format!("Failed to build project connection pool: {e}"))?;
 

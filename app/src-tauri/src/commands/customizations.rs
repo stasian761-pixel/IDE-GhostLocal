@@ -416,29 +416,9 @@ fn scan_agents_dir(agents_dir: &Path, items: &mut Vec<CustomizationItem>) {
     }
 }
 
-/// Locates the base LocalGhost IDE root containing core Rules and Subagents
+/// Locates the base LocalGhost IDE root containing core Rules and Subagents (Rule 12: no `current_dir()`).
 pub fn find_ide_root() -> Option<PathBuf> {
-    // 1. Direct path in development
-    let dev_root = PathBuf::from(r"k:\New project IDE");
-    if dev_root.exists() && dev_root.join("Rules").exists() {
-        return Some(dev_root);
-    }
-    // 2. Search upwards from current_dir
-    if let Ok(curr) = std::env::current_dir() {
-        let mut p = curr.as_path();
-        loop {
-            if p.join("Rules").exists()
-                && (p.join("Subagents").exists() || p.join(".agents").exists())
-            {
-                return Some(p.to_path_buf());
-            }
-            match p.parent() {
-                Some(parent) => p = parent,
-                None => break,
-            }
-        }
-    }
-    // 3. Search upwards from current_exe
+    // 1. Search upwards from current_exe (works for both dev target/debug and packaged NSIS install)
     if let Ok(exe) = std::env::current_exe() {
         let mut p = exe.as_path();
         loop {
@@ -452,6 +432,18 @@ pub fn find_ide_root() -> Option<PathBuf> {
                 None => break,
             }
         }
+    }
+    // 2. User AppData LocalGhost folder for packaged builds
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let app_root = PathBuf::from(appdata).join("LocalGhost");
+        if app_root.join(".agents").exists() || app_root.join("Rules").exists() {
+            return Some(app_root);
+        }
+    }
+    // 3. Direct path in local dev environment
+    let dev_root = PathBuf::from(r"k:\New project IDE");
+    if dev_root.exists() && dev_root.join("Rules").exists() {
+        return Some(dev_root);
     }
     None
 }
@@ -643,7 +635,18 @@ pub async fn cmd_customization_save_skill(
 
     let root = match project_path {
         Some(ref p) if !p.trim().is_empty() => PathBuf::from(p),
-        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        _ => find_ide_root()
+            .or_else(|| {
+                std::env::var("APPDATA")
+                    .ok()
+                    .map(|a| PathBuf::from(a).join("LocalGhost"))
+            })
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(PathBuf::from))
+            })
+            .unwrap_or_else(std::env::temp_dir),
     };
 
     // Target path: .agents/skills/<clean_name>/SKILL.md

@@ -1,6 +1,6 @@
 # TASK-042: Сквозная интеграция 13 экранов, сборка инсталлятора NSIS (Tauri v2 bundle), packaged verification на чистой машине Windows x64 (AMD RX 580 + Xeon E5-2630 v4) в 100% Air-Gapped режиме, регрессионный прогон и пользовательская приемка (User Acceptance Sign-Off)
 
-> **Статус:** 📋 SPECIFICATION_READY (Road Map 3.0 / Phase 6)  
+> **Статус:** 🟡 `PACKAGED_BUILT_PENDING_UAT` (Road Map 3.0 / Phase 6 — NSIS-инсталлятор `LocalGhost IDE_1.0.0_x64-setup.exe` собран, см. `docs/Roadmap/RELEASE_VERIFICATION_REPORT.md`)  
 > **Целевой релиз:** v1.0.0 (MVP)  
 > **Связанные экраны:** Все 13 экранов системы:  
 > - [SCR-01: Welcome Screen](file:///k:/New%20project%20IDE/docs/Screens/SCR-01-welcome-screen.md)  

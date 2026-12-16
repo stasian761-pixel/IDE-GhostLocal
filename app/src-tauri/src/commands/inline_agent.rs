@@ -17,6 +17,8 @@ use crate::inference::sidecar::LlamaSidecarSupervisor;
 static INLINE_CANCELLATIONS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static INLINE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+
 const MAX_CONTEXT_CHARS: usize = 1500;
 const MAX_FILE_SNIPPET_BYTES: u64 = 64 * 1024; // 64 KB
 
@@ -275,10 +277,13 @@ async fn run_generation_loop(
     }
 
     let formatted_prompt = format_inline_prompt(&payload, &context_snippets);
-    let client = reqwest::Client::new();
     let body = build_inline_request_body(&formatted_prompt, &payload);
 
-    let resp_res = client.post(&endpoint_url).json(&body).send().await;
+    let resp_res = INLINE_HTTP_CLIENT
+        .post(&endpoint_url)
+        .json(&body)
+        .send()
+        .await;
 
     match resp_res {
         Ok(resp) if resp.status().is_success() => {

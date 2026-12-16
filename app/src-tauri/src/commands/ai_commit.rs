@@ -2,7 +2,18 @@ use git2::{DiffFormat, Repository, Signature};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::time::Duration;
+
+static CONVENTIONAL_COMMIT_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^([a-zA-Z0-9_-]+)(?:\(([^)]+)\))?!?:\s*(.+)$").ok());
+
+static COMMIT_HTTP_CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .ok()
+});
 use tauri::{AppHandle, Emitter};
 
 use crate::commands::git_staging::resolve_path_buf;
@@ -75,9 +86,10 @@ pub fn parse_conventional_commit(raw_message: &str) -> ParsedConventionalCommit 
     let is_header_valid_length = header_length > 0 && header_length <= 72;
 
     // Matches standard conventional commits: type(scope): subject or type: subject
-    let re = Regex::new(r"^([a-zA-Z0-9_-]+)(?:\(([^)]+)\))?!?:\s*(.+)$").unwrap();
-
-    if let Some(caps) = re.captures(header) {
+    if let Some(caps) = CONVENTIONAL_COMMIT_RE
+        .as_ref()
+        .and_then(|re| re.captures(header))
+    {
         let commit_type = caps
             .get(1)
             .map(|m| m.as_str().to_lowercase())
@@ -206,10 +218,9 @@ pub async fn query_llama_server_commit(
     port: u16,
     max_tokens: usize,
 ) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|e| format!("Сбой создания HTTP клиента: {e}"))?;
+    let client = COMMIT_HTTP_CLIENT
+        .as_ref()
+        .ok_or_else(|| "Сбой создания HTTP клиента".to_string())?;
 
     let url = format!("http://{}:{}/v1/chat/completions", host, port);
     let payload = build_commit_request_payload(prompt, max_tokens);
@@ -286,9 +297,11 @@ pub fn execute_git_commit(repo: &Repository, message: &str, amend: bool) -> Resu
         .find_tree(tree_oid)
         .map_err(|e| format!("Ошибка поиска Git tree: {e}"))?;
 
-    let sig = repo.signature().unwrap_or_else(|_| {
-        Signature::now("LocalGhost Developer", "developer@localghost.internal").unwrap()
-    });
+    let sig = match repo.signature() {
+        Ok(s) => s,
+        Err(_) => Signature::now("LocalGhost Developer", "developer@localghost.internal")
+            .map_err(|e| format!("Ошибка создания подписи Git: {e}"))?,
+    };
 
     if amend {
         let head = repo

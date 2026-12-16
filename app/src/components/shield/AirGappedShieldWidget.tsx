@@ -14,17 +14,25 @@ export const AirGappedShieldWidget: React.FC = () => {
   const [blockedCount, setBlockedCount] = useState(0);
 
   useEffect(() => {
+    let isMounted = true;
     let unlistenFn: (() => void) | null = null;
+    let alertTimer: ReturnType<typeof setTimeout> | null = null;
 
     const setup = async () => {
       try {
         const unlisten = await listen<BlockedEventPayload>('shield-blocked-event', () => {
+          if (!isMounted) return;
           setIsAlert(true);
           setBlockedCount((c) => c + 1);
-          setTimeout(() => {
-            setIsAlert(false);
+          if (alertTimer !== null) clearTimeout(alertTimer);
+          alertTimer = setTimeout(() => {
+            if (isMounted) setIsAlert(false);
           }, 3000);
         });
+        if (!isMounted) {
+          unlisten();
+          return;
+        }
         unlistenFn = unlisten;
       } catch {
         // Fallback in test/web environments
@@ -34,6 +42,8 @@ export const AirGappedShieldWidget: React.FC = () => {
     void setup();
 
     return () => {
+      isMounted = false;
+      if (alertTimer !== null) clearTimeout(alertTimer);
       if (unlistenFn) {
         unlistenFn();
       }
