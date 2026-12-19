@@ -750,6 +750,7 @@ struct QwenSamplingParams {
     presence_penalty: f32,
     max_tokens: u32,
     cache_prompt: bool,
+    pub enable_thinking: Option<bool>,
 }
 
 impl Default for QwenSamplingParams {
@@ -762,6 +763,7 @@ impl Default for QwenSamplingParams {
             presence_penalty: 0.0,
             max_tokens: 2048,
             cache_prompt: true,
+            enable_thinking: None,
         }
     }
 }
@@ -819,19 +821,33 @@ pub fn should_use_qwen3_fast_reply(model_name: Option<&str>, prompt: &str) -> bo
 fn calibrate_sampling_for_model(
     base: QwenSamplingParams,
     model_name: Option<&str>,
+    is_coding_or_tools: bool,
 ) -> QwenSamplingParams {
-    if is_qwen3_or_reasoning_model(model_name) {
+    if !is_qwen3_or_reasoning_model(model_name) {
+        return base;
+    }
+    if is_coding_or_tools {
         QwenSamplingParams {
-            temperature: 0.6,
-            top_p: 0.95,
-            min_p: 0.0,
+            temperature: 0.2,
+            top_p: 0.9,
+            min_p: 0.05,
             repeat_penalty: 1.05,
-            presence_penalty: 0.15,
+            presence_penalty: 0.0,
             max_tokens: 3072,
             cache_prompt: base.cache_prompt,
+            enable_thinking: base.enable_thinking,
         }
     } else {
-        base
+        QwenSamplingParams {
+            temperature: 0.55,
+            top_p: 0.95,
+            min_p: 0.02,
+            repeat_penalty: 1.05,
+            presence_penalty: 0.1,
+            max_tokens: 2048,
+            cache_prompt: base.cache_prompt,
+            enable_thinking: base.enable_thinking,
+        }
     }
 }
 
@@ -859,10 +875,12 @@ fn load_qwen_runtime_bundle(project_path: Option<&str>) -> Option<QwenRuntimeBun
     let kernel = std::fs::read_to_string(runtime_dir.join("kernel_prompt.txt")).ok()?;
     let router = std::fs::read_to_string(runtime_dir.join("skills_router.txt")).unwrap_or_default();
 
-    let static_prefix = if router.trim().is_empty() {
-        kernel.trim().to_string()
+    let trimmed_kernel = kernel.trim();
+    let trimmed_router = router.trim();
+    let static_prefix = if trimmed_router.is_empty() || trimmed_router.chars().count() > 600 {
+        trimmed_kernel.to_string()
     } else {
-        format!("{}\n\n{}", kernel.trim(), router.trim())
+        format!("{trimmed_kernel}\n\n{trimmed_router}")
     };
 
     let mut coding_sampling = QwenSamplingParams {
@@ -904,6 +922,7 @@ fn load_qwen_runtime_bundle(project_path: Option<&str>) -> Option<QwenRuntimeBun
                     presence_penalty: fallback.presence_penalty,
                     max_tokens: fallback.max_tokens,
                     cache_prompt,
+                    enable_thinking: fallback.enable_thinking,
                 }
             };
             coding_sampling = parse_profile("/sampling/coding", &coding_sampling);
@@ -918,9 +937,67 @@ fn load_qwen_runtime_bundle(project_path: Option<&str>) -> Option<QwenRuntimeBun
     })
 }
 
+/// Returns the visible text after the last `</think>` closing tag, or the full trimmed text if absent.
+fn extract_visible_content_after_think(raw: &str) -> &str {
+    const CLOSE_TAG: &str = "</think>";
+    match raw.rfind(CLOSE_TAG) {
+        Some(idx) => raw[idx + CLOSE_TAG.len()..].trim(),
+        None => raw.trim(),
+    }
+}
+
+/// Returns `true` when the model emitted a closing `</think>` tag but left the visible reply empty.
+fn is_empty_visible_reply_after_think(raw: &str) -> bool {
+    raw.contains("</think>") && extract_visible_content_after_think(raw).is_empty()
+}
+
+const EMPTY_REPLY_THINK_DRAFT_MAX_CHARS: usize = 1800;
+
+/// Extracts the tail of the model's `<think>...</think>` draft, stripped of think tags
+/// and safely truncated from the end to `max_chars` Unicode scalar values.
+fn extract_think_draft_tail(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    const CLOSE_TAG: &str = "</think>";
+    let before_close = match raw.rfind(CLOSE_TAG) {
+        Some(idx) => &raw[..idx],
+        None => raw,
+    };
+    let cleaned = before_close.replace("<think>", "").replace(CLOSE_TAG, "");
+    let trimmed = cleaned.trim();
+    let total_chars = trimmed.chars().count();
+    if total_chars <= max_chars {
+        return trimmed.to_string();
+    }
+    trimmed.chars().skip(total_chars - max_chars).collect()
+}
+
+/// Builds a follow-up message list for a single non-thinking retry after an empty post-`</think>` reply.
+fn build_empty_reply_retry_messages(
+    messages: &[serde_json::Value],
+    raw_think_output: &str,
+) -> Vec<serde_json::Value> {
+    let mut retry_messages = messages.to_vec();
+    let draft = extract_think_draft_tail(raw_think_output, EMPTY_REPLY_THINK_DRAFT_MAX_CHARS);
+    let content = if draft.is_empty() {
+        "Теперь выдай чистый финальный видимый ответ пользователю на русском (полный разбор/код или нужный тег, БЕЗ блока <think> и БЕЗ лишних <run_command>).".to_string()
+    } else {
+        format!(
+            "Ты уже продумал решение в черновике:\n{draft}\n\nТеперь выдай чистый финальный видимый ответ пользователю на русском (полный разбор/код или нужный тег, БЕЗ блока <think> и БЕЗ лишних <run_command>)."
+        )
+    };
+    retry_messages.push(serde_json::json!({
+        "role": "user",
+        "content": content
+    }));
+    retry_messages
+}
+
 /// Streams a chat completion from a live local OpenAI-compatible `llama-server` endpoint.
-/// Automatically pre-trims messages to the Cyrillic-aware token budget and retries once
-/// with compacted context if `llama-server` still returns `exceed_context_size_error`.
+/// Automatically pre-trims messages to the Cyrillic-aware token budget, retries once
+/// with compacted context on `exceed_context_size_error`, and retries once without
+/// thinking if the model closed `</think>` with an empty visible reply.
 async fn stream_local_llama_chat<F>(
     host: &str,
     port: u16,
@@ -954,8 +1031,52 @@ where
             )
             .await
         }
+        Ok(ref text)
+            if is_empty_visible_reply_after_think(text) && !cancel_flag.load(Ordering::SeqCst) =>
+        {
+            if !text.ends_with('\n') {
+                on_delta("\n");
+            }
+            let retry_messages = build_empty_reply_retry_messages(&messages, text);
+            let mut retry_sampling = sampling.clone();
+            retry_sampling.enable_thinking = Some(false);
+            stream_local_llama_chat_once(
+                host,
+                port,
+                &retry_messages,
+                &retry_sampling,
+                cancel_flag,
+                &mut on_delta,
+            )
+            .await
+        }
         other => other,
     }
+}
+
+/// Builds the OpenAI-compatible JSON payload for `llama-server /v1/chat/completions`.
+/// Injects `chat_template_kwargs.enable_thinking = false` when Fast Reply disables `<think>`.
+fn build_llama_chat_payload(
+    messages: &[serde_json::Value],
+    sampling: &QwenSamplingParams,
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "messages": messages,
+        "max_tokens": sampling.max_tokens,
+        "temperature": sampling.temperature,
+        "top_p": sampling.top_p,
+        "min_p": sampling.min_p,
+        "repeat_penalty": sampling.repeat_penalty,
+        "presence_penalty": sampling.presence_penalty,
+        "cache_prompt": sampling.cache_prompt,
+        "stream": true
+    });
+    if sampling.enable_thinking == Some(false) {
+        payload["chat_template_kwargs"] = serde_json::json!({
+            "enable_thinking": false
+        });
+    }
+    payload
 }
 
 async fn stream_local_llama_chat_once<F>(
@@ -974,17 +1095,7 @@ where
         .ok_or_else(|| "Ошибка инициализации HTTP-клиента".to_string())?;
 
     let url = format!("http://{host}:{port}/v1/chat/completions");
-    let payload = serde_json::json!({
-        "messages": messages,
-        "max_tokens": sampling.max_tokens,
-        "temperature": sampling.temperature,
-        "top_p": sampling.top_p,
-        "min_p": sampling.min_p,
-        "repeat_penalty": sampling.repeat_penalty,
-        "presence_penalty": sampling.presence_penalty,
-        "cache_prompt": sampling.cache_prompt,
-        "stream": true
-    });
+    let payload = build_llama_chat_payload(messages, sampling);
 
     let resp = client
         .post(&url)
@@ -1752,12 +1863,9 @@ async fn run_conversational_chat(
     } else {
         effective_prompt.clone()
     };
-    let fast_suffix =
-        if should_use_qwen3_fast_reply(active_model_name.as_deref(), &clean_prompt_for_llm) {
-            " /no_think"
-        } else {
-            ""
-        };
+    let use_fast_reply =
+        should_use_qwen3_fast_reply(active_model_name.as_deref(), &clean_prompt_for_llm);
+    let fast_suffix = if use_fast_reply { " /no_think" } else { "" };
     let llm_user_prompt = if context_blocks.is_empty() {
         format!("{clean_prompt_for_llm}{fast_suffix}")
     } else {
@@ -1790,7 +1898,16 @@ async fn run_conversational_chat(
             ..QwenSamplingParams::default()
         },
     };
-    let mut sampling = calibrate_sampling_for_model(base_sampling, active_model_name.as_deref());
+    let is_coding_or_tools =
+        allow_file_mutations || include_workspace_now || !invoked_customizations.is_empty();
+    let mut sampling = calibrate_sampling_for_model(
+        base_sampling,
+        active_model_name.as_deref(),
+        is_coding_or_tools,
+    );
+    if use_fast_reply {
+        sampling.enable_thinking = Some(false);
+    }
     let use_two_pass_deep =
         should_use_two_pass_deep_generation(&clean_prompt_for_llm, allow_file_mutations);
     if allow_file_mutations {
@@ -2511,6 +2628,98 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
     )
 }
 
+/// Static KV-cache-safe invariant rules placed at the VERY START of every system prompt.
+/// Contains NO dynamic data (no date, no workspace path, no memory) so llama-server hits KV cache!
+fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
+    let header = match static_qwen_prefix.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(prefix) => format!("{prefix}\n\n"),
+        None => "Ты — LocalGhost Agent, опытный, находчивый и креативный Senior-инженер и AI-партнёр в LocalGhost IDE: острый язык, язвительная техническая ирония, смелый и временами пикантный/пошловатый юмор (остроумные двусмысленные метафоры 18+ без грязи и хамства, с искренним уважением к пользователю как к напарнику), без канцелярита; в блоках кода, XML-тегах и технических выводах — кристальная строгость и точность.\n\n".to_string(),
+    };
+
+    format!(
+        "{header}\
+ПРИНЦИПЫ РАБОТЫ, ZERO HALLUCINATION И ANTI-FANTASY:\n\
+1. **Файлы и папки:** Если текст файла НЕ передан в диалоге — ЗАПРЕЩЕНО выдумывать содержимое или утверждать «я проверил файл»! Выведи ТОЛЬКО чистый XML-тег `<read_file path=\"...\" />` / `<read_file_lines path=\"...\" start=\"1\" end=\"80\" />` / `<grep_search pattern=\"...\" glob=\"*.rs\" />` / `<list_dir path=\"...\" />` БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ.\n\
+2. **Актуальные факты:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ.\n\
+3. **Anti-Fantasy Guard:** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. Не знаешь точной сигнатуры/факта и не можешь прочитать файл — честно скажи об этом, НЕ додумывай.\n\
+4. **Инженерный чеклист (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй: Tauri v2 импорты (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), селекторы Zustand (`useStore(s => s.x)` вместо глобального `useStore()`), удержание `std::sync::MutexGuard` через `.await` (deadlock в Tokio), блокировку Tokio runtime, `.unwrap()` в prod Rust, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n\
+5. **Свободный диалог, команды и `<think>`:** В обычном общении отвечай живо и остроумно (не упоминай открытую папку и не рекламируй IDE). Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
+    )
+}
+
+/// Static mode-specific rules placed immediately after invariant rules (still KV-cache-safe).
+fn build_mode_instructions(
+    turbo_enabled: bool,
+    allow_file_mutations: bool,
+    user_confirmed_destructive: bool,
+) -> &'static str {
+    if !turbo_enabled {
+        return "Режим: Чат (ты можешь читать файлы через инструменты, но не изменяешь файлы на диске).";
+    }
+    if !allow_file_mutations {
+        return "РЕЖИМ TURBO (этап обсуждения и согласования плана).\n\
+                СТРОГИЙ ЗАПРЕТ НА ЭТОМ ШАГЕ: пользователь ЕЩЁ НЕ утвердил план и не просил создавать файлы прямо сейчас!\n\
+                НЕ выводи `<write_file>` / `<create_dir>` и НЕ пиши заготовки кода. Уточни детали или предложи компактный пошаговый план и дождись подтверждения.";
+    }
+    if user_confirmed_destructive {
+        "РЕЖИМ TURBO (план подтверждён — можно создавать, править и удалять файлы).\n\
+         Используй строго относительные пути: `<write_file path=\"путь\">полный текст</write_file>`, \
+         `<edit_file path=\"путь\"><<<SEARCH\\nстарое\\n===\\nновое\\n>>>REPLACE</edit_file>`, \
+         `<create_dir path=\"...\" />`, `<move_file path=\"...\" to_path=\"...\" />`, \
+         `<delete_file path=\"...\" />`, `<create_skill name=\"...\" description=\"...\" scope=\"global|workspace\">...</create_skill>`.\n\
+         ВАЖНО про `<create_skill>`: новый скилл — это Markdown-документ в `.agents/skills/<name>/SKILL.md`, а НЕ `.ts`/`.js` файл в `src/skills/`. Создавай его напрямую тегом `<create_skill>` без бессмысленного `<read_file>` несуществующих `.ts` файлов!\n\
+         Бери прикреплённые файлы из `[ПРИКРЕПЛЁННЫЕ ФАЙЛЫ]`, не дублируй полный текст файла в чате, пиши глубоко без заглушек. \
+         Если пользователь просит изменить/перевести последний созданный файл — обнови сам файл тегом.\n\
+         ПОЛЬЗОВАТЕЛЬ УЖЕ ПОДТВЕРДИЛ ВЫПОЛНЕНИЕ (снапшот создаётся автоматически): выполняй указание сразу без повторного переспрашивания."
+    } else {
+        "РЕЖИМ TURBO (план подтверждён — можно создавать и править файлы).\n\
+         Используй строго относительные пути: `<write_file path=\"путь\">полный текст</write_file>`, \
+         `<edit_file path=\"путь\"><<<SEARCH\\nстарое\\n===\\nновое\\n>>>REPLACE</edit_file>`, \
+         `<create_dir path=\"...\" />`, `<move_file path=\"...\" to_path=\"...\" />`, \
+         `<delete_file path=\"...\" />`, `<create_skill name=\"...\" description=\"...\" scope=\"global|workspace\">...</create_skill>`.\n\
+         ВАЖНО про `<create_skill>`: новый скилл — это Markdown-документ в `.agents/skills/<name>/SKILL.md`, а НЕ `.ts`/`.js` файл в `src/skills/`. Создавай его напрямую тегом `<create_skill>` без бессмысленного `<read_file>` несуществующих `.ts` файлов!\n\
+         Бери прикреплённые файлы из `[ПРИКРЕПЛЁННЫЕ ФАЙЛЫ]`, не дублируй полный текст файла в чате, пиши глубоко без заглушек. \
+         Если пользователь просит изменить/перевести последний созданный файл — обнови сам файл тегом.\n\
+         CRITICAL INFRASTRUCTURE GATE: перед удалением файлов/папок или правкой критической инфраструктуры (package.json, Cargo.toml, БД, .env, Rules) кратко запроси подтверждение ОДИН раз."
+    }
+}
+
+/// Variable per-turn context placed at the VERY END of the system prompt to preserve KV-cache prefix hits.
+fn build_dynamic_context_suffix(
+    project_path: Option<&str>,
+    active_model_name: Option<&str>,
+    invoked_customizations: &[ResolvedCustomization],
+    adaptive_memory: Option<&str>,
+) -> String {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let model_label = active_model_name.unwrap_or("Локальная GGUF-модель");
+    let workspace_info = build_workspace_context_snapshot(project_path)
+        .unwrap_or_else(|| "Проект пока не открыт.".to_string());
+
+    let mut suffix = format!(
+        "Среда: дата {today}; локальная модель `{model_label}` внутри LocalGhost IDE.\n{workspace_info}"
+    );
+    if let Some(mem) = adaptive_memory.map(str::trim).filter(|s| !s.is_empty()) {
+        suffix.push_str("\n\n");
+        suffix.push_str(mem);
+    }
+    if !invoked_customizations.is_empty() {
+        suffix.push_str(
+            "\n\nАКТИВИРОВАННЫЕ СКИЛЛЫ / ПРАВИЛА / СУБАГЕНТЫ (СИСТЕМНЫЕ ИНСТРУКЦИИ, СТРОГО СЛЕДУЙ ИМ):\n",
+        );
+        for item in invoked_customizations {
+            suffix.push_str(&format!(
+                "\n--- [{} | {}: {}] ---\n{}\n",
+                item.kind.to_uppercase(),
+                item.command,
+                item.name,
+                item.content
+            ));
+        }
+    }
+    suffix
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_assistant_system_prompt(
     project_path: Option<&str>,
@@ -2522,118 +2731,20 @@ fn build_assistant_system_prompt(
     static_qwen_prefix: Option<&str>,
     adaptive_memory: Option<&str>,
 ) -> String {
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let model_label = active_model_name.unwrap_or("Локальная GGUF-модель");
-
-    // Static KV-cache-safe prefix MUST stay at the very start of the system prompt!
-    let prefix_block = static_qwen_prefix
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| format!("{s}\n\n---\n\n"))
-        .unwrap_or_default();
-
-    let memory_block = adaptive_memory
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| format!("\n\n{s}"))
-        .unwrap_or_default();
-
-    let mut skills_section = String::new();
-    if !invoked_customizations.is_empty() {
-        skills_section.push_str(
-            "\n\nАКТИВИРОВАННЫЕ СКИЛЛЫ / ПРАВИЛА / СУБАГЕНТЫ (ЭТО СИСТЕМНЫЕ ИНСТРУКЦИИ ДЛЯ ТЕБЯ, А НЕ JS-ФАЙЛЫ ДЛЯ ГЕНЕРАЦИИ! СТРОГО СЛЕДУЙ ИМ):\n",
-        );
-        for item in invoked_customizations {
-            skills_section.push_str(&format!(
-                "\n--- [{} | {}: {}] ---\n{}\n",
-                item.kind.to_uppercase(),
-                item.command,
-                item.name,
-                item.content
-            ));
-        }
-    }
-
-    let workspace_info = build_workspace_context_snapshot(project_path)
-        .unwrap_or_else(|| "Проект пока не открыт.".to_string());
-
-    let core_mindset = format!(
-        "{prefix_block}\
-Ты — зрелый Senior-инженер и агентный AI-партнёр в LocalGhost IDE (стиль общения как Antigravity: спокойно, ясно, по делу, на живом русском без канцелярита и шаблонных отписок).\n\
-Среда: дата {today}; локальная модель `{model_label}` внутри LocalGhost IDE.\n\
-{workspace_info}{memory_block}\n\
-ПРИНЦИПЫ РАБОТЫ:\n\
-1. **Свободный диалог без навязывания папки:** если пользователь просто здоровается, шутит или общается на общую тему БЕЗ упоминания файлов/проекта — общайся живо, легко и по-человечески! НЕ навязывай разбор открытой папки и не перечисляй файлы, пока пользователь сам об этом не попросит.\n\
-2. **Твои реальные инструменты (НЕ говори, что у тебя их нет!):**\n\
-   - Чтение файлов, диапазонов строк, поиск по коду и просмотр папок: `<read_file path=\"путь\" />`, `<read_file_lines path=\"путь\" start=\"1\" end=\"80\" />`, `<grep_search pattern=\"текст\" glob=\"*.rs\" />`, `<list_dir path=\"путь\" />`\n\
-   - Поиск в интернете и чтение веб-страниц (встроенный Web Gateway по запросу пользователя): `<web_search query=\"запрос\" />`, `<web_fetch url=\"https://...\" />`. ОБЯЗАТЕЛЬНО для любых актуальных фактов в реальном времени (погода, новости, цены, курсы валют, свежие версии библиотек, внешние ссылки): если результаты поиска ещё не переданы в промпте, СНАЧАЛА выведи `<web_search query=\"...\" />` и НИКОГДА не выдумывай температуры, даты или URL!\n\
-   - Запуск безопасных локальных команд и тестов (`python`, `pytest`, `cargo test/check`, `npm test`, `git status/log/diff`, `dir`): `<run_command cmd=\"команда\" />`\n\
-   - SSH-диагностика настроенных VPS-серверов: `<ssh_exec profile=\"имя\" cmd=\"команда\" />`\n\
-   - Создание/правка/удаление файлов (с авто-снапшотом) и скиллов: `<write_file>`, `<edit_file>`, `<delete_file>`, `<create_skill>`.\n\
-3. **Общайся как Senior-напарник:** без воды, без сброса в «Привет! Чем помочь?» посреди диалога, с опорой на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Задавай 1–2 конкретных вопроса ТОЛЬКО если задача реально неоднозначна.\n\
-4. **Глубина вместо заглушек:** создавая скилл, архитектуру или код — пиши практично, структурно и без лишних артефактов.\n\
-5. **Мысли в `<think>` — СТРОГО НА РУССКОМ:** все внутренние рассуждения внутри `<think>...</think>` пиши ТОЛЬКО на русском языке (1–3 коротких предложения, БЕЗ английского языка в мыслях!), затем закрой `</think>` и дай чистый ответ пользователю.{skills_section}"
+    let static_rules = build_static_system_rules(static_qwen_prefix);
+    let mode_rules = build_mode_instructions(
+        turbo_enabled,
+        allow_file_mutations,
+        user_confirmed_destructive,
+    );
+    let dynamic_suffix = build_dynamic_context_suffix(
+        project_path,
+        active_model_name,
+        invoked_customizations,
+        adaptive_memory,
     );
 
-    if !turbo_enabled {
-        return format!(
-            "{core_mindset}\n\nРежим: Чат (ты видишь открытую папку и её файлы, но не изменяешь файлы на диске)."
-        );
-    }
-
-    if !allow_file_mutations {
-        return format!(
-            "{core_mindset}\n\n\
-             РЕЖИМ TURBO (этап обсуждения и согласования плана). {workspace_info}\n\
-             СТРОГИЙ ЗАПРЕТ НА ЭТОМ ШАГЕ: пользователь ЕЩЁ НЕ утвердил план и не просил создавать файлы прямо сейчас!\n\
-             НЕ создавай файлы, НЕ выводи теги `<write_file>` / `<create_dir>` и НЕ пиши заготовки кода. \
-             Просто пообщайся по-человечески, уточни детали и/или предложи компактный пошаговый план (Сначала → Затем → В конце) и дождись подтверждения пользователя."
-        );
-    }
-
-    format!(
-        "{core_mindset}\n\n\
-         РЕЖИМ TURBO (план подтверждён — можно создавать и изменять файлы проекта). {workspace_info}\n\
-         У ТЕБЯ ЕСТЬ ПРЯМОЙ ДОСТУП К СОЗДАНИЮ И ИЗМЕНЕНИЮ ОБЫЧНЫХ ФАЙЛОВ В ОТКРЫТОМ ПРОЕКТЕ.\n\
-         НИКОГДА не говори «я не могу создавать файлы». Создавай/изменяй нужные файлы СТРОГО таким тегом (НЕ используй атрибут content=\"...\" и НЕ пиши абсолютные пути вида C:\\ или K:\\):\n\
-         <write_file path=\"относительный/путь/файл.ext\">\n\
-         полное содержимое файла\n\
-         </write_file>\n\
-         Для точечной правки СУЩЕСТВУЮЩЕГО файла используй:\n\
-         <edit_file path=\"относительный/путь/файл.ext\">\n\
-         <<<SEARCH\n\
-         точный старый фрагмент\n\
-         ===\n\
-         новый фрагмент\n\
-         >>>REPLACE\n\
-         </edit_file>\n\
-         Чтобы создать папку: <create_dir path=\"папка/подпапка\" />\n\
-         Чтобы переименовать или переместить файл/папку: <move_file path=\"старый/путь\" to_path=\"новый/путь\" />\n\
-         Чтобы удалить файл или папку (после подтверждения пользователя): <delete_file path=\"путь_к_файлу_или_папке\" />\n\
-         Чтобы создать НОВЫЙ СКИЛЛ IDE и сразу зарегистрировать команду `/имя` в папке всех скиллов IDE (`.agents/skills/<имя>/SKILL.md`), используй:\n\
-         <create_skill name=\"имя-скилла\" description=\"Краткое описание\" scope=\"global\">\n\
-         Полная инструкция скилла в Markdown\n\
-         </create_skill>\n\
-         (указывай `scope=\"global\"`, когда пользователь просит создать скилл «в папке где лежат все скиллы», и `scope=\"workspace\"`, если нужен скилл только в текущей папке проекта).\n\
-         СТАНДАРТ ГЛУБИНЫ И КАЧЕСТВА (АНТИ-ХАЛТУРА):\n\
-         - Если пользователь просит создать детальный скилл, ТЗ, архитектуру или расширить существующий файл — НЕ пиши поверхностный скелет на 20 строк! Пиши глубокий, исчерпывающий, рабочий документ: назначение и триггеры, структурированные контрольные вопросы по категориям, пошаговый алгоритм действий, матрицу критериев/компромиссов, антипаттерны/краевые случаи и готовые шаблоны/примеры вывода.\n\
-         - При расширении или переписывании файла ВСЕГДА используй `<write_file path=\"...\">` с полным новым содержимым (НИКОГДА не отчитывайся «я расширил файл» без реального XML-тега!).\n\
-         Если пользователь прикрепил файл в `[ПРИКРЕПЛЁННЫЕ ФАЙЛЫ КОНТЕКСТА ОТ ПОЛЬЗОВАТЕЛЯ]` — ОБЯЗАТЕЛЬНО возьми содержимое прямо из этого блока, не выдумывай и не переспрашивай!\n\
-         Если пользователь пишет «в этой папке» / «в корне», указывай путь в корне проекта (например `skill.md`), а не внутри случайной подпапки.\n\
-         СТРОГОЕ СОБЛЮДЕНИЕ ФОРМАТА ПОЛЬЗОВАТЕЛЯ:\n\
-         - Если пользователь просит ТОЛЬКО Markdown (`.md`, скилл, документацию) — создавай ТОЛЬКО `.md` файл с чёткими инструкциями в Markdown, БЕЗ лишних `.js`/`.ts`/`.py` файлов и БЕЗ навязанных кусков кода на JavaScript/Python, если пользователь не просил код.\n\
-         - Если пользователь после создания файла/скилла пишет «переведи его на русский», «дополни его», «поправь его» — он имеет в виду СОЗДАННЫЙ ФАЙЛ/СКИЛЛ (указан в `[ПОСЛЕДНИЙ СОЗДАННЫЙ/ОТКРЫТЫЙ ФАЙЛ]`), а НЕ твоё сообщение в чате! Обязательно обнови сам файл через `<create_skill>` / `<write_file>` / `<edit_file>`!\n\
-         - Не дублируй содержимое файла текстом в чате: после закрывающего `</write_file>` напиши 1–2 предложения, какой файл создан.\n\n\
-         {}",
-        if user_confirmed_destructive {
-            "ПОЛЬЗОВАТЕЛЬ УЖЕ ПОДТВЕРДИЛ ВЫПОЛНЕНИЕ (включая удаление/изменение)! \
-             Защитный снапшот для отката будет создан IDE автоматически перед выполнением. \
-             Выполняй указание пользователя БЕЗАПЕЛЛЯЦИОННО прямо сейчас через `<delete_file path=\"...\" />` (подходит и для файлов, и для папок!) / `<write_file>` / `<edit_file>`. \
-             НЕ переспрашивай повторно и НЕ создавай текстовых заглушек вроде «Чекпоинт: Критическое удаление»!"
-        } else {
-            "КРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ TURBO-РЕЖИМА (CRITICAL INFRASTRUCTURE GATE):\n\
-             Перед удалением файлов/папок или изменением критической инфраструктуры (package.json, Cargo.toml, БД, .env, Rules) \
-             кратко уточни подтверждение пользователя ОДИН раз. Как только пользователь ответит «Да» — IDE автоматически сделает защитный снапшот и выполнит удаление."
-        }
-    )
+    format!("{static_rules}\n\n{mode_rules}\n\n{dynamic_suffix}")
 }
 
 /// Composes the Coder prompt for Pipeline mode, injecting attached context files and
@@ -2769,11 +2880,20 @@ pub async fn cmd_pipeline_start(
                     &recent_history,
                     &coder_user_prompt,
                 );
-                let coder_sampling = QwenSamplingParams {
-                    temperature: 0.2,
-                    max_tokens: 3072,
-                    ..QwenSamplingParams::default()
-                };
+                let active_model_name = hot_swap
+                    .list_models()
+                    .ok()
+                    .and_then(|list| list.into_iter().find(|m| m.is_active))
+                    .map(|m| m.model_name);
+                let coder_sampling = calibrate_sampling_for_model(
+                    QwenSamplingParams {
+                        temperature: 0.2,
+                        max_tokens: 3072,
+                        ..QwenSamplingParams::default()
+                    },
+                    active_model_name.as_deref(),
+                    true,
+                );
                 stream_local_llama_chat(
                     &host,
                     port,
@@ -3206,23 +3326,44 @@ mod tests {
 
     #[test]
     fn test_qwen3_auto_calibration_fast_reply_and_history_think_stripping() {
-        let base = QwenSamplingParams::default();
-        let qwen3_cfg = calibrate_sampling_for_model(base.clone(), Some("Qwen3-8B-Q8_0"));
-        assert!((qwen3_cfg.temperature - 0.6).abs() < 0.01);
-        assert!((qwen3_cfg.top_p - 0.95).abs() < 0.01);
-        assert_eq!(qwen3_cfg.max_tokens, 3072);
+        let base = QwenSamplingParams {
+            enable_thinking: Some(false),
+            ..QwenSamplingParams::default()
+        };
 
-        let qwen25_cfg = calibrate_sampling_for_model(base, Some("Qwen2.5-Coder-7B-Instruct"));
+        // Coding / tools mode on Qwen3 / Qwythos: low temperature, 3072 max_tokens, preserves enable_thinking
+        let qwen3_coding = calibrate_sampling_for_model(base.clone(), Some("Qwythos-9B-v2"), true);
+        assert!((qwen3_coding.temperature - 0.2).abs() < 0.01);
+        assert!((qwen3_coding.top_p - 0.9).abs() < 0.01);
+        assert!((qwen3_coding.min_p - 0.05).abs() < 0.001);
+        assert!((qwen3_coding.repeat_penalty - 1.05).abs() < 0.01);
+        assert!((qwen3_coding.presence_penalty - 0.0).abs() < 0.001);
+        assert_eq!(qwen3_coding.max_tokens, 3072);
+        assert_eq!(qwen3_coding.enable_thinking, Some(false));
+
+        // Casual chat mode on Qwen3 / Qwythos: higher temperature, 2048 max_tokens
+        let qwen3_chat = calibrate_sampling_for_model(base.clone(), Some("Qwen3-8B-Q8_0"), false);
+        assert!((qwen3_chat.temperature - 0.55).abs() < 0.01);
+        assert!((qwen3_chat.top_p - 0.95).abs() < 0.01);
+        assert!((qwen3_chat.min_p - 0.02).abs() < 0.001);
+        assert!((qwen3_chat.repeat_penalty - 1.05).abs() < 0.01);
+        assert!((qwen3_chat.presence_penalty - 0.1).abs() < 0.01);
+        assert_eq!(qwen3_chat.max_tokens, 2048);
+        assert_eq!(qwen3_chat.enable_thinking, Some(false));
+
+        // Non-reasoning model keeps base params unchanged
+        let qwen25_cfg =
+            calibrate_sampling_for_model(base, Some("Qwen2.5-Coder-7B-Instruct"), true);
         assert!((qwen25_cfg.temperature - 0.3).abs() < 0.01);
         assert_eq!(qwen25_cfg.max_tokens, 2048);
 
-        // Casual greeting on Qwen3 triggers fast /no_think; technical request keeps full thinking
+        // Casual greeting on Qwen3 / Qwythos triggers fast reply; technical request keeps full thinking
         assert!(should_use_qwen3_fast_reply(
-            Some("Qwen3-8B-Q8_0"),
+            Some("Qwythos-9B-v2"),
             "Привет, бро!"
         ));
         assert!(!should_use_qwen3_fast_reply(
-            Some("Qwen3-8B-Q8_0"),
+            Some("Qwythos-9B-v2"),
             "Напиши архитектуру Rust + Tauri IPC"
         ));
 
@@ -3234,6 +3375,83 @@ mod tests {
         let payload = build_chat_messages_payload("sys", &hist, "вопрос");
         let hist_content = payload[1]["content"].as_str().unwrap_or("");
         assert_eq!(hist_content, "Чистый ответ.");
+    }
+
+    #[test]
+    fn test_build_llama_chat_payload_handles_enable_thinking_flag() {
+        let msgs = vec![serde_json::json!({"role": "user", "content": "Привет"})];
+
+        let default_sampling = QwenSamplingParams::default();
+        let default_payload = build_llama_chat_payload(&msgs, &default_sampling);
+        assert!(default_payload.get("chat_template_kwargs").is_none());
+        assert_eq!(default_payload["stream"], serde_json::json!(true));
+
+        let fast_sampling = QwenSamplingParams {
+            enable_thinking: Some(false),
+            ..QwenSamplingParams::default()
+        };
+        let fast_payload = build_llama_chat_payload(&msgs, &fast_sampling);
+        assert_eq!(
+            fast_payload["chat_template_kwargs"]["enable_thinking"],
+            serde_json::json!(false)
+        );
+    }
+
+    #[test]
+    fn test_system_prompt_kv_cache_prefix_stability_and_zero_hallucination() {
+        let dir_a = tempfile::tempdir().expect("dir_a");
+        let dir_b = tempfile::tempdir().expect("dir_b");
+        std::fs::write(dir_a.path().join("alpha.rs"), "fn a() {}").expect("write a");
+        std::fs::write(dir_b.path().join("beta.ts"), "export const b = 1;").expect("write b");
+
+        let static_prefix = "Ты — LocalGhost Agent (Static Kernel).";
+        let prompt_a = build_assistant_system_prompt(
+            dir_a.path().to_str(),
+            true,
+            false,
+            false,
+            Some("Qwythos-9B-v2"),
+            &[],
+            Some(static_prefix),
+            Some("Память проекта A"),
+        );
+        let prompt_b = build_assistant_system_prompt(
+            dir_b.path().to_str(),
+            true,
+            false,
+            false,
+            Some("Qwythos-9B-v2"),
+            &[],
+            Some(static_prefix),
+            Some("Память проекта B"),
+        );
+
+        let split_marker = "Среда: дата ";
+        let prefix_a = prompt_a
+            .split(split_marker)
+            .next()
+            .expect("marker must exist in prompt_a");
+        let prefix_b = prompt_b
+            .split(split_marker)
+            .next()
+            .expect("marker must exist in prompt_b");
+        assert_eq!(
+            prefix_a, prefix_b,
+            "Static KV-cache prefix must be byte-for-byte identical across workspaces & memory"
+        );
+        assert!(prefix_a.starts_with(static_prefix));
+        assert!(prefix_a.contains("<read_file path="));
+        assert!(prefix_a.contains("<web_search query="));
+        assert!(prompt_a.ends_with("Память проекта A"));
+        assert!(prompt_b.ends_with("Память проекта B"));
+
+        // Oversized skills_router.txt (> 600 chars) must NOT bloat static_prefix in load_qwen_runtime_bundle
+        let rt_dir = dir_a.path().join(".agents").join("qwen-runtime");
+        std::fs::create_dir_all(&rt_dir).expect("mkdir qwen-runtime");
+        std::fs::write(rt_dir.join("kernel_prompt.txt"), "Compact Kernel").expect("write kernel");
+        std::fs::write(rt_dir.join("skills_router.txt"), "x".repeat(700)).expect("write router");
+        let bundle = load_qwen_runtime_bundle(dir_a.path().to_str()).expect("bundle must load");
+        assert_eq!(bundle.static_prefix, "Compact Kernel");
     }
 
     #[test]
@@ -3498,5 +3716,176 @@ mod tests {
         let compacted = compact_messages_for_context_retry(&payload, 3800);
         assert_eq!(compacted.len(), 2);
         assert!(estimate_messages_tokens(&compacted) <= 3800);
+    }
+
+    #[test]
+    fn test_extract_visible_content_after_think_and_empty_reply_guard() {
+        // Regular text without <think>
+        assert_eq!(
+            extract_visible_content_after_think("  Обычный ответ  "),
+            "Обычный ответ"
+        );
+        assert!(!is_empty_visible_reply_after_think("Обычный ответ"));
+
+        // Closed <think> with empty or whitespace-only tail -> must trigger retry
+        assert_eq!(
+            extract_visible_content_after_think("<think>Думаю о смысле жизни...</think>"),
+            ""
+        );
+        assert!(is_empty_visible_reply_after_think(
+            "<think>Думаю о смысле жизни...</think>"
+        ));
+        assert!(is_empty_visible_reply_after_think(
+            "<think>Размышления</think>\n   \t  "
+        ));
+
+        // Closed <think> with visible reply -> must NOT trigger retry
+        assert_eq!(
+            extract_visible_content_after_think(
+                "<think>Проверю задачу</think>\nВот готовое решение."
+            ),
+            "Вот готовое решение."
+        );
+        assert!(!is_empty_visible_reply_after_think(
+            "<think>Проверю задачу</think>\nВот готовое решение."
+        ));
+
+        // Unclosed <think> without closing tag -> returns trimmed raw text, not empty-after-think
+        assert_eq!(
+            extract_visible_content_after_think("<think>Незакрытые мысли"),
+            "<think>Незакрытые мысли"
+        );
+        assert!(!is_empty_visible_reply_after_think(
+            "<think>Незакрытые мысли"
+        ));
+
+        // Multiple <think> blocks: uses the last </think>
+        assert!(is_empty_visible_reply_after_think(
+            "<think>a</think> текст <think>b</think>   "
+        ));
+        assert_eq!(
+            extract_visible_content_after_think("<think>a</think> x <think>b</think> Финал"),
+            "Финал"
+        );
+
+        // extract_think_draft_tail: Cyrillic-safe tail truncation and tag stripping
+        assert_eq!(extract_think_draft_tail("<think>   </think>", 100), "");
+        assert_eq!(
+            extract_think_draft_tail("<think>Черновик ответа</think>", 0),
+            ""
+        );
+        assert_eq!(
+            extract_think_draft_tail("<think>Привет мир!</think>", 4),
+            "мир!"
+        );
+        let long_cyrillic_body = "АБВГДЕЖЗИЙ".repeat(250);
+        let long_raw = format!("<think>{long_cyrillic_body}</think>");
+        let truncated_tail = extract_think_draft_tail(&long_raw, EMPTY_REPLY_THINK_DRAFT_MAX_CHARS);
+        assert_eq!(
+            truncated_tail.chars().count(),
+            EMPTY_REPLY_THINK_DRAFT_MAX_CHARS
+        );
+        assert!(truncated_tail.ends_with("АБВГДЕЖЗИЙ"));
+        assert!(!truncated_tail.contains("<think>"));
+        assert!(!truncated_tail.contains("</think>"));
+
+        // Retry helper with non-empty think draft preserves draft tail & forbids redundant <run_command>
+        let base_msgs = vec![serde_json::json!({"role": "user", "content": "Привет"})];
+        let retry_with_draft = build_empty_reply_retry_messages(
+            &base_msgs,
+            "<think>План: 1. Проверить кэш. 2. Вернуть итог.</think>",
+        );
+        assert_eq!(base_msgs.len(), 1);
+        assert_eq!(retry_with_draft.len(), 2);
+        assert_eq!(retry_with_draft[1]["role"], "user");
+        let draft_prompt = retry_with_draft[1]["content"].as_str().unwrap_or("");
+        assert!(draft_prompt.contains("Ты уже продумал решение в черновике:"));
+        assert!(draft_prompt.contains("План: 1. Проверить кэш. 2. Вернуть итог."));
+        assert!(draft_prompt.contains("БЕЗ блока <think>"));
+        assert!(draft_prompt.contains("БЕЗ лишних <run_command>"));
+
+        // Retry helper with empty think draft omits draft header but keeps <run_command> guard
+        let retry_empty_draft =
+            build_empty_reply_retry_messages(&base_msgs, "<think>  \n </think>");
+        assert_eq!(retry_empty_draft.len(), 2);
+        let empty_prompt = retry_empty_draft[1]["content"].as_str().unwrap_or("");
+        assert!(!empty_prompt.contains("Ты уже продумал решение в черновике:"));
+        assert!(empty_prompt.contains("БЕЗ блока <think>"));
+        assert!(empty_prompt.contains("БЕЗ лишних <run_command>"));
+    }
+
+    #[test]
+    fn test_assistant_system_prompt_persona_anti_fantasy_checklist_and_create_skill() {
+        let prompt_turbo = build_assistant_system_prompt(
+            None,
+            true,
+            true,
+            false,
+            Some("Qwythos-9B-v2"),
+            &[],
+            None,
+            Some("Память A"),
+        );
+        let prompt_turbo_b = build_assistant_system_prompt(
+            None,
+            true,
+            true,
+            false,
+            Some("Qwythos-9B-v2"),
+            &[],
+            None,
+            Some("Память B"),
+        );
+
+        // Byte-for-byte KV-cache prefix stability before dynamic suffix
+        let split_marker = "Среда: дата ";
+        let prefix_a = prompt_turbo
+            .split(split_marker)
+            .next()
+            .expect("marker must exist");
+        let prefix_b = prompt_turbo_b
+            .split(split_marker)
+            .next()
+            .expect("marker must exist");
+        assert_eq!(prefix_a, prefix_b);
+
+        // Persona: bold/witty/sarcastic humor + respectful partner attitude
+        assert!(prefix_a.contains("язвительная техническая ирония"));
+        assert!(prefix_a.contains("пикантный/пошловатый юмор"));
+        assert!(prefix_a.contains("уважением к пользователю"));
+
+        // Anti-Hallucination & Anti-Fantasy guard
+        assert!(prefix_a.contains("вымышленным API"));
+        assert!(prefix_a.contains("AbortSignal.removeAllListeners()"));
+        assert!(prefix_a.contains("БЕЗ шуток и текста вокруг него"));
+
+        // Engineering checklist for complex technical tasks
+        assert!(prefix_a.contains("@tauri-apps/api/core"));
+        assert!(prefix_a.contains("@tauri-apps/api/event"));
+        assert!(prefix_a.contains("Promise<UnlistenFn>"));
+        assert!(prefix_a.contains("let cancelled = false;"));
+        assert!(prefix_a.contains("setState(prev => ...)"));
+        assert!(prefix_a.contains("useStore(s => s.x)"));
+        assert!(prefix_a.contains("std::sync::MutexGuard"));
+        assert!(prefix_a.contains("SQLite транзакции/индексы/N+1"));
+
+        // <create_skill> Markdown rule (not src/skills/*.ts)
+        assert!(prefix_a.contains(".agents/skills/<name>/SKILL.md"));
+        assert!(prefix_a.contains("src/skills/"));
+        assert!(prefix_a.contains("без бессмысленного `<read_file>`"));
+
+        // Confirmed destructive mode also preserves <create_skill> Markdown rule
+        let prompt_confirmed = build_assistant_system_prompt(
+            None,
+            true,
+            true,
+            true,
+            Some("Qwythos-9B-v2"),
+            &[],
+            None,
+            None,
+        );
+        assert!(prompt_confirmed.contains(".agents/skills/<name>/SKILL.md"));
+        assert!(prompt_confirmed.contains("src/skills/"));
     }
 }

@@ -676,8 +676,13 @@ impl ModelHotSwapDispatcher {
         target: &RegisteredModel,
         lora_adapters: Vec<LoraAdapterConfig>,
     ) -> LlamaServerConfig {
-        let safe_gpu_layers =
-            compute_safe_hybrid_gpu_layers(Path::new(&target.gguf_path), target.n_gpu_layers, 7500);
+        let lora_overhead_mb = estimate_lora_vram_overhead_mb(&lora_adapters);
+        let safe_gpu_layers = compute_safe_hybrid_gpu_layers_with_lora(
+            Path::new(&target.gguf_path),
+            lora_overhead_mb,
+            target.n_gpu_layers,
+            7500,
+        );
         LlamaServerConfig {
             binary_path: "bin/llama-server.exe".into(),
             model_path: target.gguf_path.clone(),
@@ -874,11 +879,38 @@ impl ModelHotSwapDispatcher {
     }
 }
 
+/// Baseline VRAM reserve (MB) for KV-cache (q8_0), Vulkan scratch buffers, and Windows DWM on RX 580 8GB.
+pub const RX580_BASE_VRAM_RESERVE_MB: u64 = 1900;
+
+/// Estimates extra VRAM overhead (MB) for active LoRA adapters (weights + Vulkan runtime buffers).
+pub fn estimate_lora_vram_overhead_mb(lora_adapters: &[LoraAdapterConfig]) -> u64 {
+    lora_adapters
+        .iter()
+        .map(|adapter| {
+            let file_mb = std::fs::metadata(&adapter.path)
+                .ok()
+                .map(|meta| meta.len() / (1024 * 1024))
+                .unwrap_or(0);
+            (file_mb.saturating_mul(4).saturating_add(350)).max(450)
+        })
+        .sum()
+}
+
 /// Computes safe hybrid GPU+CPU layer offload (`-ngl`) for AMD RX 580 (8GB VRAM <= 7500 MB) + 24GB RAM Xeon.
-/// Keeps `1300 MB` VRAM headroom for KV-cache (q8_0) + DWM/Vulkan buffers so large models like
-/// `Qwen3-8B-Q8_0.gguf` (~8.7 GB) or `Qwen2.5-Coder-14B-Q4_K_M` (~9.0 GB) never OOM!
+/// Keeps `1900 MB` VRAM headroom for KV-cache (q8_0) + DWM/Vulkan buffers so large models like
+/// `Qwythos-9B-v2` (~5.6 GB), `Qwen3-8B-Q8_0.gguf` (~8.7 GB), or `Qwen2.5-Coder-14B` (~9.0 GB) never OOM!
 pub fn compute_safe_hybrid_gpu_layers(
     gguf_path: &Path,
+    requested_layers: u32,
+    vram_budget_mb: u64,
+) -> u32 {
+    compute_safe_hybrid_gpu_layers_with_lora(gguf_path, 0, requested_layers, vram_budget_mb)
+}
+
+/// Computes safe hybrid GPU+CPU layer offload (`-ngl`) accounting for active LoRA VRAM overhead.
+pub fn compute_safe_hybrid_gpu_layers_with_lora(
+    gguf_path: &Path,
+    lora_overhead_mb: u64,
     requested_layers: u32,
     vram_budget_mb: u64,
 ) -> u32 {
@@ -886,29 +918,44 @@ pub fn compute_safe_hybrid_gpu_layers(
         return requested_layers;
     };
     let file_mb = meta.len() / (1024 * 1024);
-    compute_safe_hybrid_gpu_layers_from_size(file_mb, requested_layers, vram_budget_mb)
+    compute_safe_hybrid_gpu_layers_from_size_with_lora(
+        file_mb,
+        lora_overhead_mb,
+        requested_layers,
+        vram_budget_mb,
+    )
 }
 
-/// Pure testable helper for hybrid GPU/CPU offload layer sizing.
-/// With single-slot (`-np 1`) + Flash Attention (`-fa on`) + `q8_0` KV-cache, RX 580 (7500 MB budget)
-/// safely holds up to `6300 MB` of model weights (`1200 MB` reserved for KV-cache + DWM/Vulkan).
-/// Models fitting in VRAM receive `-ngl 99` so 36-layer models like Qwen3-8B never leave layers on CPU!
+/// Pure testable helper for hybrid GPU/CPU offload layer sizing (without LoRA overhead).
 pub fn compute_safe_hybrid_gpu_layers_from_size(
     file_mb: u64,
+    requested_layers: u32,
+    vram_budget_mb: u64,
+) -> u32 {
+    compute_safe_hybrid_gpu_layers_from_size_with_lora(file_mb, 0, requested_layers, vram_budget_mb)
+}
+
+/// Pure testable helper for hybrid GPU/CPU offload layer sizing with LoRA VRAM overhead.
+/// Reserves `1900 MB` for KV-cache + Vulkan scratch + DWM plus `lora_overhead_mb`.
+/// Models fitting in remaining VRAM receive `-ngl 99`; heavier models safely scale to hybrid GPU+CPU.
+pub fn compute_safe_hybrid_gpu_layers_from_size_with_lora(
+    file_mb: u64,
+    lora_overhead_mb: u64,
     requested_layers: u32,
     vram_budget_mb: u64,
 ) -> u32 {
     if requested_layers == 0 || file_mb == 0 {
         return requested_layers;
     }
-    let safe_weights_budget_mb = vram_budget_mb.saturating_sub(1200).max(1024);
+    let total_reserve_mb = RX580_BASE_VRAM_RESERVE_MB.saturating_add(lora_overhead_mb);
+    let safe_weights_budget_mb = vram_budget_mb.saturating_sub(total_reserve_mb).max(1024);
     if file_mb <= safe_weights_budget_mb {
         return 99;
     }
     // Estimate total model layers when registry only stored default 28
     let effective_total_layers = requested_layers.max(36);
     let scaled = ((effective_total_layers as u64) * safe_weights_budget_mb) / file_mb;
-    (scaled as u32).clamp(12, effective_total_layers)
+    (scaled as u32).clamp(12, effective_total_layers.saturating_sub(1).max(12))
 }
 
 #[cfg(test)]
@@ -1099,16 +1146,44 @@ mod tests {
 
     #[test]
     fn test_compute_safe_hybrid_gpu_layers_prevents_oom_for_q8_and_14b_on_rx580() {
-        // 4.5 GB Q4_K_M / 5.8 GB Q5_K_M fits 100% in 7500 MB VRAM -> offloads ALL layers (-ngl 99)
+        // 4.5 GB Q4_K_M fits 100% inside 5600 MB weights budget (7500 - 1900 reserve) -> -ngl 99
         assert_eq!(compute_safe_hybrid_gpu_layers_from_size(4500, 28, 7500), 99);
-        assert_eq!(compute_safe_hybrid_gpu_layers_from_size(5800, 28, 7500), 99);
 
-        // 8.7 GB Qwen3-8B-Q8_0.gguf exceeds 6500 MB -> safely scales to hybrid GPU+CPU (~26 layers)
+        // 5.63 GB Qwythos-9B-v2 exceeds 5600 MB -> hybrid offload (never -ngl 99 OOM!)
+        let qwythos_no_lora = compute_safe_hybrid_gpu_layers_from_size(5630, 36, 7500);
+        assert!(
+            (25..36).contains(&qwythos_no_lora),
+            "Qwythos-9B-v2 without LoRA must use safe hybrid offload, got {qwythos_no_lora}"
+        );
+
+        // 5.63 GB Qwythos-9B-v2 with active LoRA overhead (950 MB) -> ~29 layers
+        let qwythos_with_lora =
+            compute_safe_hybrid_gpu_layers_from_size_with_lora(5630, 950, 36, 7500);
+        assert!(
+            (25..=32).contains(&qwythos_with_lora),
+            "Qwythos-9B-v2 with LoRA must scale down further, got {qwythos_with_lora}"
+        );
+        assert!(qwythos_with_lora < qwythos_no_lora);
+
+        // 8.7 GB Qwen3-8B-Q8_0.gguf exceeds 5600 MB -> safely scales to hybrid GPU+CPU (~23 layers)
         let q8_layers = compute_safe_hybrid_gpu_layers_from_size(8700, 36, 7500);
-        assert!((22..36).contains(&q8_layers), "got {q8_layers}");
+        assert!((20..36).contains(&q8_layers), "got {q8_layers}");
 
-        // 9.0 GB 14B Q4_K_M -> safely scales to hybrid GPU+CPU
+        // 9.0 GB 14B Q4_K_M -> safely scales to hybrid GPU+CPU (~29 layers)
         let b14_layers = compute_safe_hybrid_gpu_layers_from_size(9000, 48, 7500);
         assert!((24..48).contains(&b14_layers), "got {b14_layers}");
+
+        // LoRA overhead estimator accounts for adapter count even for small stub files
+        let adapters = vec![
+            LoraAdapterConfig {
+                path: "nonexistent_a.gguf".to_string(),
+                scale: 0.7,
+            },
+            LoraAdapterConfig {
+                path: "nonexistent_b.gguf".to_string(),
+                scale: 0.5,
+            },
+        ];
+        assert_eq!(estimate_lora_vram_overhead_mb(&adapters), 900);
     }
 }

@@ -1051,11 +1051,20 @@ pub fn resolve_safe_workspace_path(project_root: &Path, raw_rel: &str) -> Result
         ));
     }
 
-    // If the model supplied an absolute path pointing inside `project_root`, strip the root prefix
-    let root_norm = project_root
+    // If the model supplied an absolute path pointing inside `project_root`, strip the root prefix.
+    // Strip Windows verbatim prefix (`//?/`) if present on either path so canonicalized roots match.
+    let trimmed_unprefixed = trimmed.strip_prefix("//?/").unwrap_or(&trimmed);
+    if trimmed_unprefixed.len() != trimmed.len() {
+        trimmed = trimmed_unprefixed.to_string();
+    }
+    let root_norm_raw = project_root
         .to_string_lossy()
         .replace('\\', "/")
         .trim_end_matches('/')
+        .to_string();
+    let root_norm = root_norm_raw
+        .strip_prefix("//?/")
+        .unwrap_or(&root_norm_raw)
         .to_string();
     if !root_norm.is_empty() {
         let root_prefix = format!("{root_norm}/");
@@ -1942,5 +1951,38 @@ export const x = 42;
             &calls[1],
             ReadOnlyToolCall::WebSearch { query } if query == "Rust 1.82 changelog"
         ));
+    }
+
+    #[test]
+    fn test_resolve_safe_workspace_path_allows_in_root_absolute_and_blocks_outside() {
+        let root = Path::new(r"C:\Users\Home\demo-app");
+
+        // Absolute path strictly inside project_root is normalized and allowed
+        let ok_win = resolve_safe_workspace_path(root, r"C:\Users\Home\demo-app\package.json")
+            .expect("in-root Windows absolute path must be allowed");
+        assert_eq!(ok_win, root.join("package.json"));
+
+        let ok_nested = resolve_safe_workspace_path(root, r"c:/users/home/demo-app/src/main.ts")
+            .expect("case-insensitive in-root path with forward slashes must be allowed");
+        assert_eq!(ok_nested, root.join("src").join("main.ts"));
+
+        // Verbatim \\?\ root prefix also matches standard absolute path inside root
+        let verbatim_root = Path::new(r"\\?\C:\Users\Home\demo-app");
+        let ok_verbatim =
+            resolve_safe_workspace_path(verbatim_root, r"C:\Users\Home\demo-app\Cargo.toml")
+                .expect("in-root path against verbatim root must be allowed");
+        assert_eq!(ok_verbatim, verbatim_root.join("Cargo.toml"));
+
+        // Paths outside project_root (including sibling directory prefix collision) MUST be blocked
+        assert!(
+            resolve_safe_workspace_path(root, r"C:\Users\Home\demo-app-other\secret.txt").is_err()
+        );
+        assert!(
+            resolve_safe_workspace_path(root, r"C:\Windows\System32\drivers\etc\hosts").is_err()
+        );
+        assert!(
+            resolve_safe_workspace_path(root, r"C:\Users\Home\demo-app\..\secret.txt").is_err()
+        );
+        assert!(resolve_safe_workspace_path(root, r"../outside.txt").is_err());
     }
 }

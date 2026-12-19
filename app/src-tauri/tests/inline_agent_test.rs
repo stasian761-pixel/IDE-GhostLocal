@@ -32,11 +32,15 @@ fn test_format_inline_prompt_qwen_structure_and_context_clamping() {
 
     let formatted = format_inline_prompt(&req, &context_snippets);
 
-    // Qwen 2.5 Coder Instruct markers
-    assert!(formatted.contains("<|im_start|>system"));
-    assert!(formatted.contains("<|im_end|>"));
-    assert!(formatted.contains("<|im_start|>user"));
-    assert!(formatted.contains("<|im_start|>assistant"));
+    // Modern clean prompt format without raw ChatML markers
+    assert!(!formatted.contains("<|im_start|>"));
+    assert!(!formatted.contains("<|im_end|>"));
+    assert!(formatted.contains("[Окружающий контекст файла (src/main.rs)]:"));
+    assert!(formatted.contains("--- PREFIX ---"));
+    assert!(formatted.contains("--- END PREFIX ---"));
+    assert!(formatted.contains("--- SUFFIX ---"));
+    assert!(formatted.contains("--- END SUFFIX ---"));
+    assert!(formatted.contains("[Прикрепленные файлы контекста]:"));
 
     // Instruction and code block
     assert!(formatted.contains("Инструкция: Напиши быструю сортировку"));
