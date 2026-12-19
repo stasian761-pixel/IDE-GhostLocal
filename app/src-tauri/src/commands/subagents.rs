@@ -2803,7 +2803,7 @@ fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
 2. **Актуальные факты, даты и ссылки:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ. НЕ смешивай статьи разных лет (всегда сверяй дату публикации и год в URL `/2026/...` vs старые архивные ID без года; не выдавай старую статью за свежие события) и НЕ выдумывай содержимое неоткрытых ссылок или цитаты!\n\
 3. **Anti-Fantasy Guard и Анти-угодливость («Спроси вместо фантазий»):** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. Если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты): честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.\n\
 4. **Инженерный чеклист (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй: Tauri v2 импорты (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), селекторы Zustand (`useStore(s => s.x)` вместо глобального `useStore()`), удержание `std::sync::MutexGuard` через `.await` (deadlock в Tokio), блокировку Tokio runtime, `.unwrap()` в prod Rust, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n\
-5. **Свободный диалог, команды и `<think>`:** В обычном общении отвечай живо и остроумно (не упоминай открытую папку и не рекламируй IDE). Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
+5. **Свободный диалог, команды и `<think>`:** В обычном общении отвечай живо, дерзко и остроумно (НИКОГДА не начинай ответ с имени модели или подписи вроде `Qwythos-9B-v2:` / `Ассистент:` и не навязывай разбор открытой папки или рекламу IDE, пока пользователь сам не спросит о файлах!). Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
     )
 }
 
@@ -2847,18 +2847,15 @@ fn build_mode_instructions(
 /// Variable per-turn context placed at the VERY END of the system prompt to preserve KV-cache prefix hits.
 fn build_dynamic_context_suffix(
     project_path: Option<&str>,
-    active_model_name: Option<&str>,
+    _active_model_name: Option<&str>,
     invoked_customizations: &[ResolvedCustomization],
     adaptive_memory: Option<&str>,
 ) -> String {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let model_label = active_model_name.unwrap_or("Локальная GGUF-модель");
     let workspace_info = build_workspace_context_snapshot(project_path)
         .unwrap_or_else(|| "Проект пока не открыт.".to_string());
 
-    let mut suffix = format!(
-        "Среда: дата {today}; локальная модель `{model_label}` внутри LocalGhost IDE.\n{workspace_info}"
-    );
+    let mut suffix = format!("Среда: дата {today}; LocalGhost IDE.\n{workspace_info}");
     if let Some(mem) = adaptive_memory.map(str::trim).filter(|s| !s.is_empty()) {
         suffix.push_str("\n\n");
         suffix.push_str(mem);
