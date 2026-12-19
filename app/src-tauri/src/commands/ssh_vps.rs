@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::commands::subagents::censor_secrets;
 use crate::model_hub::dpapi::{protect_secret_dpapi, unprotect_secret_dpapi};
 use crate::storage::db_manager::DatabaseManager;
+use crate::supervisor::configure_hidden_tokio_command;
 
 const SSH_CREDENTIAL_SERVICE: &str = "ssh_vps";
 
@@ -406,10 +407,7 @@ pub async fn execute_ssh_command_internal(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(0x08000000);
-    }
+    configure_hidden_tokio_command(&mut cmd);
 
     let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
         .await

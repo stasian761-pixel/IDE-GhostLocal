@@ -507,6 +507,7 @@ pub async fn run_merge_tests_impl(
     };
 
     command.current_dir(project_dir);
+    crate::supervisor::configure_hidden_tokio_command(&mut command);
 
     match command.output().await {
         Ok(output) => {

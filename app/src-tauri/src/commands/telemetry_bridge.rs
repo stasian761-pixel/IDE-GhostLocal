@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::storage::db_manager::DatabaseManager;
 use crate::storage::zstd_engine::ZstdCompressionEngine;
+use crate::supervisor::configure_hidden_std_command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,11 +88,9 @@ pub fn get_git_status_info(project_dir: Option<&Path>) -> (Option<String>, usize
 
     // 2. Count dirty files via git status --porcelain
     let mut dirty_count = 0;
-    if let Ok(output) = std::process::Command::new("git")
-        .args(["status", "--porcelain"])
-        .current_dir(dir)
-        .output()
-    {
+    let mut status_cmd = std::process::Command::new("git");
+    status_cmd.args(["status", "--porcelain"]).current_dir(dir);
+    if let Ok(output) = configure_hidden_std_command(&mut status_cmd).output() {
         if output.status.success() {
             let stdout = String::from_utf8_lossy(&output.stdout);
             dirty_count = stdout.lines().filter(|l| !l.trim().is_empty()).count();
@@ -251,10 +250,9 @@ pub fn export_git_commit_impl(
     let git_dir = project_dir.join(".git");
     let commit_hash = if git_dir.exists() {
         // Stage all changes
-        let _ = std::process::Command::new("git")
-            .args(["add", "-A"])
-            .current_dir(&project_dir)
-            .output();
+        let mut add_cmd = std::process::Command::new("git");
+        add_cmd.args(["add", "-A"]).current_dir(&project_dir);
+        let _ = configure_hidden_std_command(&mut add_cmd).output();
 
         // Create commit
         let mut cmd = std::process::Command::new("git");
@@ -262,14 +260,16 @@ pub fn export_git_commit_impl(
         if let (Some(name), Some(email)) = (&payload.author_name, &payload.author_email) {
             cmd.arg("--author").arg(format!("{name} <{email}>"));
         }
-        let commit_res = cmd.current_dir(&project_dir).output();
+        cmd.current_dir(&project_dir);
+        let commit_res = configure_hidden_std_command(&mut cmd).output();
 
         match commit_res {
             Ok(output) if output.status.success() => {
-                let rev_res = std::process::Command::new("git")
+                let mut rev_cmd = std::process::Command::new("git");
+                rev_cmd
                     .args(["rev-parse", "HEAD"])
-                    .current_dir(&project_dir)
-                    .output();
+                    .current_dir(&project_dir);
+                let rev_res = configure_hidden_std_command(&mut rev_cmd).output();
                 if let Ok(rev_out) = rev_res {
                     String::from_utf8_lossy(&rev_out.stdout).trim().to_string()
                 } else {

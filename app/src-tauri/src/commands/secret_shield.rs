@@ -576,12 +576,7 @@ fn run_system_git_command(
         .stdin(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0");
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    crate::supervisor::configure_hidden_std_command(&mut cmd);
 
     let output = cmd
         .output()

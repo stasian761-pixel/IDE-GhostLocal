@@ -8,6 +8,7 @@ use crate::commands::git_graph::{checkout_ref_impl, get_branches_impl};
 use crate::commands::git_merge::merge_branch_impl;
 use crate::commands::git_staging::{ensure_git_owner_validation_disabled, get_status_impl};
 use crate::storage::db_manager::DatabaseManager;
+use crate::supervisor::configure_hidden_std_command;
 
 /// Data transfer object for a Git commit summary.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -142,9 +143,9 @@ fn run_git_cli_command(
     empty_ok_msg: &str,
     prefix: &str,
 ) -> Result<GitActionResultDto, String> {
-    let output = Command::new("git")
-        .arg(action)
-        .current_dir(path)
+    let mut cmd = Command::new("git");
+    cmd.arg(action).current_dir(path);
+    let output = configure_hidden_std_command(&mut cmd)
         .output()
         .map_err(|e| format!("Не удалось запустить git {action}: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();

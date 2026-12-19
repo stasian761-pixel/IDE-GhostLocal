@@ -8,6 +8,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
+use crate::supervisor::configure_hidden_tokio_command;
 use crate::supervisor::job_object::Win32JobSupervisor;
 
 /// Configuration for a single LoRA adapter attached to llama-server.
@@ -162,10 +163,7 @@ pub async fn detect_binary_capabilities(bin_path: &std::path::Path) -> LlamaServ
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(0x08000000);
-    }
+    configure_hidden_tokio_command(&mut cmd);
 
     match tokio::time::timeout(Duration::from_secs(3), cmd.output()).await {
         Ok(Ok(output)) => {
@@ -403,11 +401,7 @@ impl LlamaSidecarSupervisor {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
 
-        #[cfg(target_os = "windows")]
-        {
-            // CREATE_NO_WINDOW = 0x08000000
-            cmd.creation_flags(0x08000000);
-        }
+        configure_hidden_tokio_command(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|e| {
             format!(

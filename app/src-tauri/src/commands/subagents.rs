@@ -306,6 +306,7 @@ pub fn run_headless_tests_impl(
     };
 
     command.current_dir(project_path);
+    crate::supervisor::configure_hidden_std_command(&mut command);
 
     let output = command
         .output()
@@ -1123,11 +1124,7 @@ fn try_local_offline_ocr(path: &Path) -> Option<String> {
     tess.arg(path)
         .arg("stdout")
         .args(["-l", "rus+eng", "--psm", "6"]);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        tess.creation_flags(0x08000000);
-    }
+    crate::supervisor::configure_hidden_std_command(&mut tess);
     if let Ok(out) = tess.output() {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1144,11 +1141,7 @@ fn try_local_offline_ocr(path: &Path) -> Option<String> {
         "import sys; from rapidocr_onnxruntime import RapidOCR; r,_=RapidOCR()(sys.argv[1]); print('\\n'.join(x[1] for x in (r or [])))",
     ])
     .arg(path);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        py.creation_flags(0x08000000);
-    }
+    crate::supervisor::configure_hidden_std_command(&mut py);
     if let Ok(out) = py.output() {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
