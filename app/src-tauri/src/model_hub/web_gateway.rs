@@ -433,13 +433,75 @@ async fn search_web_fallback_providers(
     Ok(results)
 }
 
-#[derive(Debug, Serialize)]
-struct TavilySearchRequest<'a> {
-    api_key: &'a str,
-    query: &'a str,
-    search_depth: &'static str,
-    include_answer: bool,
+const NEWS_OR_CURRENT_EVENT_MARKERS: &[&str] = &[
+    "новост",
+    "саммит",
+    "g20",
+    "приговор",
+    "случилось",
+    "произошло",
+    "сегодня",
+    "декабр",
+    "январ",
+    "феврал",
+    "март",
+    "апрел",
+    "май",
+    "июн",
+    "июл",
+    "август",
+    "сентябр",
+    "октябр",
+    "ноябр",
+    "news",
+    "summit",
+    "latest",
+    "today",
+    "sentenced",
+    "2026",
+];
+
+/// Returns `true` when the query targets news or current events where recency matters.
+pub fn is_news_or_current_event_query(query: &str) -> bool {
+    let lower = query.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    NEWS_OR_CURRENT_EVENT_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+fn has_explicit_past_year(query: &str, current_year: i32) -> bool {
+    query
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|tok| tok.len() == 4)
+        .filter_map(|tok| tok.parse::<i32>().ok())
+        .any(|year| (1900..current_year).contains(&year))
+}
+
+/// Builds the JSON payload for Tavily Search API (`POST /search`).
+/// Automatically switches `topic` to `"news"` and limits recency (`days: 30`) for
+/// news/current-event queries unless the user explicitly mentions a past year (`< current_year`).
+pub fn build_tavily_search_payload(
+    api_key: &str,
+    query: &str,
     max_results: usize,
+) -> serde_json::Value {
+    let current_year = chrono::Datelike::year(&chrono::Local::now());
+    let is_news = is_news_or_current_event_query(query);
+    let mut payload = serde_json::json!({
+        "api_key": api_key,
+        "query": query,
+        "search_depth": "basic",
+        "include_answer": true,
+        "max_results": max_results,
+        "topic": if is_news { "news" } else { "general" },
+    });
+    if is_news && !has_explicit_past_year(query, current_year) {
+        payload["days"] = serde_json::json!(30);
+    }
+    payload
 }
 
 #[derive(Debug, Deserialize)]
@@ -527,13 +589,7 @@ async fn execute_tavily_search_post(
     let validated_addr =
         resolve_and_validate_host(db, host, TAVILY_SEARCH_URL, "web_search").await?;
     let client = build_readonly_client(host.to_string(), validated_addr)?;
-    let payload = TavilySearchRequest {
-        api_key,
-        query,
-        search_depth: "basic",
-        include_answer: true,
-        max_results,
-    };
+    let payload = build_tavily_search_payload(api_key, query, max_results);
 
     let response = client
         .post(TAVILY_SEARCH_URL)
@@ -816,4 +872,57 @@ fn decode_html_entities(input: &str) -> String {
 
 fn normalize_whitespace(input: &str) -> String {
     input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_news_or_current_event_query_detects_news_and_ignores_evergreen() {
+        assert!(is_news_or_current_event_query(
+            "Последние новости про саммит G20"
+        ));
+        assert!(is_news_or_current_event_query("G20 summit latest"));
+        assert!(is_news_or_current_event_query(
+            "Что произошло сегодня в декабре"
+        ));
+        assert!(is_news_or_current_event_query("Приговор по делу 2026"));
+        assert!(is_news_or_current_event_query("Politician sentenced today"));
+
+        assert!(!is_news_or_current_event_query(""));
+        assert!(!is_news_or_current_event_query("   "));
+        assert!(!is_news_or_current_event_query(
+            "Rust borrow checker lifetime guide"
+        ));
+        assert!(!is_news_or_current_event_query("Как настроить SQLite WAL"));
+    }
+
+    #[test]
+    fn test_build_tavily_search_payload_sets_news_topic_and_recency_days() {
+        let news_payload = build_tavily_search_payload("tvly-test", "саммит g20", 5);
+        assert_eq!(news_payload["api_key"], "tvly-test");
+        assert_eq!(news_payload["query"], "саммит g20");
+        assert_eq!(news_payload["search_depth"], "basic");
+        assert_eq!(news_payload["include_answer"], true);
+        assert_eq!(news_payload["max_results"], 5);
+        assert_eq!(news_payload["topic"], "news");
+        assert_eq!(news_payload["days"], 30);
+
+        // Explicit current/future year still keeps recency window
+        let current_year_payload = build_tavily_search_payload("tvly-test", "g20 2026", 3);
+        assert_eq!(current_year_payload["topic"], "news");
+        assert_eq!(current_year_payload["days"], 30);
+
+        // Explicit past year (< current year) keeps topic=news but omits days=30 filter
+        let historical_payload = build_tavily_search_payload("tvly-test", "саммит g20 2009", 5);
+        assert_eq!(historical_payload["topic"], "news");
+        assert!(historical_payload.get("days").is_none());
+
+        // General non-news query uses topic=general without days filter
+        let general_payload =
+            build_tavily_search_payload("tvly-test", "tauri v2 ipc channel docs", 5);
+        assert_eq!(general_payload["topic"], "general");
+        assert!(general_payload.get("days").is_none());
+    }
 }

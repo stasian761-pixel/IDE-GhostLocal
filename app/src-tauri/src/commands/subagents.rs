@@ -1315,8 +1315,155 @@ fn has_web_search_trigger(lower: &str) -> bool {
         "weather in ",
         "weather today",
         "latest news",
+        "проверим новость",
+        "проверь новость",
+        "проверим еще одну новость",
+        "проверим ещё одну новость",
+        "правда ли",
+        "был ли",
+        "была ли",
+        "состоялся ли",
+        "приговорён",
+        "приговорен",
+        "что стало на",
+        "что произошло на",
+        "что случилось",
+        "саммит",
+        "статью о том",
+        "статью про",
     ];
     GENERAL_AND_LIVE_TRIGGERS.iter().any(|t| lower.contains(t))
+}
+
+static EXPLICIT_HTTPS_URL_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"https://[^\s<>"'\)\]]+"#).ok());
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "[::1]"
+}
+
+/// Extracts up to 2 unique `https://...` URLs explicitly pasted by the user,
+/// stripping trailing sentence punctuation and excluding loopback hosts (`localhost`/`127.0.0.1`).
+pub fn extract_explicit_https_urls(prompt: &str) -> Vec<String> {
+    let Some(re) = EXPLICIT_HTTPS_URL_RE.as_ref() else {
+        return Vec::new();
+    };
+    let mut urls = Vec::new();
+    for m in re.find_iter(prompt) {
+        if urls.len() >= 2 {
+            break;
+        }
+        let cleaned = m
+            .as_str()
+            .trim_end_matches(['?', '.', ',', ')', ']', '"', '\'']);
+        let Ok(parsed) = url::Url::parse(cleaned) else {
+            continue;
+        };
+        let Some(host) = parsed.host_str() else {
+            continue;
+        };
+        if parsed.scheme() != "https" || is_loopback_host(host) {
+            continue;
+        }
+        let normalized = cleaned.to_string();
+        if !urls.contains(&normalized) {
+            urls.push(normalized);
+        }
+    }
+    urls
+}
+
+fn format_fetched_user_url_ok(url: &str, title: &str, content: &str) -> String {
+    format!(
+        "[РЕАЛЬНОЕ СОДЕРЖИМОЕ ОТКРЫТОЙ ПОЛЬЗОВАТЕЛЕМ СТРАНИЦЫ {url}]\n\
+         Заголовок: {title}\n\
+         Текст:\n\
+         {content}\n\
+         [ПРАВИЛО: опирайся ТОЛЬКО на этот текст; если страница не открылась или ответа в ней нет — скажи честно и НЕ выдумывай цитаты!]"
+    )
+}
+
+fn format_fetched_user_url_err(url: &str, err: &str) -> String {
+    format!(
+        "[НЕ УДАЛОСЬ ОТКРЫТЬ СТРАНИЦУ {url}]: {err}. \
+         ЗАПРЕЩЕНО выдумывать или цитировать её содержимое — честно сообщи пользователю об ошибке доступа и попроси прислать фрагмент текста."
+    )
+}
+
+async fn fetch_explicit_user_urls_context(
+    network_shield: &crate::security::network_shield::AirGappedNetworkShield,
+    db_manager: &DatabaseManager,
+    prompt: &str,
+) -> Vec<String> {
+    let urls = extract_explicit_https_urls(prompt);
+    let mut blocks = Vec::new();
+    for url in urls {
+        if let Ok(parsed) = url::Url::parse(&url) {
+            if let Some(host) = parsed.host_str() {
+                network_shield
+                    .grant_profile_consent(
+                        crate::security::network_shield::GatewayProfile::WebSearchReader,
+                        host.to_string(),
+                        false,
+                    )
+                    .await;
+            }
+        }
+        match crate::model_hub::web_gateway::fetch_url_readonly(network_shield, db_manager, &url)
+            .await
+        {
+            Ok(page) => {
+                let content: String = censor_secrets(&page.content_text)
+                    .chars()
+                    .take(3000)
+                    .collect();
+                blocks.push(format_fetched_user_url_ok(&page.url, &page.title, &content));
+            }
+            Err(err) => blocks.push(format_fetched_user_url_err(&url, &err)),
+        }
+    }
+    blocks
+}
+
+fn contains_four_digit_year(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|tok| tok.len() == 4)
+        .filter_map(|tok| tok.parse::<i32>().ok())
+        .any(|year| (1900..=2099).contains(&year))
+}
+
+fn has_recency_event_hint(query: &str) -> bool {
+    if crate::model_hub::web_gateway::is_news_or_current_event_query(query) {
+        return true;
+    }
+    let lower = query.to_lowercase();
+    const EXTRA_EVENT_HINTS: &[&str] = &[
+        "правда ли",
+        "был ли",
+        "была ли",
+        "состоялся",
+        "статью",
+        "последн",
+        "свеж",
+    ];
+    EXTRA_EVENT_HINTS.iter().any(|h| lower.contains(h))
+}
+
+/// Appends `current_year` to news/current-event web queries that do not already specify
+/// a 4-digit year (`19xx`/`20xx`), preventing search engines from surfacing decade-old articles.
+pub fn enrich_web_query_with_recency(query: &str, current_year: i32) -> String {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || contains_four_digit_year(trimmed) {
+        return trimmed.to_string();
+    }
+    if has_recency_event_hint(trimmed) {
+        format!("{trimmed} {current_year}")
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn strip_web_search_filler(lower: &str) -> String {
@@ -1775,6 +1922,8 @@ async fn run_conversational_chat(
             }
             None
         }) {
+        let current_year = chrono::Datelike::year(&chrono::Local::now());
+        let enriched_query = enrich_web_query_with_recency(&web_q, current_year);
         let search_host = active_web_search_host(db_manager);
         network_shield
             .grant_profile_consent(
@@ -1786,22 +1935,26 @@ async fn run_conversational_chat(
         match crate::model_hub::web_gateway::search_web_readonly(
             network_shield,
             db_manager,
-            &web_q,
+            &enriched_query,
             5,
         )
         .await
         {
-            Ok(items) if !items.is_empty() => {
-                Some(format_web_search_results_for_llm(&web_q, &items, true))
-            }
-            Ok(_) => Some(format!(
-                "[ВЕБ-ПОИСК `{web_q}`]: по запросу ничего не найдено."
+            Ok(items) if !items.is_empty() => Some(format_web_search_results_for_llm(
+                &enriched_query,
+                &items,
+                true,
             )),
-            Err(e) => Some(format!("[ОШИБКА ВЕБ-ПОИСКА `{web_q}`]: {e}")),
+            Ok(_) => Some(format!(
+                "[ВЕБ-ПОИСК `{enriched_query}`]: по запросу ничего не найдено."
+            )),
+            Err(e) => Some(format!("[ОШИБКА ВЕБ-ПОИСКА `{enriched_query}`]: {e}")),
         }
     } else {
         None
     };
+    let auto_fetched_urls =
+        fetch_explicit_user_urls_context(network_shield, db_manager, &effective_prompt).await;
     let working_memory = build_working_memory_anchor(history);
     let adaptive_memory = collect_adaptive_memory_context(db_manager, project_path);
 
@@ -1841,6 +1994,9 @@ async fn run_conversational_chat(
     }
     if let Some(web_res) = &auto_web_context {
         context_blocks.push(web_res.clone());
+    }
+    for fetched_page in &auto_fetched_urls {
+        context_blocks.push(fetched_page.clone());
     }
     if let Some(anchor) = &working_memory {
         context_blocks.push(anchor.clone());
@@ -2094,6 +2250,8 @@ async fn run_conversational_chat(
                             }
                         }
                         ReadOnlyToolCall::WebSearch { query } => {
+                            let current_year = chrono::Datelike::year(&chrono::Local::now());
+                            let enriched_query = enrich_web_query_with_recency(query, current_year);
                             let search_host = active_web_search_host(db_manager);
                             network_shield
                                 .grant_profile_consent(
@@ -2105,21 +2263,23 @@ async fn run_conversational_chat(
                             match crate::model_hub::web_gateway::search_web_readonly(
                                 network_shield,
                                 db_manager,
-                                query,
+                                &enriched_query,
                                 5,
                             )
                             .await
                             {
                                 Ok(items) if !items.is_empty() => {
                                     obs_parts.push(format_web_search_results_for_llm(
-                                        query, &items, false,
+                                        &enriched_query,
+                                        &items,
+                                        false,
                                     ));
                                 }
-                                Ok(_) => obs_parts
-                                    .push(format!("[ВЕБ-ПОИСК `{query}`]: результатов не найдено")),
-                                Err(e) => {
-                                    obs_parts.push(format!("[ОШИБКА ВЕБ-ПОИСКА `{query}`]: {e}"))
-                                }
+                                Ok(_) => obs_parts.push(format!(
+                                    "[ВЕБ-ПОИСК `{enriched_query}`]: результатов не найдено"
+                                )),
+                                Err(e) => obs_parts
+                                    .push(format!("[ОШИБКА ВЕБ-ПОИСКА `{enriched_query}`]: {e}")),
                             }
                         }
                         ReadOnlyToolCall::WebFetch { url } => {
@@ -2640,8 +2800,8 @@ fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
         "{header}\
 ПРИНЦИПЫ РАБОТЫ, ZERO HALLUCINATION И ANTI-FANTASY:\n\
 1. **Файлы и папки:** Если текст файла НЕ передан в диалоге — ЗАПРЕЩЕНО выдумывать содержимое или утверждать «я проверил файл»! Выведи ТОЛЬКО чистый XML-тег `<read_file path=\"...\" />` / `<read_file_lines path=\"...\" start=\"1\" end=\"80\" />` / `<grep_search pattern=\"...\" glob=\"*.rs\" />` / `<list_dir path=\"...\" />` БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ.\n\
-2. **Актуальные факты:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ.\n\
-3. **Anti-Fantasy Guard:** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. Не знаешь точной сигнатуры/факта и не можешь прочитать файл — честно скажи об этом, НЕ додумывай.\n\
+2. **Актуальные факты, даты и ссылки:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ. НЕ смешивай статьи разных лет (всегда сверяй дату публикации и год в URL `/2026/...` vs старые архивные ID без года; не выдавай старую статью за свежие события) и НЕ выдумывай содержимое неоткрытых ссылок или цитаты!\n\
+3. **Anti-Fantasy Guard и Анти-угодливость («Спроси вместо фантазий»):** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. Если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты): честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.\n\
 4. **Инженерный чеклист (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй: Tauri v2 импорты (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), селекторы Zustand (`useStore(s => s.x)` вместо глобального `useStore()`), удержание `std::sync::MutexGuard` через `.await` (deadlock в Tokio), блокировку Tokio runtime, `.unwrap()` в prod Rust, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n\
 5. **Свободный диалог, команды и `<think>`:** В обычном общении отвечай живо и остроумно (не упоминай открытую папку и не рекламируй IDE). Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
     )
@@ -3105,7 +3265,11 @@ pub async fn cmd_pipeline_start(
     Ok(session_id)
 }
 
-const WEB_SEARCH_FACT_GROUNDING_RULE: &str = "[ПРАВИЛО ФАКТОВ]: Отвечай СТРОГО на основе данных и цифр из результатов поиска выше. Если точных цифр, температуры или даты в сниппетах нет — честно напиши, что поиск не вернул точных данных, и НЕ выдумывай их.";
+const WEB_SEARCH_FACT_GROUNDING_RULE: &str = "\
+[ПРАВИЛО ФАКТОВ]: Отвечай СТРОГО на основе данных и цифр из результатов поиска выше. \
+1) НЕ смешивай статьи разных лет! Всегда сверяй дату публикации и год в URL (`/2026/...` vs старые архивные ID без года) — если статья старая или её дата не подтверждена, НЕ выдавай её за свежие события. \
+2) НЕ выдумывай содержимое неоткрытых ссылок и НЕ придумывай цитаты. \
+3) Анти-угодливость («Спроси вместо фантазий»): если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты). Честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.";
 
 fn active_web_search_host(db_manager: &DatabaseManager) -> &'static str {
     let has_tavily = db_manager
@@ -3887,5 +4051,105 @@ mod tests {
         );
         assert!(prompt_confirmed.contains(".agents/skills/<name>/SKILL.md"));
         assert!(prompt_confirmed.contains("src/skills/"));
+    }
+
+    #[test]
+    fn test_extract_explicit_https_urls_dedup_cap_punctuation_and_loopback_guard() {
+        let prompt = "Проверь статью (https://www3.nhk.or.jp/nhkworld/en/news/20261219_01/.), \
+                      повтор https://www3.nhk.or.jp/nhkworld/en/news/20261219_01/ \
+                      и локалку https://localhost:8080/test https://127.0.0.1:11434/v1 \
+                      и http://insecure.example.com/a \
+                      а также https://example.com/news?id=42, \
+                      и третью https://third.example.org/ignored?";
+        let urls = extract_explicit_https_urls(prompt);
+        assert_eq!(
+            urls,
+            vec![
+                "https://www3.nhk.or.jp/nhkworld/en/news/20261219_01/".to_string(),
+                "https://example.com/news?id=42".to_string(),
+            ]
+        );
+
+        let trailing_q = extract_explicit_https_urls("Открой https://nhk.or.jp/article?");
+        assert_eq!(trailing_q, vec!["https://nhk.or.jp/article".to_string()]);
+
+        let quoted = extract_explicit_https_urls(r#"Читай "https://reuters.com/world/1"]'"#);
+        assert_eq!(quoted, vec!["https://reuters.com/world/1".to_string()]);
+
+        assert!(extract_explicit_https_urls("Нет ссылок вообще").is_empty());
+        assert!(extract_explicit_https_urls("https://localhost/x https://127.0.0.1/y").is_empty());
+
+        let ok_block =
+            format_fetched_user_url_ok("https://nhk.or.jp/a", "NHK News", "Реальный текст статьи");
+        assert!(ok_block
+            .contains("[РЕАЛЬНОЕ СОДЕРЖИМОЕ ОТКРЫТОЙ ПОЛЬЗОВАТЕЛЕМ СТРАНИЦЫ https://nhk.or.jp/a]"));
+        assert!(ok_block.contains("Заголовок: NHK News"));
+        assert!(ok_block.contains("НЕ выдумывай цитаты!"));
+
+        let err_block = format_fetched_user_url_err("https://nhk.or.jp/a", "HTTP 403");
+        assert!(err_block.contains("[НЕ УДАЛОСЬ ОТКРЫТЬ СТРАНИЦУ https://nhk.or.jp/a]: HTTP 403"));
+        assert!(err_block.contains("ЗАПРЕЩЕНО выдумывать или цитировать"));
+    }
+
+    #[test]
+    fn test_news_verification_triggers_recency_enrichment_and_anti_mixing_rules() {
+        // New news/fact-check triggers fire for non-code prompts
+        assert!(extract_explicit_web_search_query("Проверим новость про саммит G20").is_some());
+        assert!(
+            extract_explicit_web_search_query("Проверим ещё одну новость: был ли приговор?")
+                .is_some()
+        );
+        assert!(extract_explicit_web_search_query("Правда ли что он приговорён?").is_some());
+        assert!(extract_explicit_web_search_query("Что произошло на саммите?").is_some());
+        assert!(extract_explicit_web_search_query("Найди статью о том, что случилось").is_some());
+        assert!(extract_explicit_web_search_query("Состоялся ли визит?").is_some());
+
+        // Local code prompts must NOT trigger general news web search
+        assert!(
+            extract_explicit_web_search_query("Проверим новость в файле src/news.rs").is_none()
+        );
+        assert!(
+            extract_explicit_web_search_query("Что случилось с package.json после сборки?")
+                .is_none()
+        );
+
+        // Recency enrichment appends current_year only to news/event queries without a 4-digit year
+        assert_eq!(enrich_web_query_with_recency("g20", 2026), "g20 2026");
+        assert_eq!(
+            enrich_web_query_with_recency("саммит g20", 2026),
+            "саммит g20 2026"
+        );
+        assert_eq!(
+            enrich_web_query_with_recency("саммит g20 2009", 2026),
+            "саммит g20 2009"
+        );
+        assert_eq!(
+            enrich_web_query_with_recency("саммит g20 2026", 2026),
+            "саммит g20 2026"
+        );
+        assert_eq!(
+            enrich_web_query_with_recency("rust borrow checker", 2026),
+            "rust borrow checker"
+        );
+        assert_eq!(
+            enrich_web_query_with_recency("проверим новость про приговор", 2026),
+            "проверим новость про приговор 2026"
+        );
+        assert_eq!(enrich_web_query_with_recency("   ", 2026), "");
+
+        // Anti-Mixing, No-Sycophancy, and Clarifying Questions rules present in both places
+        assert!(WEB_SEARCH_FACT_GROUNDING_RULE.contains("НЕ смешивай статьи разных лет"));
+        assert!(
+            WEB_SEARCH_FACT_GROUNDING_RULE.contains("НЕ выдумывай содержимое неоткрытых ссылок")
+        );
+        assert!(WEB_SEARCH_FACT_GROUNDING_RULE.contains("НЕ поддакивай"));
+        assert!(WEB_SEARCH_FACT_GROUNDING_RULE.contains("1–2 конкретных уточняющих вопроса"));
+
+        let sys_prompt =
+            build_assistant_system_prompt(None, false, false, false, None, &[], None, None);
+        assert!(sys_prompt.contains("НЕ смешивай статьи разных лет"));
+        assert!(sys_prompt.contains("НЕ выдумывай содержимое неоткрытых ссылок"));
+        assert!(sys_prompt.contains("НЕ поддакивай"));
+        assert!(sys_prompt.contains("1–2 конкретных уточняющих вопроса"));
     }
 }
