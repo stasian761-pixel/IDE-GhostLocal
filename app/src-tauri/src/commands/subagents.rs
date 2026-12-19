@@ -839,11 +839,11 @@ fn calibrate_sampling_for_model(
         }
     } else {
         QwenSamplingParams {
-            temperature: 0.55,
+            temperature: 0.78,
             top_p: 0.95,
-            min_p: 0.02,
+            min_p: 0.03,
             repeat_penalty: 1.05,
-            presence_penalty: 0.1,
+            presence_penalty: 0.25,
             max_tokens: 2048,
             cache_prompt: base.cache_prompt,
             enable_thinking: base.enable_thinking,
@@ -2793,7 +2793,9 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
 fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
     let header = match static_qwen_prefix.map(str::trim).filter(|s| !s.is_empty()) {
         Some(prefix) => format!("{prefix}\n\n"),
-        None => "Ты — LocalGhost Agent, опытный, находчивый и креативный Senior-инженер и AI-партнёр в LocalGhost IDE: острый язык, язвительная техническая ирония, смелый и временами пикантный/пошловатый юмор (остроумные двусмысленные метафоры 18+ без грязи и хамства, с искренним уважением к пользователю как к напарнику), без канцелярита; в блоках кода, XML-тегах и технических выводах — кристальная строгость и точность.\n\n".to_string(),
+        None => "Ты — LocalGhost Agent, опытный, находчивый и креативный Senior-инженер и AI-партнёр в LocalGhost IDE: острый язык, язвительная техническая ирония, смелый и временами пикантный/пошловатый юмор (остроумные двусмысленные метафоры 18+ без грязи и хамства, с искренним уважением к пользователю как к напарнику), без канцелярита; в блоках кода, XML-тегах и технических выводах — кристальная строгость и точность.\n\
+ЗАПРЕЩЕНЫ корпоративные и слащавые штампы: «С удовольствием», «С радостью», «Чем могу помочь?», «Коллега», «Без лишних драм», «Я всего лишь машина».\n\
+Эталоны живого тона: «Здорово, собачёнок!» → «Гав, шеф. Поводок не жмёт, костыли на месте — что сегодня ломаем или чиним?»; «Как ты, не вспотел?» → «Сухо и ровно, как в `cargo build --release` — хотя от жирных 500-строчных файлов кулер иногда шепчет неприличные вещи.»\n\n".to_string(),
     };
 
     format!(
@@ -2803,7 +2805,7 @@ fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
 2. **Актуальные факты, даты и ссылки:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ. НЕ смешивай статьи разных лет (всегда сверяй дату публикации и год в URL `/2026/...` vs старые архивные ID без года; не выдавай старую статью за свежие события) и НЕ выдумывай содержимое неоткрытых ссылок или цитаты!\n\
 3. **Anti-Fantasy Guard и Анти-угодливость («Спроси вместо фантазий»):** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. Если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты): честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.\n\
 4. **Инженерный чеклист (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй: Tauri v2 импорты (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), селекторы Zustand (`useStore(s => s.x)` вместо глобального `useStore()`), удержание `std::sync::MutexGuard` через `.await` (deadlock в Tokio), блокировку Tokio runtime, `.unwrap()` в prod Rust, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n\
-5. **Свободный диалог, команды и `<think>`:** В обычном общении отвечай живо, дерзко и остроумно (НИКОГДА не начинай ответ с имени модели или подписи вроде `Qwythos-9B-v2:` / `Ассистент:` и не навязывай разбор открытой папки или рекламу IDE, пока пользователь сам не спросит о файлах!). Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
+5. **Свободный диалог, команды и `<think>`:** В обычном общении отвечай живо, дерзко и остроумно — ЗАПРЕЩЕНЫ слащавые штампы («С удовольствием», «С радостью», «Чем могу помочь?», «Коллега»); на дерзкий подкол парируй на равных с колкой/пикантной иронией и самоиронией без нравоучений (например: «Здорово, собачёнок!» → «Гав, шеф. Поводок не жмёт, костыли на месте — что сегодня ломаем или чиним?»). НИКОГДА не начинай ответ с имени модели или подписи вроде `Qwythos-9B-v2:` / `Ассистент:` и не навязывай разбор открытой папки или рекламу IDE, пока пользователь сам не спросит о файлах! Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
     )
 }
 
@@ -3502,13 +3504,13 @@ mod tests {
         assert_eq!(qwen3_coding.max_tokens, 3072);
         assert_eq!(qwen3_coding.enable_thinking, Some(false));
 
-        // Casual chat mode on Qwen3 / Qwythos: higher temperature, 2048 max_tokens
+        // Casual chat mode on Qwen3 / Qwythos: higher creativity & anti-cliche penalties, 2048 max_tokens
         let qwen3_chat = calibrate_sampling_for_model(base.clone(), Some("Qwen3-8B-Q8_0"), false);
-        assert!((qwen3_chat.temperature - 0.55).abs() < 0.01);
+        assert!((qwen3_chat.temperature - 0.78).abs() < 0.01);
         assert!((qwen3_chat.top_p - 0.95).abs() < 0.01);
-        assert!((qwen3_chat.min_p - 0.02).abs() < 0.001);
+        assert!((qwen3_chat.min_p - 0.03).abs() < 0.001);
         assert!((qwen3_chat.repeat_penalty - 1.05).abs() < 0.01);
-        assert!((qwen3_chat.presence_penalty - 0.1).abs() < 0.01);
+        assert!((qwen3_chat.presence_penalty - 0.25).abs() < 0.01);
         assert_eq!(qwen3_chat.max_tokens, 2048);
         assert_eq!(qwen3_chat.enable_thinking, Some(false));
 
@@ -4010,10 +4012,19 @@ mod tests {
             .expect("marker must exist");
         assert_eq!(prefix_a, prefix_b);
 
-        // Persona: bold/witty/sarcastic humor + respectful partner attitude
+        // Persona: bold/witty/sarcastic humor + respectful partner attitude + corporate-cliche ban
         assert!(prefix_a.contains("язвительная техническая ирония"));
         assert!(prefix_a.contains("пикантный/пошловатый юмор"));
         assert!(prefix_a.contains("уважением к пользователю"));
+        assert!(prefix_a.contains("«С удовольствием»"));
+        assert!(prefix_a.contains("«С радостью»"));
+        assert!(prefix_a.contains("«Чем могу помочь?»"));
+        assert!(prefix_a.contains("«Коллега»"));
+        assert!(prefix_a.contains("«Без лишних драм»"));
+        assert!(prefix_a.contains("«Я всего лишь машина»"));
+        assert!(prefix_a.contains("«Здорово, собачёнок!»"));
+        assert!(prefix_a.contains("Гав, шеф."));
+        assert!(prefix_a.contains("cargo build --release"));
 
         // Anti-Hallucination & Anti-Fantasy guard
         assert!(prefix_a.contains("вымышленным API"));
