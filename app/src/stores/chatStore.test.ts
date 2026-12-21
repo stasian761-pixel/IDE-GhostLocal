@@ -7,6 +7,14 @@ import { useWorkspaceStore } from './workspaceStore';
 
 let lastRegisteredChannel: { onmessage: (update: PipelineStepUpdate) => void } | null = null;
 
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
   Channel: class MockChannel {
@@ -79,17 +87,22 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
   });
 
   it('sendMessage appends user message, sets loading and calls cmd_pipeline_start', async () => {
-    vi.mocked(invoke).mockResolvedValueOnce('session-123');
+    let loadingDuringInvoke = false;
+    vi.mocked(invoke).mockImplementationOnce(async () => {
+      loadingDuringInvoke = useChatStore.getState().isLoading;
+      return 'session-123';
+    });
 
     await useChatStore.getState().sendMessage('Создай функцию проверки типов', ['src/types.ts']);
 
     const state = useChatStore.getState();
+    expect(loadingDuringInvoke).toBe(true);
     expect(state.messages).toHaveLength(1);
     expect(state.messages[0].role).toBe('user');
     expect(state.messages[0].content).toBe('Создай функцию проверки типов');
     expect(state.pipelineStatus).toBe('coder_generating');
     expect(state.currentIteration).toBe(1);
-    expect(state.isLoading).toBe(true);
+    expect(state.isLoading).toBe(false);
 
     expect(invoke).toHaveBeenCalledWith('cmd_pipeline_start', {
       sessionId: expect.any(String),
@@ -409,5 +422,415 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
 
     // Pipeline must NOT be started!
     expect(invoke).not.toHaveBeenCalledWith('cmd_pipeline_start', expect.anything());
+  });
+
+  it('enqueues message during active isLoading without starting a parallel cmd_pipeline_start', async () => {
+    const firstDeferred = createDeferred<string>();
+    vi.mocked(invoke).mockImplementationOnce(() => firstDeferred.promise);
+
+    const firstRun = useChatStore.getState().sendMessage('Первая задача');
+    expect(useChatStore.getState().isLoading).toBe(true);
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledTimes(1);
+    });
+
+    useChatStore.getState().addContextAttachment({
+      id: 'att-q-1',
+      type: 'file',
+      path: 'src/extra.ts',
+      name: 'extra.ts',
+    });
+    await useChatStore.getState().sendMessage('  Вторая задача вдогонку  ', ['src/a.ts']);
+
+    const state = useChatStore.getState();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(state.queuedMessages).toHaveLength(1);
+    expect(state.queuedMessages[0].prompt).toBe('Вторая задача вдогонку');
+    expect(state.queuedMessages[0].mentions).toEqual(['src/a.ts']);
+    expect(state.queuedMessages[0].attachments).toHaveLength(1);
+    expect(state.attachedContext).toHaveLength(0);
+
+    // Cleanup pending first run
+    vi.mocked(invoke).mockResolvedValueOnce('session-second');
+    firstDeferred.resolve('session-first');
+    await firstRun;
+  });
+
+  it('supports editQueuedMessage and removeQueuedMessage', () => {
+    useChatStore.getState().enqueueMessage('Исходный запрос');
+    useChatStore.getState().enqueueMessage('Второй запрос');
+
+    const [first, second] = useChatStore.getState().queuedMessages;
+    expect(first.prompt).toBe('Исходный запрос');
+
+    useChatStore.getState().editQueuedMessage(first.id, '  Обновлённый запрос  ');
+    expect(useChatStore.getState().queuedMessages[0].prompt).toBe('Обновлённый запрос');
+
+    // Blank edit is ignored
+    useChatStore.getState().editQueuedMessage(first.id, '   ');
+    expect(useChatStore.getState().queuedMessages[0].prompt).toBe('Обновлённый запрос');
+
+    useChatStore.getState().removeQueuedMessage(second.id);
+    expect(useChatStore.getState().queuedMessages).toHaveLength(1);
+    expect(useChatStore.getState().queuedMessages[0].id).toBe(first.id);
+  });
+
+  it('auto-sends next queued message after current pipeline finishes', async () => {
+    const firstDeferred = createDeferred<string>();
+    vi.mocked(invoke)
+      .mockImplementationOnce(() => firstDeferred.promise)
+      .mockResolvedValueOnce('session-second');
+
+    const firstRun = useChatStore.getState().sendMessage('Задача 1');
+    useChatStore.getState().enqueueMessage('Задача 2 из очереди', ['src/b.ts']);
+    expect(useChatStore.getState().queuedMessages).toHaveLength(1);
+
+    firstDeferred.resolve('session-first');
+    await firstRun;
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+    expect(useChatStore.getState().queuedMessages).toHaveLength(0);
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      'cmd_pipeline_start',
+      expect.objectContaining({
+        userPrompt: 'Задача 2 из очереди',
+        contextFiles: ['src/b.ts'],
+      }),
+    );
+  });
+
+  it('sendQueuedMessageNow aborts active run, ignores stale chunks, and starts queued item immediately', async () => {
+    const firstDeferred = createDeferred<string>();
+    let firstStarted = false;
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === 'cmd_pipeline_start' && !firstStarted) {
+        firstStarted = true;
+        return firstDeferred.promise;
+      }
+      if (cmd === 'cmd_pipeline_abort') {
+        return Promise.resolve(true);
+      }
+      return Promise.resolve('session-next');
+    });
+
+    const firstRun = useChatStore.getState().sendMessage('Долгий первый запрос');
+    const staleChannel = lastRegisteredChannel;
+    expect(staleChannel).not.toBeNull();
+
+    useChatStore.getState().enqueueMessage('Срочный запрос вдогонку');
+    const queuedId = useChatStore.getState().queuedMessages[0].id;
+
+    await useChatStore.getState().sendQueuedMessageNow(queuedId);
+
+    expect(invoke).toHaveBeenCalledWith('cmd_pipeline_abort', {
+      sessionId: expect.any(String),
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      'cmd_pipeline_start',
+      expect.objectContaining({
+        userPrompt: 'Срочный запрос вдогонку',
+      }),
+    );
+    expect(useChatStore.getState().queuedMessages).toHaveLength(0);
+
+    // Late chunk from aborted first run must be completely ignored
+    const messagesBeforeStale = useChatStore.getState().messages.length;
+    staleChannel?.onmessage({
+      sessionId: useChatStore.getState().currentSessionId ?? '',
+      currentIteration: 1,
+      status: 'coder_generating',
+      activeRole: 'assistant',
+      streamDelta: 'ЗАПОЗДАВШИЙ МУСОРНЫЙ ЧАНК',
+      testReport: null,
+      patchDiff: null,
+      explanation: null,
+    });
+    expect(useChatStore.getState().messages).toHaveLength(messagesBeforeStale);
+    expect(
+      useChatStore.getState().messages.some((m) => m.content.includes('ЗАПОЗДАВШИЙ МУСОРНЫЙ ЧАНК')),
+    ).toBe(false);
+
+    // Resolving the aborted first run must not disturb state
+    firstDeferred.resolve('session-first-aborted');
+    await firstRun;
+  });
+
+  it('manual abortPipeline keeps queuedMessages intact without auto-sending them', async () => {
+    const firstDeferred = createDeferred<string>();
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === 'cmd_pipeline_start') {
+        return firstDeferred.promise;
+      }
+      return Promise.resolve(true);
+    });
+
+    const firstRun = useChatStore.getState().sendMessage('Долгая генерация');
+    useChatStore.getState().enqueueMessage('Остаться в очереди');
+
+    await useChatStore.getState().abortPipeline();
+    firstDeferred.resolve('aborted');
+    await firstRun;
+
+    const state = useChatStore.getState();
+    expect(state.pipelineStatus).toBe('aborted');
+    expect(state.isLoading).toBe(false);
+    expect(state.queuedMessages).toHaveLength(1);
+    expect(state.queuedMessages[0].prompt).toBe('Остаться в очереди');
+    expect(
+      vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'cmd_pipeline_start'),
+    ).toHaveLength(1);
+  });
+
+  it('preserves live user draft attachedContext and activeQuotes during auto-drain and sendQueuedMessageNow', async () => {
+    const firstDeferred = createDeferred<string>();
+    vi.mocked(invoke)
+      .mockImplementationOnce(() => firstDeferred.promise)
+      .mockResolvedValueOnce('session-auto')
+      .mockResolvedValueOnce('session-now');
+
+    const firstRun = useChatStore.getState().sendMessage('Базовая задача');
+
+    // Enqueue item #1 with its own attachment and quote
+    useChatStore.getState().addContextAttachment({
+      id: 'att-queued-1',
+      type: 'file',
+      path: 'src/queued1.ts',
+      name: 'queued1.ts',
+    });
+    useChatStore.getState().setQuote({
+      messageId: 'm-q1',
+      authorRole: 'assistant',
+      snippetText: 'Цитата из очереди 1',
+    });
+    useChatStore.getState().enqueueMessage('Авто-задача из очереди');
+
+    // Now user starts composing a NEW live draft with its own attachment & quote
+    useChatStore.getState().addContextAttachment({
+      id: 'att-draft',
+      type: 'file',
+      path: 'src/liveDraft.ts',
+      name: 'liveDraft.ts',
+    });
+    useChatStore.getState().setQuote({
+      messageId: 'm-draft',
+      authorRole: 'coder',
+      snippetText: 'Живая цитата черновика',
+    });
+
+    // Complete first run -> auto-drains queued item #1
+    firstDeferred.resolve('session-first');
+    await firstRun;
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    // Queued item #1 was sent with its own attachment & quote
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      'cmd_pipeline_start',
+      expect.objectContaining({
+        userPrompt: expect.stringContaining('Цитата из очереди 1'),
+        contextFiles: ['src/queued1.ts'],
+      }),
+    );
+
+    // Live user draft MUST remain completely untouched
+    expect(useChatStore.getState().attachedContext).toHaveLength(1);
+    expect(useChatStore.getState().attachedContext[0].path).toBe('src/liveDraft.ts');
+    expect(useChatStore.getState().activeQuotes).toHaveLength(1);
+    expect(useChatStore.getState().activeQuotes[0].snippetText).toBe('Живая цитата черновика');
+
+    // Also test sendQueuedMessageNow with queued item's own attachment/quote while live draft exists
+    useChatStore.setState({
+      queuedMessages: [
+        {
+          id: 'q-now-1',
+          prompt: 'Срочная задача с контекстом',
+          mentions: ['src/mentionNow.ts'],
+          attachments: [
+            { id: 'att-now', type: 'file', path: 'src/queuedNow.ts', name: 'queuedNow.ts' },
+          ],
+          quotes: [{ messageId: 'm-now', authorRole: 'reviewer', snippetText: 'Цитата срочная' }],
+          createdAt: Date.now(),
+        },
+      ],
+    });
+
+    await useChatStore.getState().sendQueuedMessageNow('q-now-1');
+
+    expect(invoke).toHaveBeenNthCalledWith(
+      3,
+      'cmd_pipeline_start',
+      expect.objectContaining({
+        userPrompt: expect.stringContaining('Цитата срочная'),
+        contextFiles: expect.arrayContaining(['src/mentionNow.ts', 'src/queuedNow.ts']),
+      }),
+    );
+    // Live draft is STILL untouched after sendQueuedMessageNow!
+    expect(useChatStore.getState().attachedContext).toHaveLength(1);
+    expect(useChatStore.getState().attachedContext[0].path).toBe('src/liveDraft.ts');
+    expect(useChatStore.getState().activeQuotes[0].snippetText).toBe('Живая цитата черновика');
+  });
+
+  it('clears queuedMessages and drops stale deltas on deleteSession and switchSession', async () => {
+    // 1. Test deleteSession on active session
+    const firstDeferred = createDeferred<string>();
+    vi.mocked(invoke).mockImplementationOnce(() => firstDeferred.promise);
+
+    const run1 = useChatStore.getState().sendMessage('Запрос в удаляемой сессии');
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    const channel1 = lastRegisteredChannel;
+    const activeId = useChatStore.getState().currentSessionId ?? '';
+
+    useChatStore.getState().enqueueMessage('Сообщение в очереди удаляемой сессии');
+    useChatStore.getState().addContextAttachment({
+      id: 'att-del',
+      type: 'file',
+      path: 'src/del.ts',
+      name: 'del.ts',
+    });
+
+    useChatStore.getState().deleteSession(activeId);
+
+    expect(useChatStore.getState().currentSessionId).toBeNull();
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+    expect(useChatStore.getState().attachedContext).toEqual([]);
+    expect(useChatStore.getState().activeQuote).toBeNull();
+    expect(useChatStore.getState().activeQuotes).toEqual([]);
+
+    // Stale delta after deleteSession must be ignored
+    channel1?.onmessage({
+      sessionId: activeId,
+      currentIteration: 1,
+      status: 'coder_generating',
+      activeRole: 'assistant',
+      streamDelta: 'УТЕЧКА ПОСЛЕ УДАЛЕНИЯ',
+      testReport: null,
+      patchDiff: null,
+      explanation: null,
+    });
+    expect(useChatStore.getState().messages).toEqual([]);
+    firstDeferred.resolve('deleted');
+    await run1;
+
+    // 2. Test switchSession (seed target session with a message so it persists in sessions list)
+    const targetSessionId = 'session-target-keep';
+    useChatStore.setState({
+      sessions: [
+        {
+          id: targetSessionId,
+          title: 'Существующий чат',
+          projectPath: '/test/project',
+          projectName: 'project',
+          messages: [
+            {
+              id: 'm-existing',
+              sessionId: targetSessionId,
+              role: 'user',
+              content: 'Предыдущий диалог',
+              timestamp: 1,
+            },
+          ],
+          isPinned: false,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    const secondDeferred = createDeferred<string>();
+    vi.mocked(invoke).mockImplementationOnce(() => secondDeferred.promise);
+
+    const otherSessionId = useChatStore.getState().createNewSession('/test/project', 'project');
+    expect(otherSessionId).not.toBe(targetSessionId);
+
+    const run2 = useChatStore.getState().sendMessage('Запрос в сессии 2');
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    const channel2 = lastRegisteredChannel;
+
+    useChatStore.getState().enqueueMessage('Очередь сессии 2');
+    useChatStore.getState().switchSession(targetSessionId);
+
+    expect(useChatStore.getState().currentSessionId).toBe(targetSessionId);
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+
+    // Stale delta from session 2 must be ignored after switching to targetSessionId
+    channel2?.onmessage({
+      sessionId: otherSessionId,
+      currentIteration: 1,
+      status: 'coder_generating',
+      activeRole: 'assistant',
+      streamDelta: 'УТЕЧКА ПОСЛЕ ПЕРЕКЛЮЧЕНИЯ',
+      testReport: null,
+      patchDiff: null,
+      explanation: null,
+    });
+    expect(
+      useChatStore.getState().messages.some((m) => m.content.includes('УТЕЧКА ПОСЛЕ ПЕРЕКЛЮЧЕНИЯ')),
+    ).toBe(false);
+    secondDeferred.resolve('switched');
+    await run2;
+  });
+
+  it('cancels sendQueuedMessageNow dispatch if session switches while abortPipeline is awaiting', async () => {
+    const startDeferred = createDeferred<string>();
+    const abortDeferred = createDeferred<boolean>();
+
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === 'cmd_pipeline_start') return startDeferred.promise;
+      if (cmd === 'cmd_pipeline_abort') return abortDeferred.promise;
+      return Promise.resolve('unexpected');
+    });
+
+    const otherSessionId = 'session-other-keep';
+    useChatStore.setState({
+      sessions: [
+        {
+          id: otherSessionId,
+          title: 'Другой чат',
+          projectPath: '/test/project',
+          projectName: 'project',
+          messages: [
+            {
+              id: 'm-other',
+              sessionId: otherSessionId,
+              role: 'user',
+              content: 'Другой диалог',
+              timestamp: 1,
+            },
+          ],
+          isPinned: false,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    useChatStore.getState().createNewSession('/test/project', 'project');
+
+    const run1 = useChatStore.getState().sendMessage('Долгий запрос');
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+
+    useChatStore.getState().enqueueMessage('Срочное сообщение');
+    const queuedId = useChatStore.getState().queuedMessages[0].id;
+
+    // Trigger sendQueuedMessageNow -> suspends at await cmd_pipeline_abort
+    const sendNowPromise = useChatStore.getState().sendQueuedMessageNow(queuedId);
+
+    // User switches session while abort is still in flight
+    useChatStore.getState().switchSession(otherSessionId);
+    abortDeferred.resolve(true);
+    await sendNowPromise;
+
+    // Must NOT have started a second cmd_pipeline_start in the switched session!
+    expect(
+      vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'cmd_pipeline_start'),
+    ).toHaveLength(1);
+    expect(useChatStore.getState().currentSessionId).toBe(otherSessionId);
+
+    startDeferred.resolve('aborted');
+    await run1;
   });
 });

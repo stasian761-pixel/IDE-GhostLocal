@@ -27,6 +27,15 @@ export interface QuoteReference {
   snippetText: string;
 }
 
+export interface QueuedMessage {
+  id: string;
+  prompt: string;
+  mentions: string[];
+  attachments: ContextAttachment[];
+  quotes: QuoteReference[];
+  createdAt: number;
+}
+
 export interface ChatSession {
   id: string;
   title: string;
@@ -96,10 +105,20 @@ export interface ChatState {
   activeQuote: QuoteReference | null;
   activeQuotes: QuoteReference[];
   attachedContext: ContextAttachment[];
+  queuedMessages: QueuedMessage[];
   isLoading: boolean;
   error: string | null;
 
-  sendMessage: (prompt: string, mentions?: string[], isPairMode?: boolean) => Promise<void>;
+  sendMessage: (
+    prompt: string,
+    mentions?: string[],
+    isPairMode?: boolean,
+    queuedContextOverride?: { attachments: ContextAttachment[]; quotes: QuoteReference[] },
+  ) => Promise<void>;
+  enqueueMessage: (prompt: string, mentions?: string[]) => void;
+  editQueuedMessage: (id: string, nextPrompt: string) => void;
+  removeQueuedMessage: (id: string) => void;
+  sendQueuedMessageNow: (id: string) => Promise<void>;
   abortPipeline: () => Promise<void>;
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
@@ -146,9 +165,12 @@ const initialState = {
   activeQuote: null,
   activeQuotes: [],
   attachedContext: [],
+  queuedMessages: [] as QueuedMessage[],
   isLoading: false,
   error: null,
 };
+
+let activeRunSeq = 0;
 
 function generateId(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -440,362 +462,495 @@ function parseSkillRequest(prompt: string): {
   };
 }
 
-export const useChatStore = create<ChatState>((set, get) => ({
-  ...initialState,
+export const useChatStore = create<ChatState>((set, get) => {
+  const drainNextQueuedMessage = () => {
+    const pending = get().queuedMessages;
+    if (pending.length === 0) return;
+    const [next, ...rest] = pending;
+    set({ queuedMessages: rest });
+    void get().sendMessage(next.prompt, next.mentions, undefined, {
+      attachments: [...next.attachments],
+      quotes: [...next.quotes],
+    });
+  };
 
-  sendMessage: async (prompt: string, mentions?: string[], overridePairMode?: boolean) => {
-    const { activeQuote, activeQuotes, attachedContext } = get();
-    const rawTrimmed = prompt.trim();
-    if (!rawTrimmed && attachedContext.length === 0) return;
-    const trimmed =
-      rawTrimmed ||
-      (attachedContext.some((a) => a.type === 'image')
-        ? 'Проанализируй прикреплённые скриншоты.'
-        : 'Проанализируй прикреплённые файлы.');
+  return {
+    ...initialState,
 
-    // Combine mentions with attached context file paths
-    const attachedPaths = attachedContext.map((c) => c.path);
-    const files = Array.from(new Set([...(mentions ?? []), ...attachedPaths]));
-
-    // Build prompt with quote references if present
-    let finalPrompt = trimmed;
-    const quotesToInclude =
-      activeQuotes && activeQuotes.length > 0 ? activeQuotes : activeQuote ? [activeQuote] : [];
-
-    if (quotesToInclude.length > 0) {
-      // If the prompt already embeds the quote snippet (inline placement from ChatInputArea),
-      // keep it exactly where it was placed rather than prepending at the top!
-      const alreadyEmbedded = quotesToInclude.some((q) =>
-        finalPrompt.includes(q.snippetText.trim()),
-      );
-      if (!alreadyEmbedded) {
-        const quoteBlocks = quotesToInclude
-          .map((q) => `> [Цитата: ${q.snippetText.trim()}]`)
-          .join('\n\n');
-        finalPrompt = `${quoteBlocks}\n\n${trimmed}`;
-      }
-    }
-
-    const pairMode = overridePairMode ?? get().isPairMode;
-    const effectiveChatMode: AgentChatMode =
-      overridePairMode !== undefined ? (overridePairMode ? 'pipeline' : 'chat') : get().chatMode;
-    const recentHistory: ChatHistoryMessage[] = get()
-      .messages.filter(
-        (m): m is AgentMessage & { role: 'user' | 'assistant' } =>
-          m.role === 'user' || m.role === 'assistant',
-      )
-      .slice(-12)
-      .map((m) => ({ role: m.role, content: m.content }));
-    const sessionId = get().currentSessionId || generateId();
-    const userMsgId = generateId();
-
-    const userMessage: AgentMessage = {
-      id: userMsgId,
-      sessionId,
-      role: 'user',
-      content: finalPrompt,
-      timestamp: Date.now(),
-      attachments: [...attachedContext],
-    };
-
-    // Human-First: Intercept natural language rule requests
-    // e.g. "Создай правило: делай все кнопки закругленными" or "Запомни: ..."
-    const ruleMatch =
-      trimmed.match(/^(?:создай|создать|запомни|добавь)\s+правило[:\s]+(.*)$/i) ||
-      trimmed.match(/^запомни[:\s]+(.*)$/i);
-
-    if (ruleMatch?.[1]?.trim()) {
-      const ruleText = ruleMatch[1].trim();
-      let ruleTitle = ruleText;
-      if (ruleTitle.length > 45) {
-        ruleTitle = `${ruleTitle.slice(0, 42)}...`;
-      }
-      ruleTitle = ruleTitle.charAt(0).toUpperCase() + ruleTitle.slice(1);
-
-      try {
-        const { useRulesStore } = await import('./rulesStore');
-        const activeProjectId = useWorkspaceStore.getState().projectPath || 'default-project';
-        const created = await useRulesStore.getState().createRule(activeProjectId, {
-          title: ruleTitle,
-          instruction: ruleText,
-          category: 'code_style',
-          priority: 'STRICT',
-          scopeGlob: '**/*',
-          scopeKeywordsJson: [],
-        });
-
-        const confirmMsgId = generateId();
-        const confirmMessage: AgentMessage = {
-          id: confirmMsgId,
-          sessionId,
-          role: 'system',
-          content: `✨ **Я запомнил новое правило:**\n\n📌 **${created?.title || ruleTitle}**\n\n> «${ruleText}»\n\nЯ буду строго следовать этому правилу во всех последующих ответах и задачах. Вы можете в любой момент изменить или отключить его в меню базы знаний (\`Ctrl+Shift+M\`).`,
-          timestamp: Date.now(),
-        };
-
-        set((state) => ({
-          currentSessionId: sessionId,
-          messages: [...state.messages, userMessage, confirmMessage],
-          activeQuote: null,
-          activeQuotes: [],
-          attachedContext: [],
-          pipelineStatus: 'idle',
-          isLoading: false,
-          error: null,
-        }));
+    sendMessage: async (
+      prompt: string,
+      mentions?: string[],
+      overridePairMode?: boolean,
+      queuedContextOverride?: { attachments: ContextAttachment[]; quotes: QuoteReference[] },
+    ) => {
+      if (get().isLoading) {
+        get().enqueueMessage(prompt, mentions);
         return;
-      } catch {
-        // Fallback to normal execution if rule creation fails
       }
-    }
 
-    // Human-First: Intercept natural language skill creation requests
-    // e.g. "Создай скилл для правильного определения стека для разработки" or "Создай скилл orchestrator"
-    const parsedSkill = parseSkillRequest(trimmed);
+      const { activeQuote, activeQuotes, attachedContext } = get();
+      const isQueuedDispatch = Boolean(queuedContextOverride);
+      const effectiveAttachments = queuedContextOverride
+        ? queuedContextOverride.attachments
+        : attachedContext;
+      const draftResetPatch = isQueuedDispatch
+        ? {}
+        : {
+            activeQuote: null,
+            activeQuotes: [] as QuoteReference[],
+            attachedContext: [] as ContextAttachment[],
+          };
 
-    if (parsedSkill) {
-      const { skillName, description: desc, instructions } = parsedSkill;
+      const rawTrimmed = prompt.trim();
+      if (!rawTrimmed && effectiveAttachments.length === 0) return;
+      const trimmed =
+        rawTrimmed ||
+        (effectiveAttachments.some((a) => a.type === 'image')
+          ? 'Проанализируй прикреплённые скриншоты.'
+          : 'Проанализируй прикреплённые файлы.');
 
-      try {
-        const { useCustomizationsStore } = await import('./customizationsStore');
-        const customizationsStore = useCustomizationsStore.getState();
-        const activeProjectPath = useWorkspaceStore.getState().projectPath || null;
+      // Combine mentions with attached context file paths
+      const attachedPaths = effectiveAttachments.map((c) => c.path);
+      const files = Array.from(new Set([...(mentions ?? []), ...attachedPaths]));
 
-        const saved = await customizationsStore.saveNewSkill(
-          activeProjectPath,
-          skillName,
-          desc,
-          instructions,
+      // Build prompt with quote references if present
+      let finalPrompt = trimmed;
+      const quotesToInclude = queuedContextOverride
+        ? queuedContextOverride.quotes
+        : activeQuotes && activeQuotes.length > 0
+          ? activeQuotes
+          : activeQuote
+            ? [activeQuote]
+            : [];
+
+      if (quotesToInclude.length > 0) {
+        // If the prompt already embeds the quote snippet (inline placement from ChatInputArea),
+        // keep it exactly where it was placed rather than prepending at the top!
+        const alreadyEmbedded = quotesToInclude.some((q) =>
+          finalPrompt.includes(q.snippetText.trim()),
         );
+        if (!alreadyEmbedded) {
+          const quoteBlocks = quotesToInclude
+            .map((q) => `> [Цитата: ${q.snippetText.trim()}]`)
+            .join('\n\n');
+          finalPrompt = `${quoteBlocks}\n\n${trimmed}`;
+        }
+      }
 
-        if (saved) {
-          // Open newly created SKILL.md directly in Monaco Editor
-          try {
-            await useWorkspaceStore.getState().openFile(saved.path);
-          } catch (e) {
-            console.error('Failed to auto-open created skill in Monaco:', e);
-          }
+      const pairMode = overridePairMode ?? get().isPairMode;
+      const effectiveChatMode: AgentChatMode =
+        overridePairMode !== undefined ? (overridePairMode ? 'pipeline' : 'chat') : get().chatMode;
+      const recentHistory: ChatHistoryMessage[] = get()
+        .messages.filter(
+          (m): m is AgentMessage & { role: 'user' | 'assistant' } =>
+            m.role === 'user' || m.role === 'assistant',
+        )
+        .slice(-12)
+        .map((m) => ({ role: m.role, content: m.content }));
+      const sessionId = get().currentSessionId || generateId();
+      const userMsgId = generateId();
 
-          const fileUrl = `file:///${saved.path.replace(/\\/g, '/')}`;
+      const userMessage: AgentMessage = {
+        id: userMsgId,
+        sessionId,
+        role: 'user',
+        content: finalPrompt,
+        timestamp: Date.now(),
+        attachments: [...effectiveAttachments],
+      };
+
+      // Human-First: Intercept natural language rule requests
+      // e.g. "Создай правило: делай все кнопки закругленными" or "Запомни: ..."
+      const ruleMatch =
+        trimmed.match(/^(?:создай|создать|запомни|добавь)\s+правило[:\s]+(.*)$/i) ||
+        trimmed.match(/^запомни[:\s]+(.*)$/i);
+
+      if (ruleMatch?.[1]?.trim()) {
+        const ruleText = ruleMatch[1].trim();
+        let ruleTitle = ruleText;
+        if (ruleTitle.length > 45) {
+          ruleTitle = `${ruleTitle.slice(0, 42)}...`;
+        }
+        ruleTitle = ruleTitle.charAt(0).toUpperCase() + ruleTitle.slice(1);
+
+        try {
+          const { useRulesStore } = await import('./rulesStore');
+          const activeProjectId = useWorkspaceStore.getState().projectPath || 'default-project';
+          const created = await useRulesStore.getState().createRule(activeProjectId, {
+            title: ruleTitle,
+            instruction: ruleText,
+            category: 'code_style',
+            priority: 'STRICT',
+            scopeGlob: '**/*',
+            scopeKeywordsJson: [],
+          });
+
           const confirmMsgId = generateId();
           const confirmMessage: AgentMessage = {
             id: confirmMsgId,
             sessionId,
             role: 'system',
-            content: `✨ **Навык успешно создан и зарегистрирован!**\n\n📌 **Команда вызова:** \`/${skillName}\`  \n📁 **Файл инструкции:** [${saved.path}](${fileUrl})\n\n[📝 Открыть SKILL.md в Monaco Editor](${fileUrl})\n\n### Сводка навыка (Summary)\n- **Назначение:** ${desc}\n- **Входные параметры:** Текст запроса и файлы рабочего пространства (@file)\n- **Ожидаемый результат:** Качественное пошаговое выполнение задачи с тестами\n\nИнструкция открыта в Monaco Editor. Вы можете сразу прочесть или отредактировать её, а также вызывать навык в чате через \`/${skillName}\` с автодополнением по клавише \`/\`.`,
+            content: `✨ **Я запомнил новое правило:**\n\n📌 **${created?.title || ruleTitle}**\n\n> «${ruleText}»\n\nЯ буду строго следовать этому правилу во всех последующих ответах и задачах. Вы можете в любой момент изменить или отключить его в меню базы знаний (\`Ctrl+Shift+M\`).`,
             timestamp: Date.now(),
           };
 
           set((state) => ({
             currentSessionId: sessionId,
             messages: [...state.messages, userMessage, confirmMessage],
-            activeQuote: null,
-            activeQuotes: [],
-            attachedContext: [],
+            ...draftResetPatch,
             pipelineStatus: 'idle',
             isLoading: false,
             error: null,
           }));
+          drainNextQueuedMessage();
           return;
+        } catch {
+          // Fallback to normal execution if rule creation fails
         }
-      } catch (err) {
-        console.error('Skill creation error:', err);
       }
-    }
 
-    // Slash command processing: e.g. "/dev-doc-guide сделай фичу"
-    const slashCmdMatch = /^\/([a-zA-Z0-9_\-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
-    if (slashCmdMatch) {
-      const commandName = slashCmdMatch[1];
-      const taskBody = slashCmdMatch[2]?.trim() || '';
+      // Human-First: Intercept natural language skill creation requests
+      // e.g. "Создай скилл для правильного определения стека для разработки" or "Создай скилл orchestrator"
+      const parsedSkill = parseSkillRequest(trimmed);
+
+      if (parsedSkill) {
+        const { skillName, description: desc, instructions } = parsedSkill;
+
+        try {
+          const { useCustomizationsStore } = await import('./customizationsStore');
+          const customizationsStore = useCustomizationsStore.getState();
+          const activeProjectPath = useWorkspaceStore.getState().projectPath || null;
+
+          const saved = await customizationsStore.saveNewSkill(
+            activeProjectPath,
+            skillName,
+            desc,
+            instructions,
+          );
+
+          if (saved) {
+            // Open newly created SKILL.md directly in Monaco Editor
+            try {
+              await useWorkspaceStore.getState().openFile(saved.path);
+            } catch (e) {
+              console.error('Failed to auto-open created skill in Monaco:', e);
+            }
+
+            const fileUrl = `file:///${saved.path.replace(/\\/g, '/')}`;
+            const confirmMsgId = generateId();
+            const confirmMessage: AgentMessage = {
+              id: confirmMsgId,
+              sessionId,
+              role: 'system',
+              content: `✨ **Навык успешно создан и зарегистрирован!**\n\n📌 **Команда вызова:** \`/${skillName}\`  \n📁 **Файл инструкции:** [${saved.path}](${fileUrl})\n\n[📝 Открыть SKILL.md в Monaco Editor](${fileUrl})\n\n### Сводка навыка (Summary)\n- **Назначение:** ${desc}\n- **Входные параметры:** Текст запроса и файлы рабочего пространства (@file)\n- **Ожидаемый результат:** Качественное пошаговое выполнение задачи с тестами\n\nИнструкция открыта в Monaco Editor. Вы можете сразу прочесть или отредактировать её, а также вызывать навык в чате через \`/${skillName}\` с автодополнением по клавише \`/\`.`,
+              timestamp: Date.now(),
+            };
+
+            set((state) => ({
+              currentSessionId: sessionId,
+              messages: [...state.messages, userMessage, confirmMessage],
+              ...draftResetPatch,
+              pipelineStatus: 'idle',
+              isLoading: false,
+              error: null,
+            }));
+            drainNextQueuedMessage();
+            return;
+          }
+        } catch (err) {
+          console.error('Skill creation error:', err);
+        }
+      }
+
+      // Slash command processing: e.g. "/dev-doc-guide сделай фичу"
+      const slashCmdMatch = /^\/([a-zA-Z0-9_\-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+      if (slashCmdMatch) {
+        const commandName = slashCmdMatch[1];
+        const taskBody = slashCmdMatch[2]?.trim() || '';
+
+        try {
+          const { useCustomizationsStore } = await import('./customizationsStore');
+          const customizationsStore = useCustomizationsStore.getState();
+          const existingSkill = customizationsStore.findSkillByCommand(commandName);
+
+          if (existingSkill) {
+            // Skill exists -> keep user's concise `/command task` prompt; Rust's
+            // `resolve_invoked_customizations` injects the compact compiled skill profile
+            // safely inside the 8K context budget (avoiding 10K+ token overflow).
+            finalPrompt = taskBody ? `/${commandName} ${taskBody}` : `/${commandName}`;
+          } else {
+            // Skill does NOT exist -> Do NOT silently create a dummy skill!
+            // Alert user and suggest /skill-creator or natural language creation
+            const notFoundMsgId = generateId();
+            const notFoundMessage: AgentMessage = {
+              id: notFoundMsgId,
+              sessionId,
+              role: 'system',
+              content: `⚠️ **Команда \`/${commandName}\` не найдена в списке зарегистрированных навыков.**\n\n- Чтобы увидеть список всех доступных навыков и правил, начните ввод со знака \`/\`.\n- Чтобы создать этот навык с полными инструкциями, напишите в чат:  \n  *«Создай скилл ${commandName}: <подробные инструкции>»*,  \n  воспользуйтесь командой \`/skill-creator\` или кнопкой «+ Create» в меню Customizations (\`Ctrl+Shift+M\`).`,
+              timestamp: Date.now(),
+            };
+
+            set((state) => ({
+              currentSessionId: sessionId,
+              messages: [...state.messages, userMessage, notFoundMessage],
+              ...draftResetPatch,
+              pipelineStatus: 'idle',
+              isLoading: false,
+              error: null,
+            }));
+            drainNextQueuedMessage();
+            return;
+          }
+        } catch (e) {
+          console.error('Skill command processing error:', e);
+        }
+      }
+
+      const runId = ++activeRunSeq;
+
+      set((state) => ({
+        currentSessionId: sessionId,
+        messages: [...state.messages, userMessage],
+        ...draftResetPatch,
+        pipelineStatus: 'coder_generating',
+        currentIteration: 1,
+        isLoading: true,
+        error: null,
+        activeTestReport: null,
+      }));
 
       try {
-        const { useCustomizationsStore } = await import('./customizationsStore');
-        const customizationsStore = useCustomizationsStore.getState();
-        const existingSkill = customizationsStore.findSkillByCommand(commandName);
+        const channel = new Channel<PipelineStepUpdate>();
+        let activeAssistantMsgId: string | null = null;
+        let lastActiveRole: string | null = null;
 
-        if (existingSkill) {
-          // Skill exists -> keep user's concise `/command task` prompt; Rust's
-          // `resolve_invoked_customizations` injects the compact compiled skill profile
-          // safely inside the 8K context budget (avoiding 10K+ token overflow).
-          finalPrompt = taskBody ? `/${commandName} ${taskBody}` : `/${commandName}`;
-        } else {
-          // Skill does NOT exist -> Do NOT silently create a dummy skill!
-          // Alert user and suggest /skill-creator or natural language creation
-          const notFoundMsgId = generateId();
-          const notFoundMessage: AgentMessage = {
-            id: notFoundMsgId,
-            sessionId,
-            role: 'system',
-            content: `⚠️ **Команда \`/${commandName}\` не найдена в списке зарегистрированных навыков.**\n\n- Чтобы увидеть список всех доступных навыков и правил, начните ввод со знака \`/\`.\n- Чтобы создать этот навык с полными инструкциями, напишите в чат:  \n  *«Создай скилл ${commandName}: <подробные инструкции>»*,  \n  воспользуйтесь командой \`/skill-creator\` или кнопкой «+ Create» в меню Customizations (\`Ctrl+Shift+M\`).`,
-            timestamp: Date.now(),
-          };
+        channel.onmessage = (update: PipelineStepUpdate) => {
+          if (runId !== activeRunSeq) return;
+          set((state) => {
+            let updatedMessages = [...state.messages];
 
-          set((state) => ({
-            currentSessionId: sessionId,
-            messages: [...state.messages, userMessage, notFoundMessage],
-            activeQuote: null,
-            activeQuotes: [],
-            attachedContext: [],
-            pipelineStatus: 'idle',
-            isLoading: false,
-            error: null,
-          }));
+            // If active role changed (e.g. Coder -> Reviewer), start a new message bubble
+            if (lastActiveRole && lastActiveRole !== update.activeRole) {
+              activeAssistantMsgId = null;
+            }
+            lastActiveRole = update.activeRole;
+
+            if (update.streamDelta) {
+              if (!activeAssistantMsgId) {
+                activeAssistantMsgId = generateId();
+                updatedMessages.push({
+                  id: activeAssistantMsgId,
+                  sessionId,
+                  role: update.activeRole,
+                  content: update.streamDelta,
+                  timestamp: Date.now(),
+                  iteration: update.currentIteration,
+                  status: update.status,
+                  testReport: update.testReport,
+                  patchDiff: update.patchDiff,
+                });
+              } else {
+                updatedMessages = updatedMessages.map((m) => {
+                  if (m.id === activeAssistantMsgId) {
+                    return {
+                      ...m,
+                      content: m.content + update.streamDelta,
+                      status: update.status,
+                      role: update.activeRole,
+                      testReport: update.testReport ?? m.testReport,
+                      patchDiff: update.patchDiff ?? m.patchDiff,
+                    };
+                  }
+                  return m;
+                });
+              }
+            }
+
+            return {
+              messages: updatedMessages,
+              pipelineStatus: update.status,
+              currentIteration: update.currentIteration,
+              activeTestReport: update.testReport ?? state.activeTestReport,
+              lastPassedPatch: update.patchDiff ?? state.lastPassedPatch,
+              isLoading:
+                update.status === 'coder_generating' || update.status === 'reviewer_verifying',
+            };
+          });
+        };
+
+        const { useAppStore } = await import('./appStore');
+        const projectPath =
+          useWorkspaceStore.getState().projectPath ||
+          useAppStore.getState().activeProjectPath ||
+          undefined;
+
+        await invoke<string>('cmd_pipeline_start', {
+          sessionId,
+          userPrompt: finalPrompt,
+          contextFiles: files,
+          isPairMode: pairMode,
+          projectPath,
+          chatMode: effectiveChatMode,
+          history: recentHistory,
+          channel,
+        });
+
+        if (runId !== activeRunSeq || get().pipelineStatus === 'aborted') {
           return;
         }
-      } catch (e) {
-        console.error('Skill command processing error:', e);
+
+        if (get().isLoading) {
+          set({ isLoading: false });
+        }
+        get().syncCurrentSession();
+        drainNextQueuedMessage();
+      } catch (err) {
+        if (runId !== activeRunSeq) return;
+        const message = err instanceof Error ? err.message : String(err);
+        set((state) => ({
+          isLoading: false,
+          error: message,
+          pipelineStatus: 'idle',
+          messages: [
+            ...state.messages,
+            {
+              id: generateId(),
+              sessionId,
+              role: 'system',
+              content: `Ошибка конвейера: ${message}`,
+              timestamp: Date.now(),
+              status: 'review_failed',
+            },
+          ],
+        }));
       }
-    }
+    },
 
-    set((state) => ({
-      currentSessionId: sessionId,
-      messages: [...state.messages, userMessage],
-      activeQuote: null,
-      activeQuotes: [],
-      attachedContext: [],
-      pipelineStatus: 'coder_generating',
-      currentIteration: 1,
-      isLoading: true,
-      error: null,
-      activeTestReport: null,
-    }));
+    enqueueMessage: (prompt: string, mentions?: string[]) => {
+      const { activeQuote, activeQuotes, attachedContext } = get();
+      const trimmed = prompt.trim();
+      const quotesToInclude =
+        activeQuotes && activeQuotes.length > 0 ? activeQuotes : activeQuote ? [activeQuote] : [];
+      if (!trimmed && attachedContext.length === 0 && quotesToInclude.length === 0) return;
 
-    try {
-      const channel = new Channel<PipelineStepUpdate>();
-      let activeAssistantMsgId: string | null = null;
-      let lastActiveRole: string | null = null;
-
-      channel.onmessage = (update: PipelineStepUpdate) => {
-        set((state) => {
-          let updatedMessages = [...state.messages];
-
-          // If active role changed (e.g. Coder -> Reviewer), start a new message bubble
-          if (lastActiveRole && lastActiveRole !== update.activeRole) {
-            activeAssistantMsgId = null;
-          }
-          lastActiveRole = update.activeRole;
-
-          if (update.streamDelta) {
-            if (!activeAssistantMsgId) {
-              activeAssistantMsgId = generateId();
-              updatedMessages.push({
-                id: activeAssistantMsgId,
-                sessionId,
-                role: update.activeRole,
-                content: update.streamDelta,
-                timestamp: Date.now(),
-                iteration: update.currentIteration,
-                status: update.status,
-                testReport: update.testReport,
-                patchDiff: update.patchDiff,
-              });
-            } else {
-              updatedMessages = updatedMessages.map((m) => {
-                if (m.id === activeAssistantMsgId) {
-                  return {
-                    ...m,
-                    content: m.content + update.streamDelta,
-                    status: update.status,
-                    role: update.activeRole,
-                    testReport: update.testReport ?? m.testReport,
-                    patchDiff: update.patchDiff ?? m.patchDiff,
-                  };
-                }
-                return m;
-              });
-            }
-          }
-
-          return {
-            messages: updatedMessages,
-            pipelineStatus: update.status,
-            currentIteration: update.currentIteration,
-            activeTestReport: update.testReport ?? state.activeTestReport,
-            lastPassedPatch: update.patchDiff ?? state.lastPassedPatch,
-            isLoading:
-              update.status === 'coder_generating' || update.status === 'reviewer_verifying',
-          };
-        });
+      const item: QueuedMessage = {
+        id: generateId(),
+        prompt:
+          trimmed ||
+          (attachedContext.some((a) => a.type === 'image')
+            ? 'Проанализируй прикреплённые скриншоты.'
+            : attachedContext.length > 0
+              ? 'Проанализируй прикреплённые файлы.'
+              : quotesToInclude.map((q) => `> [Цитата: ${q.snippetText.trim()}]`).join('\n\n')),
+        mentions: [...(mentions ?? [])],
+        attachments: [...attachedContext],
+        quotes: [...quotesToInclude],
+        createdAt: Date.now(),
       };
 
-      const { useAppStore } = await import('./appStore');
-      const projectPath =
-        useWorkspaceStore.getState().projectPath ||
-        useAppStore.getState().activeProjectPath ||
-        undefined;
-
-      await invoke<string>('cmd_pipeline_start', {
-        sessionId,
-        userPrompt: finalPrompt,
-        contextFiles: files,
-        isPairMode: pairMode,
-        projectPath,
-        chatMode: effectiveChatMode,
-        history: recentHistory,
-        channel,
-      });
-      get().syncCurrentSession();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       set((state) => ({
-        isLoading: false,
-        error: message,
-        pipelineStatus: 'idle',
-        messages: [
-          ...state.messages,
-          {
-            id: generateId(),
-            sessionId,
-            role: 'system',
-            content: `Ошибка конвейера: ${message}`,
-            timestamp: Date.now(),
-            status: 'review_failed',
-          },
-        ],
+        queuedMessages: [...state.queuedMessages, item],
+        attachedContext: [],
+        activeQuote: null,
+        activeQuotes: [],
       }));
-    }
-  },
+    },
 
-  abortPipeline: async () => {
-    const { currentSessionId } = get();
-    if (currentSessionId) {
-      try {
-        await invoke('cmd_pipeline_abort', { sessionId: currentSessionId });
-      } catch {
-        // ignore abort errors
+    editQueuedMessage: (id: string, nextPrompt: string) => {
+      const trimmed = nextPrompt.trim();
+      if (!trimmed) return;
+      set((state) => ({
+        queuedMessages: state.queuedMessages.map((item) =>
+          item.id === id ? { ...item, prompt: trimmed } : item,
+        ),
+      }));
+    },
+
+    removeQueuedMessage: (id: string) => {
+      set((state) => ({
+        queuedMessages: state.queuedMessages.filter((item) => item.id !== id),
+      }));
+    },
+
+    sendQueuedMessageNow: async (id: string) => {
+      const item = get().queuedMessages.find((q) => q.id === id);
+      if (!item) return;
+
+      const targetSessionId = get().currentSessionId;
+
+      set((state) => ({
+        queuedMessages: state.queuedMessages.filter((q) => q.id !== id),
+      }));
+
+      let expectedSeq = activeRunSeq;
+      if (get().isLoading) {
+        expectedSeq = activeRunSeq + 1;
+        await get().abortPipeline();
       }
-    }
-    set({
-      isLoading: false,
-      pipelineStatus: 'aborted',
-    });
-  },
 
-  toggleSidebar: () => {
-    set((state) => ({ isSidebarOpen: !state.isSidebarOpen }));
-  },
+      if (get().currentSessionId !== targetSessionId || activeRunSeq !== expectedSeq) {
+        return;
+      }
 
-  setSidebarWidth: (width: number) => {
-    const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width));
-    set({ sidebarWidth: clamped });
-  },
+      await get().sendMessage(item.prompt, item.mentions, undefined, {
+        attachments: [...item.attachments],
+        quotes: [...item.quotes],
+      });
+    },
 
-  setIsPairMode: (enabled: boolean) => {
-    set({ isPairMode: enabled, chatMode: enabled ? 'pipeline' : 'chat' });
-  },
+    abortPipeline: async () => {
+      activeRunSeq += 1;
+      const { currentSessionId } = get();
+      if (currentSessionId) {
+        try {
+          await invoke('cmd_pipeline_abort', { sessionId: currentSessionId });
+        } catch {
+          // ignore abort errors
+        }
+      }
+      set({
+        isLoading: false,
+        pipelineStatus: 'aborted',
+      });
+    },
 
-  setChatMode: (mode: AgentChatMode) => {
-    set({
-      chatMode: mode,
-      isPairMode: mode !== 'chat',
-    });
-  },
+    toggleSidebar: () => {
+      set((state) => ({ isSidebarOpen: !state.isSidebarOpen }));
+    },
 
-  setQuote: (quote: QuoteReference | null) => {
-    if (quote === null) {
-      set({ activeQuote: null, activeQuotes: [] });
-    } else {
+    setSidebarWidth: (width: number) => {
+      const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width));
+      set({ sidebarWidth: clamped });
+    },
+
+    setIsPairMode: (enabled: boolean) => {
+      set({ isPairMode: enabled, chatMode: enabled ? 'pipeline' : 'chat' });
+    },
+
+    setChatMode: (mode: AgentChatMode) => {
+      set({
+        chatMode: mode,
+        isPairMode: mode !== 'chat',
+      });
+    },
+
+    setQuote: (quote: QuoteReference | null) => {
+      if (quote === null) {
+        set({ activeQuote: null, activeQuotes: [] });
+      } else {
+        set((state) => {
+          const existing = state.activeQuotes || [];
+          const filtered = existing.filter((q) => q.snippetText !== quote.snippetText);
+          const updated = [...filtered, quote];
+          return {
+            activeQuote: quote,
+            activeQuotes: updated,
+          };
+        });
+      }
+    },
+
+    addQuote: (quote: QuoteReference) => {
       set((state) => {
         const existing = state.activeQuotes || [];
         const filtered = existing.filter((q) => q.snippetText !== quote.snippetText);
@@ -805,291 +960,294 @@ export const useChatStore = create<ChatState>((set, get) => ({
           activeQuotes: updated,
         };
       });
-    }
-  },
+    },
 
-  addQuote: (quote: QuoteReference) => {
-    set((state) => {
-      const existing = state.activeQuotes || [];
-      const filtered = existing.filter((q) => q.snippetText !== quote.snippetText);
-      const updated = [...filtered, quote];
-      return {
-        activeQuote: quote,
-        activeQuotes: updated,
-      };
-    });
-  },
+    removeQuote: (index: number) => {
+      set((state) => {
+        const existing = state.activeQuotes || [];
+        const updated = existing.filter((_, i) => i !== index);
+        return {
+          activeQuotes: updated,
+          activeQuote: updated.length > 0 ? updated[updated.length - 1] : null,
+        };
+      });
+    },
 
-  removeQuote: (index: number) => {
-    set((state) => {
-      const existing = state.activeQuotes || [];
-      const updated = existing.filter((_, i) => i !== index);
-      return {
-        activeQuotes: updated,
-        activeQuote: updated.length > 0 ? updated[updated.length - 1] : null,
-      };
-    });
-  },
+    clearQuotes: () => {
+      set({ activeQuote: null, activeQuotes: [] });
+    },
 
-  clearQuotes: () => {
-    set({ activeQuote: null, activeQuotes: [] });
-  },
+    addContextAttachment: (attachment: ContextAttachment) => {
+      set((state) => {
+        const exists = state.attachedContext.some(
+          (a) =>
+            a.id === attachment.id || (a.path === attachment.path && a.type === attachment.type),
+        );
+        if (exists) return state;
+        return { attachedContext: [...state.attachedContext, attachment] };
+      });
+    },
 
-  addContextAttachment: (attachment: ContextAttachment) => {
-    set((state) => {
-      const exists = state.attachedContext.some(
-        (a) => a.id === attachment.id || (a.path === attachment.path && a.type === attachment.type),
-      );
-      if (exists) return state;
-      return { attachedContext: [...state.attachedContext, attachment] };
-    });
-  },
+    removeContextAttachment: (id: string) => {
+      set((state) => ({
+        attachedContext: state.attachedContext.filter((a) => a.id !== id),
+      }));
+    },
 
-  removeContextAttachment: (id: string) => {
-    set((state) => ({
-      attachedContext: state.attachedContext.filter((a) => a.id !== id),
-    }));
-  },
+    clearContext: () => {
+      set({ attachedContext: [], activeQuote: null, activeQuotes: [] });
+    },
 
-  clearContext: () => {
-    set({ attachedContext: [], activeQuote: null, activeQuotes: [] });
-  },
+    pickFilesFromDisk: async () => {
+      try {
+        const files = await invoke<string[]>('cmd_dialog_pick_files');
+        if (files && files.length > 0) {
+          for (const filePath of files) {
+            const fileName = filePath.split(/[/\\]/).pop() || filePath;
+            get().addContextAttachment({
+              id: `file-disk-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+              type: 'file',
+              path: filePath,
+              name: fileName,
+            });
+          }
+        }
+      } catch (err) {
+        console.error('Ошибка выбора файлов:', err);
+      }
+    },
 
-  pickFilesFromDisk: async () => {
-    try {
-      const files = await invoke<string[]>('cmd_dialog_pick_files');
-      if (files && files.length > 0) {
-        for (const filePath of files) {
-          const fileName = filePath.split(/[/\\]/).pop() || filePath;
+    pickFolderFromDisk: async () => {
+      try {
+        const folderPath = await invoke<string | null>('cmd_dialog_pick_folder');
+        if (folderPath) {
+          const folderName = folderPath.split(/[/\\]/).filter(Boolean).pop() || folderPath;
           get().addContextAttachment({
-            id: `file-disk-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-            type: 'file',
-            path: filePath,
-            name: fileName,
+            id: `folder-disk-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+            type: 'folder',
+            path: folderPath,
+            name: folderName,
           });
         }
+      } catch (err) {
+        console.error('Ошибка выбора папки:', err);
       }
-    } catch (err) {
-      console.error('Ошибка выбора файлов:', err);
-    }
-  },
+    },
 
-  pickFolderFromDisk: async () => {
-    try {
-      const folderPath = await invoke<string | null>('cmd_dialog_pick_folder');
-      if (folderPath) {
-        const folderName = folderPath.split(/[/\\]/).filter(Boolean).pop() || folderPath;
-        get().addContextAttachment({
-          id: `folder-disk-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          type: 'folder',
-          path: folderPath,
-          name: folderName,
-        });
-      }
-    } catch (err) {
-      console.error('Ошибка выбора папки:', err);
-    }
-  },
+    openDiffForLastPassedRun: () => {
+      const { lastPassedPatch } = get();
+      if (!lastPassedPatch) return;
 
-  openDiffForLastPassedRun: () => {
-    const { lastPassedPatch } = get();
-    if (!lastPassedPatch) return;
+      const workspaceStore = useWorkspaceStore.getState();
+      const activeTab = workspaceStore.openTabs.find((t) => t.id === workspaceStore.activeTabId);
+      if (!activeTab) return;
 
-    const workspaceStore = useWorkspaceStore.getState();
-    const activeTab = workspaceStore.openTabs.find((t) => t.id === workspaceStore.activeTabId);
-    if (!activeTab) return;
-
-    useDiffViewerStore.getState().openDiff(
-      [
+      useDiffViewerStore.getState().openDiff(
+        [
+          {
+            filePath: activeTab.filePath,
+            originalContent: activeTab.content,
+            modifiedContent: lastPassedPatch,
+          },
+        ],
         {
-          filePath: activeTab.filePath,
-          originalContent: activeTab.content,
-          modifiedContent: lastPassedPatch,
+          triggerSource: 'subagent_pipeline',
+          promptSummary: 'Автономный конвейер «Кодер + Ревьюер» (Киллер-фича №5)',
         },
-      ],
-      {
-        triggerSource: 'subagent_pipeline',
-        promptSummary: 'Автономный конвейер «Кодер + Ревьюер» (Киллер-фича №5)',
-      },
-    );
-  },
+      );
+    },
 
-  rewindToMessage: (messageId: string) => {
-    const { messages } = get();
-    const idx = messages.findIndex((m) => m.id === messageId);
-    if (idx === -1) return null;
-    const targetMsg = messages[idx];
-    const truncated = messages.slice(0, idx);
+    rewindToMessage: (messageId: string) => {
+      const { messages } = get();
+      const idx = messages.findIndex((m) => m.id === messageId);
+      if (idx === -1) return null;
+      const targetMsg = messages[idx];
+      const truncated = messages.slice(0, idx);
 
-    // Extract any embedded quotes (`> [Цитата: ...]`) back into QuoteReference chips
-    const restoredQuotes: QuoteReference[] = [];
-    const quoteRe = />\s*\[Цитата:\s*([\s\S]*?)\]/g;
-    let match = quoteRe.exec(targetMsg.content);
-    while (match !== null) {
-      const snippet = match[1]?.trim();
-      if (snippet) {
-        restoredQuotes.push({
-          messageId: `rewind-${targetMsg.id}-${restoredQuotes.length}`,
-          authorRole: 'assistant',
-          snippetText: snippet,
-        });
-      }
-      match = quoteRe.exec(targetMsg.content);
-    }
-    const cleanPrompt = targetMsg.content
-      .replace(/>\s*\[Цитата:\s*[\s\S]*?\]/g, '')
-      .replace(/^\s+|\s+$/g, '');
-
-    const restoredAttachments = targetMsg.attachments ? [...targetMsg.attachments] : [];
-
-    set({
-      messages: truncated,
-      draftRewindPrompt: cleanPrompt || targetMsg.content,
-      attachedContext: restoredAttachments,
-      activeQuotes: restoredQuotes,
-      activeQuote: restoredQuotes.length > 0 ? restoredQuotes[restoredQuotes.length - 1] : null,
-      pipelineStatus: 'idle',
-      isLoading: false,
-      error: null,
-    });
-    get().syncCurrentSession();
-    return cleanPrompt || targetMsg.content;
-  },
-
-  clearDraftRewindPrompt: () => {
-    set({ draftRewindPrompt: null });
-  },
-
-  syncCurrentSession: () => {
-    const { currentSessionId, messages, sessions } = get();
-    if (!currentSessionId || messages.length === 0) return;
-    const wsPath = useWorkspaceStore.getState().projectPath || null;
-    const wsName = (wsPath ? wsPath.split(/[/\\]/).filter(Boolean).pop() : null) || 'Без проекта';
-    const now = Date.now();
-    const existing = sessions.find((s) => s.id === currentSessionId);
-    const updatedSession: ChatSession = existing
-      ? {
-          ...existing,
-          title: existing.title === 'Новый чат' ? deriveSessionTitle(messages) : existing.title,
-          projectPath: existing.projectPath || wsPath,
-          projectName: existing.projectPath ? existing.projectName : wsName,
-          messages,
-          updatedAt: now,
+      // Extract any embedded quotes (`> [Цитата: ...]`) back into QuoteReference chips
+      const restoredQuotes: QuoteReference[] = [];
+      const quoteRe = />\s*\[Цитата:\s*([\s\S]*?)\]/g;
+      let match = quoteRe.exec(targetMsg.content);
+      while (match !== null) {
+        const snippet = match[1]?.trim();
+        if (snippet) {
+          restoredQuotes.push({
+            messageId: `rewind-${targetMsg.id}-${restoredQuotes.length}`,
+            authorRole: 'assistant',
+            snippetText: snippet,
+          });
         }
-      : {
-          id: currentSessionId,
-          title: deriveSessionTitle(messages),
-          projectPath: wsPath,
-          projectName: wsName,
-          messages,
-          isPinned: false,
-          createdAt: now,
-          updatedAt: now,
-        };
+        match = quoteRe.exec(targetMsg.content);
+      }
+      const cleanPrompt = targetMsg.content
+        .replace(/>\s*\[Цитата:\s*[\s\S]*?\]/g, '')
+        .replace(/^\s+|\s+$/g, '');
 
-    const nextSessions = [updatedSession, ...sessions.filter((s) => s.id !== currentSessionId)];
-    savePersistedSessions(nextSessions);
-    set({ sessions: nextSessions });
-  },
+      const restoredAttachments = targetMsg.attachments ? [...targetMsg.attachments] : [];
 
-  createNewSession: (projectPath?: string | null, projectName?: string | null) => {
-    get().syncCurrentSession();
-    const newId = generateId();
-    const wsPath = projectPath ?? useWorkspaceStore.getState().projectPath ?? null;
-    const wsName =
-      projectName || (wsPath ? wsPath.split(/[/\\]/).filter(Boolean).pop() : null) || 'Без проекта';
-    const now = Date.now();
-    const fresh: ChatSession = {
-      id: newId,
-      title: 'Новый чат',
-      projectPath: wsPath,
-      projectName: wsName,
-      messages: [],
-      isPinned: false,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const nextSessions = [fresh, ...get().sessions.filter((s) => s.messages.length > 0)];
-    savePersistedSessions(nextSessions);
-    set({
-      currentSessionId: newId,
-      sessions: nextSessions,
-      messages: [],
-      pipelineStatus: 'idle',
-      currentIteration: 0,
-      activeTestReport: null,
-      lastPassedPatch: null,
-      activeQuote: null,
-      activeQuotes: [],
-      attachedContext: [],
-      error: null,
-      isLoading: false,
-    });
-    return newId;
-  },
-
-  switchSession: (sessionId: string) => {
-    get().syncCurrentSession();
-    const target = get().sessions.find((s) => s.id === sessionId);
-    if (!target) return;
-    set({
-      currentSessionId: target.id,
-      messages: [...target.messages],
-      pipelineStatus: 'idle',
-      currentIteration: 0,
-      activeTestReport: null,
-      lastPassedPatch: null,
-      activeQuote: null,
-      activeQuotes: [],
-      attachedContext: [],
-      error: null,
-      isLoading: false,
-    });
-  },
-
-  togglePinSession: (sessionId: string) => {
-    const nextSessions = get().sessions.map((s) =>
-      s.id === sessionId ? { ...s, isPinned: !s.isPinned } : s,
-    );
-    savePersistedSessions(nextSessions);
-    set({ sessions: nextSessions });
-  },
-
-  deleteSession: (sessionId: string) => {
-    const { currentSessionId, sessions } = get();
-    const nextSessions = sessions.filter((s) => s.id !== sessionId);
-    savePersistedSessions(nextSessions);
-    if (currentSessionId === sessionId) {
       set({
-        sessions: nextSessions,
-        currentSessionId: null,
-        messages: [],
+        messages: truncated,
+        draftRewindPrompt: cleanPrompt || targetMsg.content,
+        attachedContext: restoredAttachments,
+        activeQuotes: restoredQuotes,
+        activeQuote: restoredQuotes.length > 0 ? restoredQuotes[restoredQuotes.length - 1] : null,
         pipelineStatus: 'idle',
         isLoading: false,
+        error: null,
       });
-    } else {
+      get().syncCurrentSession();
+      return cleanPrompt || targetMsg.content;
+    },
+
+    clearDraftRewindPrompt: () => {
+      set({ draftRewindPrompt: null });
+    },
+
+    syncCurrentSession: () => {
+      const { currentSessionId, messages, sessions } = get();
+      if (!currentSessionId || messages.length === 0) return;
+      const wsPath = useWorkspaceStore.getState().projectPath || null;
+      const wsName = (wsPath ? wsPath.split(/[/\\]/).filter(Boolean).pop() : null) || 'Без проекта';
+      const now = Date.now();
+      const existing = sessions.find((s) => s.id === currentSessionId);
+      const updatedSession: ChatSession = existing
+        ? {
+            ...existing,
+            title: existing.title === 'Новый чат' ? deriveSessionTitle(messages) : existing.title,
+            projectPath: existing.projectPath || wsPath,
+            projectName: existing.projectPath ? existing.projectName : wsName,
+            messages,
+            updatedAt: now,
+          }
+        : {
+            id: currentSessionId,
+            title: deriveSessionTitle(messages),
+            projectPath: wsPath,
+            projectName: wsName,
+            messages,
+            isPinned: false,
+            createdAt: now,
+            updatedAt: now,
+          };
+
+      const nextSessions = [updatedSession, ...sessions.filter((s) => s.id !== currentSessionId)];
+      savePersistedSessions(nextSessions);
       set({ sessions: nextSessions });
-    }
-  },
+    },
 
-  clearChat: () => {
-    get().syncCurrentSession();
-    set({
-      messages: [],
-      currentSessionId: null,
-      pipelineStatus: 'idle',
-      currentIteration: 0,
-      activeTestReport: null,
-      lastPassedPatch: null,
-      activeQuote: null,
-      activeQuotes: [],
-      attachedContext: [],
-      error: null,
-      isLoading: false,
-    });
-  },
+    createNewSession: (projectPath?: string | null, projectName?: string | null) => {
+      get().syncCurrentSession();
+      const newId = generateId();
+      const wsPath = projectPath ?? useWorkspaceStore.getState().projectPath ?? null;
+      const wsName =
+        projectName ||
+        (wsPath ? wsPath.split(/[/\\]/).filter(Boolean).pop() : null) ||
+        'Без проекта';
+      const now = Date.now();
+      const fresh: ChatSession = {
+        id: newId,
+        title: 'Новый чат',
+        projectPath: wsPath,
+        projectName: wsName,
+        messages: [],
+        isPinned: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const nextSessions = [fresh, ...get().sessions.filter((s) => s.messages.length > 0)];
+      savePersistedSessions(nextSessions);
+      activeRunSeq += 1;
+      set({
+        currentSessionId: newId,
+        sessions: nextSessions,
+        messages: [],
+        pipelineStatus: 'idle',
+        currentIteration: 0,
+        activeTestReport: null,
+        lastPassedPatch: null,
+        activeQuote: null,
+        activeQuotes: [],
+        attachedContext: [],
+        queuedMessages: [],
+        error: null,
+        isLoading: false,
+      });
+      return newId;
+    },
 
-  reset: () => {
-    set({ ...initialState });
-  },
-}));
+    switchSession: (sessionId: string) => {
+      get().syncCurrentSession();
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (!target) return;
+      activeRunSeq += 1;
+      set({
+        currentSessionId: target.id,
+        messages: [...target.messages],
+        pipelineStatus: 'idle',
+        currentIteration: 0,
+        activeTestReport: null,
+        lastPassedPatch: null,
+        activeQuote: null,
+        activeQuotes: [],
+        attachedContext: [],
+        queuedMessages: [],
+        error: null,
+        isLoading: false,
+      });
+    },
+
+    togglePinSession: (sessionId: string) => {
+      const nextSessions = get().sessions.map((s) =>
+        s.id === sessionId ? { ...s, isPinned: !s.isPinned } : s,
+      );
+      savePersistedSessions(nextSessions);
+      set({ sessions: nextSessions });
+    },
+
+    deleteSession: (sessionId: string) => {
+      const { currentSessionId, sessions } = get();
+      const nextSessions = sessions.filter((s) => s.id !== sessionId);
+      savePersistedSessions(nextSessions);
+      if (currentSessionId === sessionId) {
+        activeRunSeq += 1;
+        set({
+          sessions: nextSessions,
+          currentSessionId: null,
+          messages: [],
+          pipelineStatus: 'idle',
+          activeQuote: null,
+          activeQuotes: [],
+          attachedContext: [],
+          queuedMessages: [],
+          isLoading: false,
+        });
+      } else {
+        set({ sessions: nextSessions });
+      }
+    },
+
+    clearChat: () => {
+      get().syncCurrentSession();
+      activeRunSeq += 1;
+      set({
+        messages: [],
+        currentSessionId: null,
+        pipelineStatus: 'idle',
+        currentIteration: 0,
+        activeTestReport: null,
+        lastPassedPatch: null,
+        activeQuote: null,
+        activeQuotes: [],
+        attachedContext: [],
+        queuedMessages: [],
+        error: null,
+        isLoading: false,
+      });
+    },
+
+    reset: () => {
+      activeRunSeq += 1;
+      set({ ...initialState, queuedMessages: [] });
+    },
+  };
+});

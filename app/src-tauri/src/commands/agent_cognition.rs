@@ -103,13 +103,12 @@ fn truncate_clean(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// Builds a compact Working Memory anchor from conversation history:
+/// Builds a compact Working Memory anchor from conversation history when it exceeds 12 turns:
 /// - Main user goal
 /// - Mentioned target files
-/// - Latest proposed plan / question from the assistant
 /// - Rolling summary of older turns (> 12 messages)
 pub fn build_working_memory_anchor(history: &[ChatHistoryMessage]) -> Option<String> {
-    if history.is_empty() {
+    if history.len() <= 12 {
         return None;
     }
 
@@ -117,19 +116,6 @@ pub fn build_working_memory_anchor(history: &[ChatHistoryMessage]) -> Option<Str
         .iter()
         .find(|m| m.role == "user" && m.content.trim().chars().count() >= 12)
         .map(|m| truncate_clean(m.content.trim(), 220));
-
-    let last_assistant = history
-        .iter()
-        .rev()
-        .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
-        .map(|m| {
-            // Strip <think>...</think> from anchor so only the visible plan/question stays
-            let cleaned = Regex::new(r"(?s)<think>.*?</think>")
-                .ok()
-                .map(|re| re.replace_all(m.content.trim(), "").to_string())
-                .unwrap_or_else(|| m.content.trim().to_string());
-            truncate_clean(cleaned.trim(), 420)
-        });
 
     let mut mentioned_files = BTreeSet::new();
     if let Ok(file_re) = Regex::new(
@@ -155,15 +141,10 @@ pub fn build_working_memory_anchor(history: &[ChatHistoryMessage]) -> Option<Str
         let joined = mentioned_files.into_iter().collect::<Vec<_>>().join(", ");
         lines.push(format!("- Целевые файлы в работе: {joined}"));
     }
-    if let Some(plan) = last_assistant {
-        lines.push(format!("- Последний ответ/план агента: {plan}"));
-    }
-    if history.len() > 12 {
-        let older_count = history.len() - 12;
-        lines.push(format!(
-            "- Ранее в этой сессии было ещё {older_count} сообщений; опирайся на цель и файлы выше."
-        ));
-    }
+    let older_count = history.len() - 12;
+    lines.push(format!(
+        "- Ранее в этой сессии было ещё {older_count} сообщений; опирайся на цель и файлы выше."
+    ));
 
     if lines.len() <= 1 {
         None
@@ -292,8 +273,8 @@ mod tests {
     }
 
     #[test]
-    fn test_working_memory_anchor_preserves_goal_files_and_plan() {
-        let history = vec![
+    fn test_working_memory_anchor_preserves_goal_files_and_skips_short_history() {
+        let short_history = vec![
             ChatHistoryMessage {
                 role: "user".to_string(),
                 content: "Давай расширим skill-creator.md правилами по Rust и Tauri".to_string(),
@@ -303,10 +284,25 @@ mod tests {
                 content: "<think>Нужен план</think>\nПлан действий: 1. Прочитать skill-creator.md. Продолжаем?".to_string(),
             },
         ];
+        assert!(
+            build_working_memory_anchor(&short_history).is_none(),
+            "history with <= 12 messages is already sent verbatim and must not be duplicated"
+        );
 
-        let anchor = build_working_memory_anchor(&history).expect("anchor must be built");
+        let mut long_history = short_history;
+        for i in 0..12 {
+            long_history.push(ChatHistoryMessage {
+                role: if i % 2 == 0 { "user" } else { "assistant" }.to_string(),
+                content: format!("Промежуточная реплика диалога #{i}"),
+            });
+        }
+        assert!(long_history.len() > 12);
+
+        let anchor = build_working_memory_anchor(&long_history).expect("anchor must be built");
         assert!(anchor.contains("skill-creator.md"));
         assert!(anchor.contains("Главная цель диалога"));
+        assert!(anchor.contains("Ранее в этой сессии было ещё 2 сообщений"));
+        assert!(!anchor.contains("Последний ответ/план агента"));
         assert!(!anchor.contains("<think>"));
     }
 

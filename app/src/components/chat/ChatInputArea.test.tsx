@@ -272,4 +272,30 @@ describe('ChatInputArea Component (Cursor Agentic Window / Inline Quotes / TASK-
     fireEvent.click(screen.getByText(/Правила проекта/i));
     expect(screen.queryByRole('menu')).toBeNull();
   });
+
+  it('enqueues message during isLoading, renders queue button, and clears input field', () => {
+    useChatStore.setState({ isLoading: true });
+    render(<ChatInputArea />);
+
+    // Initially with empty input during isLoading, only stop button is visible
+    expect(screen.getByRole('button', { name: /Остановить генерацию/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Добавить сообщение в очередь/i })).toBeNull();
+
+    const textarea = screen.getByPlaceholderText(/Опишите задачу/i);
+    act(() => {
+      fireEvent.change(textarea, { target: { value: 'Уточнение вдогонку' } });
+    });
+
+    const queueBtn = screen.getByRole('button', { name: /Добавить сообщение в очередь/i });
+    expect(queueBtn).toBeInTheDocument();
+
+    fireEvent.click(queueBtn);
+
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(useChatStore.getState().queuedMessages).toHaveLength(1);
+    expect(useChatStore.getState().queuedMessages[0].prompt).toBe('Уточнение вдогонку');
+    expect((textarea as HTMLTextAreaElement).value).toBe('');
+    expect(screen.getByTestId('queued-messages-tray')).toBeInTheDocument();
+    expect(screen.getByText('Уточнение вдогонку')).toBeInTheDocument();
+  });
 });

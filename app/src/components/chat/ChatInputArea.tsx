@@ -29,6 +29,7 @@ import {
   type InlineQuoteCanvasHandle,
   type InlineQuoteItem,
 } from './InlineQuoteCanvas';
+import { QueuedMessagesTray } from './QueuedMessagesTray';
 import { SlashCommandAutocomplete } from './SlashCommandAutocomplete';
 
 export const ChatInputArea: React.FC = () => {
@@ -54,6 +55,7 @@ export const ChatInputArea: React.FC = () => {
   const activeQuotes = useChatStore((state) => state.activeQuotes);
   const attachedContext = useChatStore((state) => state.attachedContext);
   const sendMessage = useChatStore((state) => state.sendMessage);
+  const enqueueMessage = useChatStore((state) => state.enqueueMessage);
   const abortPipeline = useChatStore((state) => state.abortPipeline);
   const setChatMode = useChatStore((state) => state.setChatMode);
   const setQuote = useChatStore((state) => state.setQuote);
@@ -237,9 +239,12 @@ export const ChatInputArea: React.FC = () => {
       quotesToRender.length === 0
     )
       return;
-    if (isLoading) return;
 
-    sendMessage(textToSend, mentions);
+    if (isLoading) {
+      enqueueMessage(textToSend, mentions);
+    } else {
+      sendMessage(textToSend, mentions);
+    }
     lastInsertedQuoteKeyRef.current = null;
     canvasRef.current?.clear();
     setInputText('');
@@ -436,6 +441,9 @@ export const ChatInputArea: React.FC = () => {
     >
       {/* 1. Functional Project Switcher & Git Manager TopBar */}
       <ChatTopBar projectPath={projectPath} projectName={projectName} />
+
+      {/* Queued Messages Tray */}
+      <QueuedMessagesTray />
 
       {/* 2. Unified Monolithic Agentic Window (Screenshot 4 Reference - Zero Inner Borders) */}
       <div className="agentic-input-capsule relative rounded-2xl border border-[#1E293B] bg-[#0E141C] p-3 shadow-xl focus-within:border-[#5BF0B8]/60 focus-within:ring-1 focus-within:ring-[#5BF0B8]/30 transition-all flex flex-col gap-2.5 overflow-visible min-w-0">
@@ -738,15 +746,28 @@ export const ChatInputArea: React.FC = () => {
 
             {/* Send or Abort Button */}
             {isLoading ? (
-              <button
-                type="button"
-                onClick={abortPipeline}
-                aria-label="Остановить генерацию"
-                title="Остановить конвейер"
-                className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EF4444] text-white hover:bg-[#DC2626] transition-colors cursor-pointer shadow-md shrink-0"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-              </button>
+              <>
+                {canSend && (
+                  <button
+                    type="button"
+                    onClick={() => handleSend()}
+                    aria-label="Добавить сообщение в очередь"
+                    title="Добавить в очередь (Enter)"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#9B77F5] text-[#0E141C] hover:bg-[#8B63F0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]/70 transition-colors cursor-pointer shadow-md font-bold shrink-0"
+                  >
+                    <ArrowUp className="h-4 w-4 stroke-[2.5]" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={abortPipeline}
+                  aria-label="Остановить генерацию"
+                  title="Остановить конвейер"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EF4444] text-[#F8FAFC] hover:bg-[#DC2626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]/70 transition-colors cursor-pointer shadow-md shrink-0"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </button>
+              </>
             ) : (
               <button
                 type="button"

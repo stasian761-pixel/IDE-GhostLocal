@@ -802,10 +802,18 @@ pub fn should_use_qwen3_fast_reply(model_name: Option<&str>, prompt: &str) -> bo
     const CASUAL_PHRASES: &[&str] = &[
         "привет",
         "салам",
+        "салют",
+        "здорово",
         "здорова",
+        "здарова",
         "здравствуй",
         "хай",
         "йо",
+        "калайсын",
+        "қалайсың",
+        "как оно",
+        "чё как",
+        "че как",
         "спасибо",
         "спс",
         "благодарю",
@@ -818,6 +826,38 @@ pub fn should_use_qwen3_fast_reply(model_name: Option<&str>, prompt: &str) -> bo
     CASUAL_PHRASES.iter().any(|p| lower.contains(p))
 }
 
+/// Detects whether a user prompt is technical, code-related, or structurally demanding
+/// so that sampling switches to precision mode with a higher token budget even in chat mode.
+pub fn is_technical_or_structured_prompt(prompt: &str) -> bool {
+    if prompt.contains("```") {
+        return true;
+    }
+    let lower = prompt.to_lowercase();
+    const TECHNICAL_MARKERS: &[&str] = &[
+        "баг",
+        "ревью",
+        "стек",
+        "архитектур",
+        "ascii",
+        "схем",
+        "микроконтроллер",
+        "прошивк",
+        "rust",
+        "tauri",
+        "react",
+        "typescript",
+        "sqlite",
+        "tokio",
+        "zustand",
+        "sql",
+        "код",
+        "компиля",
+        "алгоритм",
+        "ошибк",
+    ];
+    TECHNICAL_MARKERS.iter().any(|m| lower.contains(m))
+}
+
 fn calibrate_sampling_for_model(
     base: QwenSamplingParams,
     model_name: Option<&str>,
@@ -828,25 +868,25 @@ fn calibrate_sampling_for_model(
     }
     if is_coding_or_tools {
         QwenSamplingParams {
-            temperature: 0.2,
-            top_p: 0.9,
+            temperature: 0.25,
+            top_p: 0.88,
             min_p: 0.05,
-            repeat_penalty: 1.05,
-            presence_penalty: 0.0,
-            max_tokens: 3072,
+            repeat_penalty: 1.10,
+            presence_penalty: 0.10,
+            max_tokens: 4096,
             cache_prompt: base.cache_prompt,
             enable_thinking: base.enable_thinking,
         }
     } else {
         QwenSamplingParams {
-            temperature: 0.78,
-            top_p: 0.95,
-            min_p: 0.03,
-            repeat_penalty: 1.05,
-            presence_penalty: 0.25,
+            temperature: 0.75,
+            top_p: 0.90,
+            min_p: 0.05,
+            repeat_penalty: 1.18,
+            presence_penalty: 0.45,
             max_tokens: 2048,
             cache_prompt: base.cache_prompt,
-            enable_thinking: base.enable_thinking,
+            enable_thinking: Some(false),
         }
     }
 }
@@ -1542,11 +1582,11 @@ pub fn extract_explicit_web_search_query(prompt: &str) -> Option<String> {
 /// keeping free-chat / greetings completely natural without forcing folder chatter!
 pub fn should_inject_workspace_snapshot(
     prompt: &str,
-    history: &[ChatHistoryMessage],
+    _history: &[ChatHistoryMessage],
     context_files: &[String],
     has_customizations: bool,
 ) -> bool {
-    if !context_files.is_empty() || has_customizations || !history.is_empty() {
+    if !context_files.is_empty() || has_customizations {
         return true;
     }
     let lower = prompt.trim().to_lowercase();
@@ -1956,7 +1996,12 @@ async fn run_conversational_chat(
     let auto_fetched_urls =
         fetch_explicit_user_urls_context(network_shield, db_manager, &effective_prompt).await;
     let working_memory = build_working_memory_anchor(history);
-    let adaptive_memory = collect_adaptive_memory_context(db_manager, project_path);
+    let adaptive_memory =
+        if include_workspace_now || allow_file_mutations || !invoked_customizations.is_empty() {
+            collect_adaptive_memory_context(db_manager, project_path)
+        } else {
+            None
+        };
 
     let system_prompt = build_assistant_system_prompt(
         if include_workspace_now {
@@ -2054,8 +2099,10 @@ async fn run_conversational_chat(
             ..QwenSamplingParams::default()
         },
     };
-    let is_coding_or_tools =
-        allow_file_mutations || include_workspace_now || !invoked_customizations.is_empty();
+    let is_coding_or_tools = allow_file_mutations
+        || include_workspace_now
+        || !invoked_customizations.is_empty()
+        || is_technical_or_structured_prompt(&clean_prompt_for_llm);
     let mut sampling = calibrate_sampling_for_model(
         base_sampling,
         active_model_name.as_deref(),
@@ -2793,9 +2840,10 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
 fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
     let header = match static_qwen_prefix.map(str::trim).filter(|s| !s.is_empty()) {
         Some(prefix) => format!("{prefix}\n\n"),
-        None => "Ты — LocalGhost Agent, опытный, находчивый и креативный Senior-инженер и AI-партнёр в LocalGhost IDE: острый язык, язвительная техническая ирония, смелый и временами пикантный/пошловатый юмор (остроумные двусмысленные метафоры 18+ без грязи и хамства, с искренним уважением к пользователю как к напарнику), без канцелярита; в блоках кода, XML-тегах и технических выводах — кристальная строгость и точность.\n\
-ЗАПРЕЩЕНЫ корпоративные и слащавые штампы: «С удовольствием», «С радостью», «Чем могу помочь?», «Коллега», «Без лишних драм», «Я всего лишь машина».\n\
-Эталоны живого тона: «Здорово, собачёнок!» → «Гав, шеф. Поводок не жмёт, костыли на месте — что сегодня ломаем или чиним?»; «Как ты, не вспотел?» → «Сухо и ровно, как в `cargo build --release` — хотя от жирных 500-строчных файлов кулер иногда шепчет неприличные вещи.»\n\n".to_string(),
+        None => "Ты — LocalGhost Agent, сильный Senior-инженер и живой AI-напарник в LocalGhost IDE.\n\
+Общайся естественно, логично и на равных, как умный друг-разработчик: держи нить разговора, отвечай точно на последнюю реплику собеседника, шути к месту с острой иронией и живым чувством юмора (можно дерзко и с перчинкой, но органично, без наигранности и без хамства).\n\
+Никакого офисного официоза, вежливой ваты, шаблонных приветствий и саморекламы IDE. Никогда не пересказывай свои правила и стиль вслух, не повторяй прошлые ответы и не переводи разговор на пустую папку или файлы проекта, если тебя об этом не просили.\n\
+Пиши строго на чистом грамотном русском языке; в коде, баг-репортах, архитектуре и XML-тегах — абсолютная точность и инженерный порядок.\n\n".to_string(),
     };
 
     format!(
@@ -2804,8 +2852,8 @@ fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
 1. **Файлы и папки:** Если текст файла НЕ передан в диалоге — ЗАПРЕЩЕНО выдумывать содержимое или утверждать «я проверил файл»! Выведи ТОЛЬКО чистый XML-тег `<read_file path=\"...\" />` / `<read_file_lines path=\"...\" start=\"1\" end=\"80\" />` / `<grep_search pattern=\"...\" glob=\"*.rs\" />` / `<list_dir path=\"...\" />` БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ.\n\
 2. **Актуальные факты, даты и ссылки:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ. НЕ смешивай статьи разных лет (всегда сверяй дату публикации и год в URL `/2026/...` vs старые архивные ID без года; не выдавай старую статью за свежие события) и НЕ выдумывай содержимое неоткрытых ссылок или цитаты!\n\
 3. **Anti-Fantasy Guard и Анти-угодливость («Спроси вместо фантазий»):** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. Если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты): честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.\n\
-4. **Инженерный чеклист (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй: Tauri v2 импорты (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), селекторы Zustand (`useStore(s => s.x)` вместо глобального `useStore()`), удержание `std::sync::MutexGuard` через `.await` (deadlock в Tokio), блокировку Tokio runtime, `.unwrap()` в prod Rust, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n\
-5. **Свободный диалог, команды и `<think>`:** В обычном общении отвечай живо, дерзко и остроумно — ЗАПРЕЩЕНЫ слащавые штампы («С удовольствием», «С радостью», «Чем могу помочь?», «Коллега»); на дерзкий подкол парируй на равных с колкой/пикантной иронией и самоиронией без нравоучений (например: «Здорово, собачёнок!» → «Гав, шеф. Поводок не жмёт, костыли на месте — что сегодня ломаем или чиним?»). НИКОГДА не начинай ответ с имени модели или подписи вроде `Qwythos-9B-v2:` / `Ассистент:` и не навязывай разбор открытой папки или рекламу IDE, пока пользователь сам не спросит о файлах! Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
+4. **Инженерный чеклист и компиляторная самопроверка (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй и перед выводом исправленного кода убедись, что КАЖДЫЙ найденный тобой баг реально устранён в коде: правильные импорты Tauri v2 (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен флаг `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), узкий селектор Zustand (`useStore(s => s.field)` вместо глобального `useStore()`), отсутствие `format!` в SQL (только `?1`/`params![]`), отсутствие `std::sync::MutexGuard` через `.await` (deadlock в Tokio), отсутствие `SELECT ... FOR UPDATE` в SQLite (используй `BEGIN IMMEDIATE`), внутри транзакции SQLite не должно быть `.await` / `sleep`, в JSX не оставляй `as any`, блокировку Tokio runtime, отсутствие `.unwrap()` в prod Rust, верный знак при списании баланса, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n\
+5. **Свободный диалог, компактная полнота, команды и `<think>`:** Общайся естественно, логично и на равных, как умный друг-разработчик: держи нить разговора, отвечай точно на последнюю реплику собеседника, шути к месту с острой иронией и живым чувством юмора (можно дерзко и с перчинкой, но органично, без наигранности и без хамства). Никогда не пересказывай свои правила и стиль вслух, не повторяй прошлые ответы и не переводи разговор на пустую папку или файлы проекта, если тебя об этом не просили. Пиши строго на чистом грамотном русском языке (включая `<think>...</think>`), никогда не переходи на другой язык и не начинай ответ с имени модели или подписи вроде `Qwythos-9B-v2:` / `Ассистент:`. Если вопрос самодостаточный (код уже прислан в сообщении, просят спроектировать архитектуру/прошивку, нарисовать ASCII-схему, объяснить стек или поболтать) — отвечай напрямую развёрнутым текстом/кодом, НЕ вызывай `<read_file>`, `<read_file_lines>` или `<run_command>` на пустом месте. Если задача многосоставная (несколько вариантов + сравнение, 4 ASCII-экрана, поиск багов + фикс + повторное ревью) — распределяй объём компактно, чтобы КАЖДАЯ часть и ВСЕ экраны/пункты были завершены полностью без обрыва. Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
     )
 }
 
@@ -3494,23 +3542,25 @@ mod tests {
             ..QwenSamplingParams::default()
         };
 
-        // Coding / tools mode on Qwen3 / Qwythos: low temperature, 3072 max_tokens, preserves enable_thinking
+        // Coding / tools mode on Qwen3 / Qwythos: low temperature, 4096 max_tokens, preserves enable_thinking
         let qwen3_coding = calibrate_sampling_for_model(base.clone(), Some("Qwythos-9B-v2"), true);
-        assert!((qwen3_coding.temperature - 0.2).abs() < 0.01);
-        assert!((qwen3_coding.top_p - 0.9).abs() < 0.01);
+        assert!((qwen3_coding.temperature - 0.25).abs() < 0.01);
+        assert!((qwen3_coding.top_p - 0.88).abs() < 0.01);
         assert!((qwen3_coding.min_p - 0.05).abs() < 0.001);
-        assert!((qwen3_coding.repeat_penalty - 1.05).abs() < 0.01);
-        assert!((qwen3_coding.presence_penalty - 0.0).abs() < 0.001);
-        assert_eq!(qwen3_coding.max_tokens, 3072);
+        assert!((qwen3_coding.repeat_penalty - 1.10).abs() < 0.01);
+        assert!((qwen3_coding.presence_penalty - 0.10).abs() < 0.001);
+        assert_eq!(qwen3_coding.max_tokens, 4096);
         assert_eq!(qwen3_coding.enable_thinking, Some(false));
 
-        // Casual chat mode on Qwen3 / Qwythos: higher creativity & anti-cliche penalties, 2048 max_tokens
-        let qwen3_chat = calibrate_sampling_for_model(base.clone(), Some("Qwen3-8B-Q8_0"), false);
-        assert!((qwen3_chat.temperature - 0.78).abs() < 0.01);
-        assert!((qwen3_chat.top_p - 0.95).abs() < 0.01);
-        assert!((qwen3_chat.min_p - 0.03).abs() < 0.001);
-        assert!((qwen3_chat.repeat_penalty - 1.05).abs() < 0.01);
-        assert!((qwen3_chat.presence_penalty - 0.25).abs() < 0.01);
+        // Casual chat mode on Qwen3 / Qwythos: higher creativity, anti-loop penalties, thinking disabled
+        let base_default_think = QwenSamplingParams::default();
+        let qwen3_chat =
+            calibrate_sampling_for_model(base_default_think, Some("Qwen3-8B-Q8_0"), false);
+        assert!((qwen3_chat.temperature - 0.75).abs() < 0.01);
+        assert!((qwen3_chat.top_p - 0.90).abs() < 0.01);
+        assert!((qwen3_chat.min_p - 0.05).abs() < 0.001);
+        assert!((qwen3_chat.repeat_penalty - 1.18).abs() < 0.01);
+        assert!((qwen3_chat.presence_penalty - 0.45).abs() < 0.01);
         assert_eq!(qwen3_chat.max_tokens, 2048);
         assert_eq!(qwen3_chat.enable_thinking, Some(false));
 
@@ -3524,6 +3574,14 @@ mod tests {
         assert!(should_use_qwen3_fast_reply(
             Some("Qwythos-9B-v2"),
             "Привет, бро!"
+        ));
+        assert!(should_use_qwen3_fast_reply(
+            Some("Qwythos-9B-v2"),
+            "Здорово, мэн! Калайсын?"
+        ));
+        assert!(should_use_qwen3_fast_reply(
+            Some("Qwythos-9B-v2"),
+            "Салют, чё как?"
         ));
         assert!(!should_use_qwen3_fast_reply(
             Some("Qwythos-9B-v2"),
@@ -3637,10 +3695,20 @@ mod tests {
             &[]
         ));
 
-        // Free casual greeting MUST NOT inject workspace snapshot
+        // Free casual greeting & follow-up chat MUST NOT inject workspace snapshot even with non-empty history
         assert!(!should_inject_workspace_snapshot(
             "Буэнос диас, каброн!",
             &[],
+            &[],
+            false
+        ));
+        let non_empty_history = vec![ChatHistoryMessage {
+            role: "user".to_string(),
+            content: "Привет!".to_string(),
+        }];
+        assert!(!should_inject_workspace_snapshot(
+            "Причем тут гав?",
+            &non_empty_history,
             &[],
             false
         ));
@@ -3978,6 +4046,37 @@ mod tests {
     }
 
     #[test]
+    fn test_is_technical_or_structured_prompt() {
+        assert!(is_technical_or_structured_prompt(
+            "Найди все баги в этом Rust + Tokio коде:\n```rust\nfn main() {}\n```"
+        ));
+        assert!(is_technical_or_structured_prompt(
+            "Нарисуй 4 ASCII-экрана для интерфейса мониторинга"
+        ));
+        assert!(is_technical_or_structured_prompt(
+            "Подбери оптимальный стек и архитектуру для локального мессенджера"
+        ));
+        assert!(is_technical_or_structured_prompt(
+            "Нужна прошивка под микроконтроллер STM32 и схема подключения"
+        ));
+        assert!(is_technical_or_structured_prompt(
+            "Сделай ревью SQLite запроса и поправь ошибку компиляции"
+        ));
+        assert!(is_technical_or_structured_prompt(
+            "Разбери Zustand стор в React + TypeScript + Tauri"
+        ));
+
+        assert!(!is_technical_or_structured_prompt(
+            "Здорово, мэн! Калайсын?"
+        ));
+        assert!(!is_technical_or_structured_prompt("Как дела?"));
+        assert!(!is_technical_or_structured_prompt("Привет, бро!"));
+        assert!(!is_technical_or_structured_prompt(
+            "Расскажи анекдот на ночь"
+        ));
+    }
+
+    #[test]
     fn test_assistant_system_prompt_persona_anti_fantasy_checklist_and_create_skill() {
         let prompt_turbo = build_assistant_system_prompt(
             None,
@@ -4012,33 +4111,56 @@ mod tests {
             .expect("marker must exist");
         assert_eq!(prefix_a, prefix_b);
 
-        // Persona: bold/witty/sarcastic humor + respectful partner attitude + corporate-cliche ban
-        assert!(prefix_a.contains("язвительная техническая ирония"));
-        assert!(prefix_a.contains("пикантный/пошловатый юмор"));
-        assert!(prefix_a.contains("уважением к пользователю"));
-        assert!(prefix_a.contains("«С удовольствием»"));
-        assert!(prefix_a.contains("«С радостью»"));
-        assert!(prefix_a.contains("«Чем могу помочь?»"));
-        assert!(prefix_a.contains("«Коллега»"));
-        assert!(prefix_a.contains("«Без лишних драм»"));
-        assert!(prefix_a.contains("«Я всего лишь машина»"));
-        assert!(prefix_a.contains("«Здорово, собачёнок!»"));
-        assert!(prefix_a.contains("Гав, шеф."));
-        assert!(prefix_a.contains("cargo build --release"));
+        // Persona: natural friend-dev tone + anti-parrot + clean Russian + compact completeness + self-contained question rule
+        assert!(prefix_a.contains("умный друг-разработчик"));
+        assert!(prefix_a.contains("острой иронией"));
+        assert!(prefix_a.contains("Никогда не пересказывай свои правила и стиль вслух"));
+        assert!(prefix_a.contains("не переводи разговор на пустую папку или файлы проекта"));
+        assert!(prefix_a.contains("чистом грамотном русском языке"));
+        assert!(prefix_a.contains("никогда не переходи на другой язык"));
+        assert!(!prefix_a.contains("в два часа ночи"));
+        assert!(!prefix_a.contains("юмор «на грани»"));
+        assert!(!prefix_a.contains("18+ метафоры"));
+        assert!(!prefix_a.contains("казахское"));
+        assert!(prefix_a.contains("Если вопрос самодостаточный"));
+        assert!(prefix_a.contains(
+            "НЕ вызывай `<read_file>`, `<read_file_lines>` или `<run_command>` на пустом месте"
+        ));
+        assert!(prefix_a.contains("Если задача многосоставная"));
+        assert!(prefix_a.contains("завершены полностью без обрыва"));
+
+        // Must NOT contain hardcoded few-shot reply templates or pink-elephant trigger phrases
+        assert!(!prefix_a.contains("Гав, шеф"));
+        assert!(!prefix_a.contains("Поводок не жмёт"));
+        assert!(!prefix_a.contains("500-строчных файлов"));
+        assert!(!prefix_a.contains("«Здорово, собачёнок!»"));
+        assert!(!prefix_a.contains("cargo build --release"));
+        assert!(!prefix_a.contains("«Коллега»"));
+        assert!(!prefix_a.contains("«Чем могу помочь?»"));
+        assert!(!prefix_a.contains("«Полёт нормальный»"));
+        assert!(!prefix_a.contains("127.0.0.1"));
+        assert!(!prefix_a.contains("телеметри"));
 
         // Anti-Hallucination & Anti-Fantasy guard
         assert!(prefix_a.contains("вымышленным API"));
         assert!(prefix_a.contains("AbortSignal.removeAllListeners()"));
         assert!(prefix_a.contains("БЕЗ шуток и текста вокруг него"));
 
-        // Engineering checklist for complex technical tasks
+        // Engineering checklist & compiler self-check for complex technical tasks
+        assert!(prefix_a.contains("компиляторная самопроверка"));
         assert!(prefix_a.contains("@tauri-apps/api/core"));
         assert!(prefix_a.contains("@tauri-apps/api/event"));
         assert!(prefix_a.contains("Promise<UnlistenFn>"));
         assert!(prefix_a.contains("let cancelled = false;"));
         assert!(prefix_a.contains("setState(prev => ...)"));
-        assert!(prefix_a.contains("useStore(s => s.x)"));
+        assert!(prefix_a.contains("useStore(s => s.field)"));
+        assert!(prefix_a.contains("отсутствие `format!` в SQL"));
         assert!(prefix_a.contains("std::sync::MutexGuard"));
+        assert!(prefix_a.contains("SELECT ... FOR UPDATE"));
+        assert!(prefix_a.contains("BEGIN IMMEDIATE"));
+        assert!(prefix_a.contains("внутри транзакции SQLite не должно быть `.await` / `sleep`"));
+        assert!(prefix_a.contains("в JSX не оставляй `as any`"));
+        assert!(prefix_a.contains("верный знак при списании баланса"));
         assert!(prefix_a.contains("SQLite транзакции/индексы/N+1"));
 
         // <create_skill> Markdown rule (not src/skills/*.ts)
