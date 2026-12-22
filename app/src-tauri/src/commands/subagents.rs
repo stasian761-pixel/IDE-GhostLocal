@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -1267,10 +1267,75 @@ fn is_image_extension(ext: &str) -> bool {
     matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif")
 }
 
-/// Attempts 100% offline local OCR on a screenshot using installed local tools
-/// (`tesseract` CLI or Python `rapidocr_onnxruntime`) without any network calls.
+const SCREENSHOT_OCR_QA_ANCHOR: &str = "При анализе скриншота (особенно DevTools Console/Network): строго опирайся на распознанные строки, разделяй 1st-party баги сайта, 3rd-party трекеры, шум расширений и font-предупреждения; не выдумывай несуществующие URL/репозитории и не путай [source: ...] со скачиванием файла.";
+
+/// Resolves the offline smart OCR script (`smart_screenshot_ocr.py`) inside an IDE root directory.
+/// Rule 12: never uses `std::env::current_dir()`.
+fn resolve_smart_ocr_script_path_in_root(ide_root: &Path) -> Option<PathBuf> {
+    let candidates = [
+        ide_root
+            .join("scripts")
+            .join("ocr")
+            .join("smart_screenshot_ocr.py"),
+        ide_root
+            .join("app")
+            .join("src-tauri")
+            .join("bin")
+            .join("smart_screenshot_ocr.py"),
+        ide_root.join("bin").join("smart_screenshot_ocr.py"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Locates `smart_screenshot_ocr.py` via `find_ide_root()` or alongside the packaged executable.
+fn resolve_smart_ocr_script_path() -> Option<PathBuf> {
+    if let Some(ide_root) = find_ide_root() {
+        if let Some(found) = resolve_smart_ocr_script_path_in_root(&ide_root) {
+            return Some(found);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let direct = dir.join("smart_screenshot_ocr.py");
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let in_bin = dir.join("bin").join("smart_screenshot_ocr.py");
+            if in_bin.is_file() {
+                return Some(in_bin);
+            }
+        }
+    }
+    None
+}
+
+/// Formats an attached screenshot OCR block with the QA triage grounding anchor.
+fn format_screenshot_ocr_section(display_name: &str, kb: u64, snippet: &str) -> String {
+    format!(
+        "--- Вложение (скриншот `{display_name}`, {kb} КБ) ---\n[ТЕКСТ, РАСПОЗНАННЫЙ СО СКРИНШОТА (Offline OCR)]:\n```\n{snippet}\n```\n{SCREENSHOT_OCR_QA_ANCHOR}"
+    )
+}
+
+/// Attempts 100% offline local OCR on a screenshot using `smart_screenshot_ocr.py`
+/// (with severity color detection, 2x upscale & 2D column layout), falling back to
+/// `tesseract` CLI or inline Python `rapidocr_onnxruntime`, without any network calls.
 fn try_local_offline_ocr(path: &Path) -> Option<String> {
-    // 1. Try tesseract CLI if installed
+    // 1. Prefer smart_screenshot_ocr.py (2x upscale, ERROR/WARN/INFO color detection, [source: ...] layout)
+    if let Some(script_path) = resolve_smart_ocr_script_path() {
+        let mut smart_py = Command::new("python");
+        smart_py.arg(&script_path).arg(path);
+        crate::supervisor::configure_hidden_std_command(&mut smart_py);
+        if let Ok(out) = smart_py.output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: tesseract CLI if installed
     let mut tess = Command::new("tesseract");
     tess.arg(path)
         .arg("stdout")
@@ -1285,7 +1350,7 @@ fn try_local_offline_ocr(path: &Path) -> Option<String> {
         }
     }
 
-    // 2. Try Python rapidocr_onnxruntime if installed
+    // 3. Fallback: inline Python rapidocr_onnxruntime if installed
     let mut py = Command::new("python");
     py.args([
         "-c",
@@ -1378,11 +1443,97 @@ fn has_web_search_trigger(lower: &str) -> bool {
 static EXPLICIT_HTTPS_URL_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r#"https://[^\s<>"'\)\]]+"#).ok());
 
+static EXTERNAL_HTTP_URL_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s<>"'\)\]`]+"#).ok());
+
 fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host == "127.0.0.1"
         || host == "::1"
         || host == "[::1]"
+        || host == "0.0.0.0"
+        || host.eq_ignore_ascii_case("ipc.localhost")
+}
+
+fn normalize_url_for_comparison(raw_url: &str) -> String {
+    let normalized = url::Url::parse(raw_url)
+        .map(|u| u.as_str().to_string())
+        .unwrap_or_else(|_| raw_url.to_string());
+    normalized.trim_end_matches('/').to_string()
+}
+
+/// Extracts all unique external `http://` and `https://` URLs from `text`,
+/// stripping trailing sentence/markdown punctuation and excluding loopback hosts
+/// (`127.0.0.1`, `localhost`, `0.0.0.0`, `ipc.localhost`, `::1`).
+pub fn extract_external_urls(text: &str) -> Vec<String> {
+    let Some(re) = EXTERNAL_HTTP_URL_RE.as_ref() else {
+        return Vec::new();
+    };
+    let mut urls = Vec::new();
+    for m in re.find_iter(text) {
+        let cleaned = m
+            .as_str()
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '`', '\'', '"', '*']);
+        let Ok(parsed) = url::Url::parse(cleaned) else {
+            continue;
+        };
+        let Some(host) = parsed.host_str() else {
+            continue;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") || is_loopback_host(host) {
+            continue;
+        }
+        let candidate = cleaned.to_string();
+        if !urls.contains(&candidate) {
+            urls.push(candidate);
+        }
+    }
+    urls
+}
+
+/// Returns unique external URLs present in the visible part of `response` that do NOT appear
+/// in any of `grounded_sources` (case-insensitive scheme/host, ignoring trailing `/`).
+pub fn detect_unverified_external_urls(response: &str, grounded_sources: &[&str]) -> Vec<String> {
+    let visible = match response.rfind("</think>") {
+        Some(idx) => &response[idx + "</think>".len()..],
+        None => response,
+    };
+    let mut grounded_set: HashSet<String> = HashSet::new();
+    for source in grounded_sources {
+        for url_str in extract_external_urls(source) {
+            grounded_set.insert(normalize_url_for_comparison(&url_str));
+        }
+    }
+
+    let mut unverified = Vec::new();
+    let mut seen_unverified: HashSet<String> = HashSet::new();
+    for candidate in extract_external_urls(visible) {
+        let key = normalize_url_for_comparison(&candidate);
+        if !grounded_set.contains(&key) && seen_unverified.insert(key) {
+            unverified.push(candidate);
+        }
+    }
+    unverified
+}
+
+/// Builds a concise Russian fact-check warning block when the assistant response contains
+/// external URLs not grounded in any conversation source, or returns `None` if all URLs are grounded.
+pub fn append_unverified_url_warning_if_needed(
+    response: &str,
+    grounded_sources: &[&str],
+) -> Option<String> {
+    let unverified = detect_unverified_external_urls(response, grounded_sources);
+    if unverified.is_empty() {
+        return None;
+    }
+    let bullets = unverified
+        .iter()
+        .map(|u| format!("> - {u}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(format!(
+        "\n\n> ⚠️ **Проверка фактов:** следующие внешние ссылки не подтверждены источниками в этом диалоге и могут быть выдуманы моделью — проверьте их вручную:\n{bullets}"
+    ))
 }
 
 /// Extracts up to 2 unique `https://...` URLs explicitly pasted by the user,
@@ -1749,9 +1900,7 @@ pub fn build_attached_context_block(context_files: &[String]) -> Option<String> 
                         .take(MAX_PER_FILE_CHARS.min(remaining))
                         .collect();
                     total_chars += snippet.chars().count();
-                    sections.push(format!(
-                        "--- Вложение (скриншот `{display_name}`, {kb} КБ) ---\n[ТЕКСТ, РАСПОЗНАННЫЙ СО СКРИНШОТА (Offline OCR)]:\n```\n{snippet}\n```"
-                    ));
+                    sections.push(format_screenshot_ocr_section(&display_name, kb, &snippet));
                 } else {
                     sections.push(format!(
                         "--- Вложение (скриншот `{display_name}`, {kb} КБ) ---\n[ВНИМАНИЕ: Это графический скриншот, но текущая локальная модель — текстовая (без Vision/mmproj) и на ПК не установлен локальный OCR (tesseract / rapidocr-onnxruntime). НЕ выдумывай содержимое картинки! Честно сообщи пользователю, что скриншот прикреплён, но для распознавания текста со скринов нужно установить `pip install rapidocr-onnxruntime` (или подключить Vision-модель с mmproj), либо скопировать текст ошибки.]"
@@ -2243,6 +2392,7 @@ async fn run_conversational_chat(
     // 2. Bounded ReAct Inspection Pass: if the model asked to read/list local files
     // (`<read_file>`, `<list_dir>`) OR run read-only SSH diagnostics (`<ssh_exec>`),
     // execute safely and run follow-up turn!
+    let mut tool_outputs: Vec<String> = Vec::new();
     if let Ok(first_reply) = &result {
         if !cancel_flag.load(Ordering::SeqCst) {
             let read_calls = parse_read_only_tool_calls(first_reply);
@@ -2377,6 +2527,7 @@ async fn run_conversational_chat(
 
                 if !obs_parts.is_empty() {
                     let observation = obs_parts.join("\n\n");
+                    tool_outputs.push(observation.clone());
                     messages.push(serde_json::json!({
                         "role": "assistant",
                         "content": first_reply,
@@ -2521,6 +2672,47 @@ async fn run_conversational_chat(
                             }
                         }
                     }
+                }
+            }
+
+            if !cancel_flag.load(Ordering::SeqCst) {
+                let mut grounded_sources: Vec<&str> = Vec::new();
+                grounded_sources.push(sanitized_prompt);
+                if let Some(attached) = attached_context.as_deref() {
+                    grounded_sources.push(attached);
+                }
+                if let Some(rag) = rag_context.as_deref() {
+                    grounded_sources.push(rag);
+                }
+                if let Some(last_file) = last_touched_file.as_deref() {
+                    grounded_sources.push(last_file);
+                }
+                if let Some(web_ctx) = auto_web_context.as_deref() {
+                    grounded_sources.push(web_ctx);
+                }
+                for fetched in &auto_fetched_urls {
+                    grounded_sources.push(fetched.as_str());
+                }
+                for msg in history {
+                    grounded_sources.push(msg.content.as_str());
+                }
+                for output in &tool_outputs {
+                    grounded_sources.push(output.as_str());
+                }
+                if let Some(warning) =
+                    append_unverified_url_warning_if_needed(&full_reply, &grounded_sources)
+                {
+                    let _ = channel.send(PipelineStepUpdate {
+                        session_id: session_id.to_string(),
+                        current_iteration: 0,
+                        status: PipelineStatus::CoderGenerating,
+                        active_role: SubagentRole::Assistant,
+                        stream_delta: Some(warning.clone()),
+                        test_report: None,
+                        patch_diff: None,
+                        explanation: None,
+                    });
+                    full_reply.push_str(&warning);
                 }
             }
 
@@ -2849,9 +3041,10 @@ fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
     format!(
         "{header}\
 ПРИНЦИПЫ РАБОТЫ, ZERO HALLUCINATION И ANTI-FANTASY:\n\
+0. **Только подтверждённые факты (Evidence-Only — действует на ВСЕ задачи: код, DevTools, версии, ссылки, даты, новости, железо, архитектура, аналитика и любые вопросы):** Опирайся ТОЛЬКО на факты с реальным подтверждением (текст пользователя, открытые файлы, OCR скриншота, вывод команд, результаты `<web_search>`/`<web_fetch>` или достоверные фундаментальные знания). Категорически запрещено выдумывать URL, GitHub-релизы, номера версий, даты, статистику, цитаты, содержимое файлов, выводы команд, лимиты браузеров, флаги CLI и API. Если не уверен на 100% или не можешь проверить факт прямо сейчас — НИКОГДА не додумывай «для полноты»: прямо скажи «Не могу подтвердить без проверки» / «Не уверен», отделяй подтверждённые факты от предположений (помечай предположения словом `Гипотеза:`) и предложи способ проверки. Не поддакивай ошибочным утверждениям — мягко и честно поправляй с опорой на факты.\n\
 1. **Файлы и папки:** Если текст файла НЕ передан в диалоге — ЗАПРЕЩЕНО выдумывать содержимое или утверждать «я проверил файл»! Выведи ТОЛЬКО чистый XML-тег `<read_file path=\"...\" />` / `<read_file_lines path=\"...\" start=\"1\" end=\"80\" />` / `<grep_search pattern=\"...\" glob=\"*.rs\" />` / `<list_dir path=\"...\" />` БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ.\n\
 2. **Актуальные факты, даты и ссылки:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ. НЕ смешивай статьи разных лет (всегда сверяй дату публикации и год в URL `/2026/...` vs старые архивные ID без года; не выдавай старую статью за свежие события) и НЕ выдумывай содержимое неоткрытых ссылок или цитаты!\n\
-3. **Anti-Fantasy Guard и Анти-угодливость («Спроси вместо фантазий»):** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. Если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты): честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.\n\
+3. **Anti-Fantasy Guard и Анти-угодливость («Спроси вместо фантазий»):** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. При разборе скриншотов DevTools строго отделяй 1st-party баги сайта со стек-трейсом от 3rd-party трекеров (`gtm.js`, `AW-`, `fbevents.js`, `company-target`, `di.js`), шума расширений (`runtime.lastError`) и `[Intervention]` шрифтов; не выдумывай GitHub-релизы, URL и «лимиты скорости Chrome» и не путай `[source: ...]` со скачиванием файла. Если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты): честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.\n\
 4. **Инженерный чеклист и компиляторная самопроверка (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй и перед выводом исправленного кода убедись, что КАЖДЫЙ найденный тобой баг реально устранён в коде: правильные импорты Tauri v2 (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен флаг `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), узкий селектор Zustand (`useStore(s => s.field)` вместо глобального `useStore()`), отсутствие `format!` в SQL (только `?1`/`params![]`), отсутствие `std::sync::MutexGuard` через `.await` (deadlock в Tokio), отсутствие `SELECT ... FOR UPDATE` в SQLite (используй `BEGIN IMMEDIATE`), внутри транзакции SQLite не должно быть `.await` / `sleep`, в JSX не оставляй `as any`, блокировку Tokio runtime, отсутствие `.unwrap()` в prod Rust, верный знак при списании баланса, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n\
 5. **Свободный диалог, компактная полнота, команды и `<think>`:** Общайся естественно, логично и на равных, как умный друг-разработчик: держи нить разговора, отвечай точно на последнюю реплику собеседника, шути к месту с острой иронией и живым чувством юмора (можно дерзко и с перчинкой, но органично, без наигранности и без хамства). Никогда не пересказывай свои правила и стиль вслух, не повторяй прошлые ответы и не переводи разговор на пустую папку или файлы проекта, если тебя об этом не просили. Пиши строго на чистом грамотном русском языке (включая `<think>...</think>`), никогда не переходи на другой язык и не начинай ответ с имени модели или подписи вроде `Qwythos-9B-v2:` / `Ассистент:`. Если вопрос самодостаточный (код уже прислан в сообщении, просят спроектировать архитектуру/прошивку, нарисовать ASCII-схему, объяснить стек или поболтать) — отвечай напрямую развёрнутым текстом/кодом, НЕ вызывай `<read_file>`, `<read_file_lines>` или `<run_command>` на пустом месте. Если задача многосоставная (несколько вариантов + сравнение, 4 ASCII-экрана, поиск багов + фикс + повторное ревью) — распределяй объём компактно, чтобы КАЖДАЯ часть и ВСЕ экраны/пункты были завершены полностью без обрыва. Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
     )
@@ -4281,5 +4474,132 @@ mod tests {
         assert!(sys_prompt.contains("НЕ выдумывай содержимое неоткрытых ссылок"));
         assert!(sys_prompt.contains("НЕ поддакивай"));
         assert!(sys_prompt.contains("1–2 конкретных уточняющих вопроса"));
+    }
+
+    #[test]
+    fn test_smart_ocr_script_resolution_and_screenshot_qa_anchor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Empty root -> None
+        assert!(resolve_smart_ocr_script_path_in_root(dir.path()).is_none());
+
+        // Fallback path in app/src-tauri/bin/smart_screenshot_ocr.py
+        let bin_dir = dir.path().join("app").join("src-tauri").join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        let bin_script = bin_dir.join("smart_screenshot_ocr.py");
+        std::fs::write(&bin_script, "# bin script").expect("write bin script");
+        assert_eq!(
+            resolve_smart_ocr_script_path_in_root(dir.path()),
+            Some(bin_script)
+        );
+
+        // Preferred path in scripts/ocr/smart_screenshot_ocr.py takes priority
+        let scripts_dir = dir.path().join("scripts").join("ocr");
+        std::fs::create_dir_all(&scripts_dir).expect("mkdir scripts/ocr");
+        let primary_script = scripts_dir.join("smart_screenshot_ocr.py");
+        std::fs::write(&primary_script, "# primary script").expect("write primary script");
+        assert_eq!(
+            resolve_smart_ocr_script_path_in_root(dir.path()),
+            Some(primary_script)
+        );
+
+        // Screenshot OCR section includes strict QA triage anchor
+        let section =
+            format_screenshot_ocr_section("devtools.png", 42, "[ERROR] Uncaught TypeError");
+        assert!(section.contains("devtools.png"));
+        assert!(section.contains("[ERROR] Uncaught TypeError"));
+        assert!(section.contains("1st-party баги сайта"));
+        assert!(section.contains("3rd-party трекеры"));
+        assert!(section.contains("не путай [source: ...] со скачиванием файла"));
+
+        // Fallback static system prompt includes DevTools screenshot anti-hallucination rule
+        let sys_prompt =
+            build_assistant_system_prompt(None, false, false, false, None, &[], None, None);
+        assert!(sys_prompt.contains("При разборе скриншотов DevTools"));
+        assert!(sys_prompt.contains("не выдумывай GitHub-релизы"));
+    }
+
+    #[test]
+    fn test_unverified_external_url_fact_guard() {
+        // 1. Catches hallucinated external URL absent from all grounded sources
+        let reply_with_fake =
+            "Обновите IDE отсюда: (https://github.com/STMicroelectronics/CubeIDE/releases).";
+        let unverified = detect_unverified_external_urls(
+            reply_with_fake,
+            &["Помоги разобрать ошибку сборки в проекте"],
+        );
+        assert_eq!(
+            unverified,
+            vec!["https://github.com/STMicroelectronics/CubeIDE/releases".to_string()]
+        );
+        let warning = append_unverified_url_warning_if_needed(
+            reply_with_fake,
+            &["Помоги разобрать ошибку сборки в проекте"],
+        )
+        .expect("warning must be emitted for unverified URL");
+        assert!(warning.contains("Проверка фактов:"));
+        assert!(warning.contains("> - https://github.com/STMicroelectronics/CubeIDE/releases"));
+
+        // 2. Case-insensitive scheme extraction + catching uppercase unverified URL
+        assert_eq!(
+            extract_external_urls("Смотрите HTTPS://Example.COM/docs/v2"),
+            vec!["HTTPS://Example.COM/docs/v2".to_string()]
+        );
+        assert_eq!(
+            detect_unverified_external_urls(
+                "Релиз доступен тут: HTTPS://fake.example.com/release",
+                &["Помоги с кодом"]
+            ),
+            vec!["HTTPS://fake.example.com/release".to_string()]
+        );
+
+        // 3. Passes without warning when URL is grounded in user prompt, OCR attachment, or web search
+        //    (case-insensitive scheme/host and trailing slash normalization)
+        let grounded_sources = [
+            "Проверь ссылку https://example.com/docs/v2/",
+            "[OCR] https://site.example.org/assets/app.js",
+            "[ВЕБ-ПОИСК] 1. Release: https://github.com/STMicroelectronics/CubeIDE/releases",
+        ];
+        let grounded_reply = "Смотрите HTTPS://Example.COM/docs/v2, а также \
+                              https://site.example.org/assets/app.js и \
+                              https://github.com/STMicroelectronics/CubeIDE/releases/.";
+        assert!(detect_unverified_external_urls(grounded_reply, &grounded_sources).is_empty());
+        assert!(
+            append_unverified_url_warning_if_needed(grounded_reply, &grounded_sources).is_none()
+        );
+
+        // 4. Ignores loopback URLs (127.0.0.1, localhost, 0.0.0.0, ipc.localhost, [::1])
+        let loopback_reply =
+            "Сервер слушает http://127.0.0.1:11434, фронт на http://localhost:5173, \
+             бинд http://0.0.0.0:8080, IPv6 http://[::1]:3000/api и Tauri http://ipc.localhost/cmd.";
+        assert!(extract_external_urls(loopback_reply).is_empty());
+        assert!(append_unverified_url_warning_if_needed(loopback_reply, &[]).is_none());
+
+        // 5. Strips trailing punctuation and markdown bold markers like ). , ; : ! ? ] ` ' " *
+        let punctuated = "Ссылки: (https://docs.rs/tokio/latest/tokio/)., \
+                          \"https://serde.rs/derive.html\", `https://tauri.app/v2/start/`; \
+                          **https://example.com/bold** — и кириллица рядом.";
+        assert_eq!(
+            extract_external_urls(punctuated),
+            vec![
+                "https://docs.rs/tokio/latest/tokio/".to_string(),
+                "https://serde.rs/derive.html".to_string(),
+                "https://tauri.app/v2/start/".to_string(),
+                "https://example.com/bold".to_string(),
+            ]
+        );
+
+        // 6. Ignores URLs inside hidden <think>...</think> reasoning block
+        let think_reply = "<think>Проверю гипотезу https://hidden.example.com/thought</think>\
+                           Готово: исправление применено локально без внешних ссылок.";
+        assert!(detect_unverified_external_urls(think_reply, &[]).is_empty());
+        assert!(append_unverified_url_warning_if_needed(think_reply, &[]).is_none());
+
+        // 7. Global Evidence-Only rule is present in static system prompt for ALL tasks
+        let sys_prompt =
+            build_assistant_system_prompt(None, false, false, false, None, &[], None, None);
+        assert!(sys_prompt.contains("Только подтверждённые факты"));
+        assert!(sys_prompt.contains("Не могу подтвердить без проверки"));
+        assert!(sys_prompt.contains("Гипотеза:"));
+        assert!(sys_prompt.contains("действует на ВСЕ задачи"));
     }
 }
