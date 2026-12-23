@@ -664,7 +664,7 @@ pub fn execute_read_only_tool_calls_with_roots(
                 };
                 match target_res {
                     Ok(abs) if abs.is_dir() => {
-                        let listing = summarize_workspace_files(&abs, 40);
+                        let listing = summarize_directory_tree(&abs, 2, 60);
                         blocks.push(format!(
                             "[СОДЕРЖИМОЕ ПАПКИ `{path}`]: {}",
                             if listing.is_empty() {
@@ -692,6 +692,64 @@ pub fn execute_read_only_tool_calls_with_roots(
 /// Executes read-only filesystem inspection calls (`<read_file>`, `<list_dir>`) inside `project_root`.
 pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCall]) -> String {
     execute_read_only_tool_calls_with_roots(project_root, &[], calls)
+}
+
+/// Formats a concise Russian live-activity status string for the UI chat feed
+/// describing the read-only inspection tools being executed in the current ReAct step.
+pub fn format_read_only_tool_status(calls: &[ReadOnlyToolCall]) -> String {
+    if calls.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = calls
+        .iter()
+        .take(3)
+        .map(|call| match call {
+            ReadOnlyToolCall::ListDir { path } => format!("📂 Читаю папку: {path}"),
+            ReadOnlyToolCall::ReadFile { path } => format!("📄 Читаю файл: {path}"),
+            ReadOnlyToolCall::ReadFileLines {
+                path,
+                start_line,
+                end_line,
+            } => format!("📄 Читаю файл: {path} (строки {start_line}–{end_line})"),
+            ReadOnlyToolCall::GrepSearch { pattern, .. } => {
+                format!("🔍 Ищу по проекту: {pattern}")
+            }
+            ReadOnlyToolCall::WebSearch { query } => format!("🌐 Веб-поиск: {query}"),
+            ReadOnlyToolCall::WebFetch { url } => format!("🌐 Загружаю страницу: {url}"),
+            ReadOnlyToolCall::RunCommand { cmd } => format!("⚡ Выполняю команду: {cmd}"),
+            ReadOnlyToolCall::SshExec { profile, cmd } => format!("🖥️ SSH ({profile}): {cmd}"),
+        })
+        .collect();
+    let joined = parts.join(" • ");
+    if calls.len() > 3 {
+        format!("{joined} (+{})", calls.len() - 3)
+    } else {
+        joined
+    }
+}
+
+/// Returns `true` when `reply` contains visible user-facing text after stripping
+/// `<think>...</think>` blocks, read-only tool XML tags, and horizontal separators (`---`).
+pub fn has_visible_reply_text(reply: &str) -> bool {
+    let mut cleaned = reply.to_string();
+    if let Ok(re_think) = Regex::new(r"(?is)<think>.*?</think>") {
+        cleaned = re_think.replace_all(&cleaned, "").into_owned();
+    }
+    if let Some(last_close) = cleaned.rfind("</think>") {
+        cleaned = cleaned[last_close + "</think>".len()..].to_string();
+    }
+    if let Ok(re_open_think) = Regex::new(r"(?is)<think>.*$") {
+        cleaned = re_open_think.replace_all(&cleaned, "").into_owned();
+    }
+    if let Ok(re_tools) = Regex::new(
+        r"(?is)<(?:read_file|read_file_lines|list_dir|grep_search|web_search|web_fetch|run_command|ssh_exec)\s+[^>]*?/?>",
+    ) {
+        cleaned = re_tools.replace_all(&cleaned, "").into_owned();
+    }
+    cleaned.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.chars().all(|c| c == '-')
+    })
 }
 
 fn should_skip_walk_dir(name: &str) -> bool {
@@ -2299,5 +2357,118 @@ export const x = 42;
                 "expected SECURITY_BLOCKED for {secret_rel}, got: {err}"
             );
         }
+    }
+
+    #[test]
+    fn test_list_dir_returns_nested_depth_2_files_in_single_call() {
+        let proj = tempfile::tempdir().expect("proj");
+        let root = proj.path().join("Идеи и MVP");
+        let sub = root.join("V1 MVP");
+        fs::create_dir_all(&sub).expect("mkdir V1 MVP");
+        fs::write(sub.join("README.md"), "# V1 MVP").expect("write README");
+        fs::create_dir_all(sub.join("Develop")).expect("mkdir Develop");
+        fs::write(sub.join("Develop").join("arch.md"), "# Arch").expect("write arch");
+
+        let calls = vec![ReadOnlyToolCall::ListDir {
+            path: root.to_string_lossy().to_string(),
+        }];
+        let obs = execute_read_only_tool_calls_with_roots(proj.path(), &[], &calls);
+        assert!(
+            obs.contains("V1 MVP/README.md"),
+            "ListDir must include nested depth-1/2 files in one call, got: {obs}"
+        );
+        assert!(
+            obs.contains("V1 MVP/Develop/arch.md"),
+            "ListDir must include depth-2 files in one call, got: {obs}"
+        );
+    }
+
+    #[test]
+    fn test_format_read_only_tool_status_all_variants_and_truncation() {
+        assert_eq!(format_read_only_tool_status(&[]), "");
+
+        let single_dir = format_read_only_tool_status(&[ReadOnlyToolCall::ListDir {
+            path: r"G:\Идеи и MVP".to_string(),
+        }]);
+        assert_eq!(single_dir, r"📂 Читаю папку: G:\Идеи и MVP");
+
+        let single_file = format_read_only_tool_status(&[ReadOnlyToolCall::ReadFile {
+            path: "V1 MVP/README.md".to_string(),
+        }]);
+        assert_eq!(single_file, "📄 Читаю файл: V1 MVP/README.md");
+
+        let lines_and_grep = format_read_only_tool_status(&[
+            ReadOnlyToolCall::ReadFileLines {
+                path: "src/main.rs".to_string(),
+                start_line: 10,
+                end_line: 45,
+            },
+            ReadOnlyToolCall::GrepSearch {
+                pattern: "PipelineStatus".to_string(),
+                glob: Some("*.rs".to_string()),
+            },
+        ]);
+        assert_eq!(
+            lines_and_grep,
+            "📄 Читаю файл: src/main.rs (строки 10–45) • 🔍 Ищу по проекту: PipelineStatus"
+        );
+
+        let five_calls = format_read_only_tool_status(&[
+            ReadOnlyToolCall::WebSearch {
+                query: "rust tauri".to_string(),
+            },
+            ReadOnlyToolCall::WebFetch {
+                url: "https://tauri.app".to_string(),
+            },
+            ReadOnlyToolCall::RunCommand {
+                cmd: "git status".to_string(),
+            },
+            ReadOnlyToolCall::SshExec {
+                profile: "prod".to_string(),
+                cmd: "uptime".to_string(),
+            },
+            ReadOnlyToolCall::ListDir {
+                path: "docs".to_string(),
+            },
+        ]);
+        assert_eq!(
+            five_calls,
+            "🌐 Веб-поиск: rust tauri • 🌐 Загружаю страницу: https://tauri.app • ⚡ Выполняю команду: git status (+2)"
+        );
+
+        let ssh_only = format_read_only_tool_status(&[ReadOnlyToolCall::SshExec {
+            profile: "vps-1".to_string(),
+            cmd: "df -h".to_string(),
+        }]);
+        assert_eq!(ssh_only, "🖥️ SSH (vps-1): df -h");
+    }
+
+    #[test]
+    fn test_has_visible_reply_text_detects_empty_think_and_tool_only_replies() {
+        assert!(!has_visible_reply_text(""));
+        assert!(!has_visible_reply_text("   \n\t  "));
+        assert!(!has_visible_reply_text("---\n   \n-----"));
+        assert!(!has_visible_reply_text(
+            r#"<think>Нужно сначала посмотреть список файлов в папке.</think>
+<list_dir path="G:\Идеи и MVP" />"#
+        ));
+        assert!(!has_visible_reply_text(
+            r#"<think>Проверяю файл</think>
+<read_file path="V1 MVP/README.md" />
+---
+<grep_search pattern="MVP" />"#
+        ));
+        assert!(!has_visible_reply_text(
+            "<think>Оборванное размышление без закрывающего тега"
+        ));
+        assert!(!has_visible_reply_text(
+            "Размышление без открывающего тега</think>\n<list_dir path=\"src\" />"
+        ));
+
+        assert!(has_visible_reply_text(
+            r#"<think>Прочитал папку.</think>
+В папке `G:\Идеи и MVP` находятся проекты V1 MVP и заметки."#
+        ));
+        assert!(has_visible_reply_text("Готово, файлы проанализированы."));
     }
 }

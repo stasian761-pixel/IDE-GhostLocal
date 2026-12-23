@@ -351,4 +351,30 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     expect(screen.getByText('Файл успешно переименован.')).toBeInTheDocument();
     expect(screen.queryByText(/<move_file/)).not.toBeInTheDocument();
   });
+
+  it('renders live agent activity block with activeToolStatus and toolActivityLog when isLoading is true', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'u-live',
+        sessionId: 's-live',
+        role: 'user',
+        content: 'Проанализируй G:\\Идеи и MVP',
+        timestamp: Date.now(),
+      },
+    ];
+    useChatStore.setState({
+      isLoading: true,
+      pipelineStatus: 'coder_generating',
+      activeToolStatus: '📂 Читаю папку: G:\\Идеи и MVP',
+      toolActivityLog: ['📂 Читаю папку: G:\\Идеи и MVP', '📄 Читаю файл: V1 MVP/README.md'],
+    });
+
+    render(<AgentMessagesFeed messages={messages} />);
+
+    const liveActivity = screen.getByTestId('agent-live-activity');
+    expect(liveActivity).toBeInTheDocument();
+    expect(liveActivity).toHaveAttribute('aria-live', 'polite');
+    expect(liveActivity).toHaveTextContent('📂 Читаю папку: G:\\Идеи и MVP');
+    expect(liveActivity).toHaveTextContent('📄 Читаю файл: V1 MVP/README.md');
+  });
 });

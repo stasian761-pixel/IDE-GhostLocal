@@ -833,4 +833,111 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
     startDeferred.resolve('aborted');
     await run1;
   });
+
+  it('tracks activeToolStatus and toolActivityLog from Channel explanation and clears on finish/abort', async () => {
+    const runDeferred = createDeferred<string>();
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === 'cmd_pipeline_start') return runDeferred.promise;
+      return Promise.resolve(true);
+    });
+
+    const runPromise = useChatStore.getState().sendMessage('Посмотри папку G:\\Идеи и MVP');
+    await vi.waitFor(() => expect(lastRegisteredChannel).not.toBeNull());
+    const sid = useChatStore.getState().currentSessionId ?? '';
+
+    expect(useChatStore.getState().activeToolStatus).toBeNull();
+    expect(useChatStore.getState().toolActivityLog).toEqual([]);
+
+    // Step 1: reading directory
+    lastRegisteredChannel?.onmessage({
+      sessionId: sid,
+      currentIteration: 1,
+      status: 'coder_generating',
+      activeRole: 'assistant',
+      streamDelta: null,
+      testReport: null,
+      patchDiff: null,
+      explanation: '📂 Читаю папку: G:\\Идеи и MVP',
+    });
+    expect(useChatStore.getState().activeToolStatus).toBe('📂 Читаю папку: G:\\Идеи и MVP');
+    expect(useChatStore.getState().toolActivityLog).toEqual(['📂 Читаю папку: G:\\Идеи и MVP']);
+
+    // Duplicate explanation should not duplicate log entry
+    lastRegisteredChannel?.onmessage({
+      sessionId: sid,
+      currentIteration: 1,
+      status: 'coder_generating',
+      activeRole: 'assistant',
+      streamDelta: null,
+      testReport: null,
+      patchDiff: null,
+      explanation: '  📂 Читаю папку: G:\\Идеи и MVP  ',
+    });
+    expect(useChatStore.getState().toolActivityLog).toEqual(['📂 Читаю папку: G:\\Идеи и MVP']);
+
+    // Step 2: reading file
+    lastRegisteredChannel?.onmessage({
+      sessionId: sid,
+      currentIteration: 2,
+      status: 'coder_generating',
+      activeRole: 'assistant',
+      streamDelta: null,
+      testReport: null,
+      patchDiff: null,
+      explanation: '📄 Читаю файл: V1 MVP/README.md',
+    });
+    expect(useChatStore.getState().activeToolStatus).toBe('📄 Читаю файл: V1 MVP/README.md');
+    expect(useChatStore.getState().toolActivityLog).toEqual([
+      '📂 Читаю папку: G:\\Идеи и MVP',
+      '📄 Читаю файл: V1 MVP/README.md',
+    ]);
+
+    // Finish: idle clears activeToolStatus but keeps toolActivityLog until next message
+    lastRegisteredChannel?.onmessage({
+      sessionId: sid,
+      currentIteration: 2,
+      status: 'idle',
+      activeRole: 'assistant',
+      streamDelta: 'Готово!',
+      testReport: null,
+      patchDiff: null,
+      explanation: null,
+    });
+    expect(useChatStore.getState().isLoading).toBe(false);
+    expect(useChatStore.getState().activeToolStatus).toBeNull();
+    expect(useChatStore.getState().toolActivityLog).toEqual([
+      '📂 Читаю папку: G:\\Идеи и MVP',
+      '📄 Читаю файл: V1 MVP/README.md',
+    ]);
+
+    runDeferred.resolve('done');
+    await runPromise;
+
+    // Abort clears both activeToolStatus and toolActivityLog
+    const run2Deferred = createDeferred<string>();
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === 'cmd_pipeline_start') return run2Deferred.promise;
+      return Promise.resolve(true);
+    });
+    const run2 = useChatStore.getState().sendMessage('Новый запрос');
+    expect(useChatStore.getState().toolActivityLog).toEqual([]);
+    lastRegisteredChannel?.onmessage({
+      sessionId: useChatStore.getState().currentSessionId ?? '',
+      currentIteration: 1,
+      status: 'coder_generating',
+      activeRole: 'assistant',
+      streamDelta: null,
+      testReport: null,
+      patchDiff: null,
+      explanation: '🔍 Ищу по проекту: MVP',
+    });
+    expect(useChatStore.getState().activeToolStatus).toBe('🔍 Ищу по проекту: MVP');
+
+    await useChatStore.getState().abortPipeline();
+    expect(useChatStore.getState().activeToolStatus).toBeNull();
+    expect(useChatStore.getState().toolActivityLog).toEqual([]);
+
+    run2Deferred.resolve('aborted');
+    await run2;
+  });
 });

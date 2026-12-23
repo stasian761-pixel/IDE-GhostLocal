@@ -10,6 +10,7 @@ import {
   FileCode,
   Folder,
   GitCompare,
+  Loader2,
   Quote,
   Sparkles,
   Terminal,
@@ -171,6 +172,8 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
   const rewindToMessage = useChatStore((state) => state.rewindToMessage);
   const isLoading = useChatStore((state) => state.isLoading);
   const pipelineStatus = useChatStore((state) => state.pipelineStatus);
+  const activeToolStatus = useChatStore((state) => state.activeToolStatus);
+  const toolActivityLog = useChatStore((state) => state.toolActivityLog);
 
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -834,13 +837,40 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
             </div>
           );
         })}
-        {/* Subtle Antigravity-style inline working indicator right below the latest message */}
+        {/* Live agent activity indicator right below the latest message */}
         {(isLoading || pipelineStatus === 'coder_generating') && (
           <output
+            data-testid="agent-live-activity"
             aria-live="polite"
-            className="block py-1 text-xs font-normal text-[#94A3B8] animate-pulse select-none"
+            className="flex flex-col gap-1.5 rounded-lg border border-[#1E293B] bg-[#141B24]/80 px-3 py-2 text-xs text-[#E2E8F0] select-none"
           >
-            Работает...
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-[#5BF0B8] animate-pulse shrink-0" />
+              <Loader2 className="h-3.5 w-3.5 text-[#5BF0B8] animate-spin shrink-0" />
+              <span className="font-medium text-[#E2E8F0] truncate">
+                {activeToolStatus || 'Агент работает...'}
+              </span>
+            </div>
+            {toolActivityLog.length > 1 && (
+              <ul className="ml-4 space-y-0.5 border-l border-[#1E293B] pl-2.5 text-[11px] text-[#94A3B8]">
+                {toolActivityLog.slice(-5).map((step, idx, arr) => {
+                  const isCurrent = idx === arr.length - 1 && step === activeToolStatus;
+                  return (
+                    <li
+                      key={`${idx}-${step}`}
+                      className={`flex items-center gap-1.5 truncate ${
+                        isCurrent ? 'text-[#5BF0B8] font-medium' : 'text-[#94A3B8]'
+                      }`}
+                    >
+                      <span aria-hidden="true" className="shrink-0 text-[#5BF0B8]">
+                        {isCurrent ? '•' : '✓'}
+                      </span>
+                      <span className="truncate">{step}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </output>
         )}
         {/* Floating Selection Popover (Screenshot 2: Quote Ctrl+L | Side Question Ctrl+E) */}

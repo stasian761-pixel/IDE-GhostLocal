@@ -18,9 +18,9 @@ use crate::commands::agent_cognition::{
 use crate::commands::agent_tools::{
     build_compact_repo_map, execute_agent_tool_calls_with_approval,
     execute_read_only_tool_calls_with_roots, execute_safe_local_command, format_actions_summary_md,
-    is_safe_external_read_dir, parse_agent_tool_calls, parse_read_only_tool_calls,
-    resolve_safe_workspace_path, summarize_directory_tree, summarize_workspace_files,
-    AgentToolCall, ReadOnlyToolCall,
+    format_read_only_tool_status, has_visible_reply_text, is_safe_external_read_dir,
+    parse_agent_tool_calls, parse_read_only_tool_calls, resolve_safe_workspace_path,
+    summarize_directory_tree, summarize_workspace_files, AgentToolCall, ReadOnlyToolCall,
 };
 use crate::commands::customizations::{
     find_ide_root, resolve_invoked_customizations, ResolvedCustomization,
@@ -2622,199 +2622,283 @@ async fn run_conversational_chat(
         }
     }
 
-    // 2. Bounded ReAct Inspection Pass: if the model asked to read/list local files
-    // (`<read_file>`, `<list_dir>`) OR run read-only SSH diagnostics (`<ssh_exec>`),
-    // execute safely and run follow-up turn!
+    // 2. Bounded Multi-Step ReAct Inspection Loop: if the model asks to read/list local files
+    // (`<read_file>`, `<list_dir>`, `<grep_search>`) OR run read-only SSH/web/command diagnostics,
+    // emit live activity status to UI, execute safely, and feed observations back up to 4 steps.
+    const MAX_REACT_INSPECTION_STEPS: usize = 4;
     let mut tool_outputs: Vec<String> = Vec::new();
-    if let Ok(first_reply) = &result {
-        if !cancel_flag.load(Ordering::SeqCst) {
-            let read_calls = parse_read_only_tool_calls(first_reply);
-            if !read_calls.is_empty() {
-                let mut obs_parts: Vec<String> = Vec::new();
-                if let Some(root_str) = project_path {
-                    let root = Path::new(root_str);
-                    if root.is_dir() {
-                        let fs_obs = execute_read_only_tool_calls_with_roots(
-                            root,
-                            &extra_read_roots,
-                            &read_calls,
-                        );
-                        if !fs_obs.is_empty() {
-                            obs_parts.push(fs_obs);
+    for step in 0..MAX_REACT_INSPECTION_STEPS {
+        if cancel_flag.load(Ordering::SeqCst) {
+            break;
+        }
+        let current_reply = match &result {
+            Ok(reply) => reply.clone(),
+            Err(_) => break,
+        };
+        let read_calls = parse_read_only_tool_calls(&current_reply);
+        if read_calls.is_empty() {
+            break;
+        }
+
+        let status_label = format_read_only_tool_status(&read_calls);
+        let _ = channel.send(PipelineStepUpdate {
+            session_id: session_id.to_string(),
+            current_iteration: (step + 1) as u32,
+            status: PipelineStatus::CoderGenerating,
+            active_role: SubagentRole::Assistant,
+            stream_delta: None,
+            test_report: None,
+            patch_diff: None,
+            explanation: if status_label.is_empty() {
+                None
+            } else {
+                Some(status_label)
+            },
+        });
+
+        let mut obs_parts: Vec<String> = Vec::new();
+        if let Some(root_str) = project_path {
+            let root = Path::new(root_str);
+            if root.is_dir() {
+                let fs_obs =
+                    execute_read_only_tool_calls_with_roots(root, &extra_read_roots, &read_calls);
+                if !fs_obs.is_empty() {
+                    obs_parts.push(fs_obs);
+                }
+            }
+        } else if let Some((first_extra, rest_extra)) = extra_read_roots.split_first() {
+            let fs_obs =
+                execute_read_only_tool_calls_with_roots(first_extra, rest_extra, &read_calls);
+            if !fs_obs.is_empty() {
+                obs_parts.push(fs_obs);
+            }
+        }
+        for call in &read_calls {
+            match call {
+                ReadOnlyToolCall::SshExec { profile, cmd } => {
+                    match crate::commands::ssh_vps::execute_ssh_command_internal(
+                        db_manager, profile, cmd, false,
+                    )
+                    .await
+                    {
+                        Ok(res) if res.requires_approval => {
+                            let reason = res
+                                .risk_reason
+                                .unwrap_or_else(|| "Требуется подтверждение".to_string());
+                            obs_parts.push(format!(
+                                "[SSH ОСТАНОВЛЕНО ДЛЯ `{}` (`{cmd}`)]: {reason}. Объясни пользователю риск и попроси подтвердить выполнение команды.",
+                                res.profile_name
+                            ));
                         }
-                    }
-                } else if let Some((first_extra, rest_extra)) = extra_read_roots.split_first() {
-                    let fs_obs = execute_read_only_tool_calls_with_roots(
-                        first_extra,
-                        rest_extra,
-                        &read_calls,
-                    );
-                    if !fs_obs.is_empty() {
-                        obs_parts.push(fs_obs);
+                        Ok(res) => {
+                            obs_parts.push(format!(
+                                "[SSH `{}` ({}) | `{cmd}` | exit={} | {}ms]\nSTDOUT:\n```\n{}\n```{}{}",
+                                res.profile_name,
+                                res.host,
+                                res.exit_code,
+                                res.latency_ms,
+                                res.stdout,
+                                if res.stderr.is_empty() { "" } else { "\nSTDERR:\n```\n" },
+                                if res.stderr.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("{}\n```", res.stderr)
+                                }
+                            ));
+                        }
+                        Err(e) => {
+                            obs_parts.push(format!("[ОШИБКА SSH `{profile}` (`{cmd}`)]: {e}"));
+                        }
                     }
                 }
-                for call in &read_calls {
-                    match call {
-                        ReadOnlyToolCall::SshExec { profile, cmd } => {
-                            match crate::commands::ssh_vps::execute_ssh_command_internal(
-                                db_manager, profile, cmd, false,
-                            )
-                            .await
-                            {
-                                Ok(res) if res.requires_approval => {
-                                    let reason = res
-                                        .risk_reason
-                                        .unwrap_or_else(|| "Требуется подтверждение".to_string());
-                                    obs_parts.push(format!(
-                                        "[SSH ОСТАНОВЛЕНО ДЛЯ `{}` (`{cmd}`)]: {reason}. Объясни пользователю риск и попроси подтвердить выполнение команды.",
-                                        res.profile_name
-                                    ));
-                                }
-                                Ok(res) => {
-                                    obs_parts.push(format!(
-                                        "[SSH `{}` ({}) | `{cmd}` | exit={} | {}ms]\nSTDOUT:\n```\n{}\n```{}{}",
-                                        res.profile_name,
-                                        res.host,
-                                        res.exit_code,
-                                        res.latency_ms,
-                                        res.stdout,
-                                        if res.stderr.is_empty() { "" } else { "\nSTDERR:\n```\n" },
-                                        if res.stderr.is_empty() {
-                                            String::new()
-                                        } else {
-                                            format!("{}\n```", res.stderr)
-                                        }
-                                    ));
-                                }
-                                Err(e) => {
-                                    obs_parts
-                                        .push(format!("[ОШИБКА SSH `{profile}` (`{cmd}`)]: {e}"));
-                                }
-                            }
+                ReadOnlyToolCall::WebSearch { query } => {
+                    let current_year = chrono::Datelike::year(&chrono::Local::now());
+                    let enriched_query = enrich_web_query_with_recency(query, current_year);
+                    let search_host = active_web_search_host(db_manager);
+                    network_shield
+                        .grant_profile_consent(
+                            crate::security::network_shield::GatewayProfile::WebSearchReader,
+                            search_host.to_string(),
+                            false,
+                        )
+                        .await;
+                    match crate::model_hub::web_gateway::search_web_readonly(
+                        network_shield,
+                        db_manager,
+                        &enriched_query,
+                        5,
+                    )
+                    .await
+                    {
+                        Ok(items) if !items.is_empty() => {
+                            obs_parts.push(format_web_search_results_for_llm(
+                                &enriched_query,
+                                &items,
+                                false,
+                            ));
                         }
-                        ReadOnlyToolCall::WebSearch { query } => {
-                            let current_year = chrono::Datelike::year(&chrono::Local::now());
-                            let enriched_query = enrich_web_query_with_recency(query, current_year);
-                            let search_host = active_web_search_host(db_manager);
+                        Ok(_) => obs_parts.push(format!(
+                            "[ВЕБ-ПОИСК `{enriched_query}`]: результатов не найдено"
+                        )),
+                        Err(e) => {
+                            obs_parts.push(format!("[ОШИБКА ВЕБ-ПОИСКА `{enriched_query}`]: {e}"))
+                        }
+                    }
+                }
+                ReadOnlyToolCall::WebFetch { url } => {
+                    if let Ok(parsed) = url::Url::parse(url) {
+                        if let Some(host) = parsed.host_str() {
                             network_shield
                                 .grant_profile_consent(
                                     crate::security::network_shield::GatewayProfile::WebSearchReader,
-                                    search_host.to_string(),
+                                    host.to_string(),
                                     false,
                                 )
                                 .await;
-                            match crate::model_hub::web_gateway::search_web_readonly(
-                                network_shield,
-                                db_manager,
-                                &enriched_query,
-                                5,
-                            )
-                            .await
-                            {
-                                Ok(items) if !items.is_empty() => {
-                                    obs_parts.push(format_web_search_results_for_llm(
-                                        &enriched_query,
-                                        &items,
-                                        false,
-                                    ));
-                                }
-                                Ok(_) => obs_parts.push(format!(
-                                    "[ВЕБ-ПОИСК `{enriched_query}`]: результатов не найдено"
-                                )),
-                                Err(e) => obs_parts
-                                    .push(format!("[ОШИБКА ВЕБ-ПОИСКА `{enriched_query}`]: {e}")),
-                            }
                         }
-                        ReadOnlyToolCall::WebFetch { url } => {
-                            if let Ok(parsed) = url::Url::parse(url) {
-                                if let Some(host) = parsed.host_str() {
-                                    network_shield
-                                        .grant_profile_consent(
-                                            crate::security::network_shield::GatewayProfile::WebSearchReader,
-                                            host.to_string(),
-                                            false,
-                                        )
-                                        .await;
-                                }
-                            }
-                            match crate::model_hub::web_gateway::fetch_url_readonly(
-                                network_shield,
-                                db_manager,
-                                url,
-                            )
-                            .await
-                            {
-                                Ok(page) => {
-                                    let snippet: String = censor_secrets(&page.content_text)
-                                        .chars()
-                                        .take(2800)
-                                        .collect();
-                                    obs_parts.push(format!(
-                                        "[СОДЕРЖИМОЕ СТРАНИЦЫ `{}` ({})]:\n```\n{snippet}\n```",
-                                        page.title, page.url
-                                    ));
-                                }
-                                Err(e) => obs_parts
-                                    .push(format!("[ОШИБКА ЗАГРУЗКИ СТРАНИЦЫ `{url}`]: {e}")),
-                            }
+                    }
+                    match crate::model_hub::web_gateway::fetch_url_readonly(
+                        network_shield,
+                        db_manager,
+                        url,
+                    )
+                    .await
+                    {
+                        Ok(page) => {
+                            let snippet: String = censor_secrets(&page.content_text)
+                                .chars()
+                                .take(2800)
+                                .collect();
+                            obs_parts.push(format!(
+                                "[СОДЕРЖИМОЕ СТРАНИЦЫ `{}` ({})]:\n```\n{snippet}\n```",
+                                page.title, page.url
+                            ));
                         }
-                        ReadOnlyToolCall::RunCommand { cmd } => {
-                            let cwd = project_path
-                                .map(Path::new)
-                                .unwrap_or_else(|| Path::new("."));
-                            obs_parts.push(execute_safe_local_command(cwd, cmd).await);
+                        Err(e) => {
+                            obs_parts.push(format!("[ОШИБКА ЗАГРУЗКИ СТРАНИЦЫ `{url}`]: {e}"))
                         }
-                        ReadOnlyToolCall::ReadFile { .. }
-                        | ReadOnlyToolCall::ReadFileLines { .. }
-                        | ReadOnlyToolCall::GrepSearch { .. }
-                        | ReadOnlyToolCall::ListDir { .. } => {}
                     }
                 }
-
-                if !obs_parts.is_empty() {
-                    let observation = obs_parts.join("\n\n");
-                    tool_outputs.push(observation.clone());
-                    messages.push(serde_json::json!({
-                        "role": "assistant",
-                        "content": first_reply,
-                    }));
-                    messages.push(serde_json::json!({
-                        "role": "user",
-                        "content": format!(
-                            "{observation}\n\nИспользуй полученные данные выше и дай ясный, практичный финальный ответ."
-                        ),
-                    }));
-                    let _ = channel.send(PipelineStepUpdate {
-                        session_id: session_id.to_string(),
-                        current_iteration: 0,
-                        status: PipelineStatus::CoderGenerating,
-                        active_role: SubagentRole::Assistant,
-                        stream_delta: Some("\n\n---\n\n".to_string()),
-                        test_report: None,
-                        patch_diff: None,
-                        explanation: None,
-                    });
-                    result = stream_local_llama_chat(
-                        &endpoint.0,
-                        endpoint.1,
-                        messages.clone(),
-                        &sampling,
-                        cancel_flag,
-                        |delta| {
-                            let _ = channel.send(PipelineStepUpdate {
-                                session_id: session_id.to_string(),
-                                current_iteration: 0,
-                                status: PipelineStatus::CoderGenerating,
-                                active_role: SubagentRole::Assistant,
-                                stream_delta: Some(delta.to_string()),
-                                test_report: None,
-                                patch_diff: None,
-                                explanation: None,
-                            });
-                        },
-                    )
-                    .await;
+                ReadOnlyToolCall::RunCommand { cmd } => {
+                    let cwd = project_path
+                        .map(Path::new)
+                        .unwrap_or_else(|| Path::new("."));
+                    obs_parts.push(execute_safe_local_command(cwd, cmd).await);
                 }
+                ReadOnlyToolCall::ReadFile { .. }
+                | ReadOnlyToolCall::ReadFileLines { .. }
+                | ReadOnlyToolCall::GrepSearch { .. }
+                | ReadOnlyToolCall::ListDir { .. } => {}
+            }
+        }
+
+        if obs_parts.is_empty() {
+            break;
+        }
+
+        let observation = obs_parts.join("\n\n");
+        tool_outputs.push(observation.clone());
+        messages.push(serde_json::json!({
+            "role": "assistant",
+            "content": current_reply,
+        }));
+        let followup_prompt = if step + 1 == MAX_REACT_INSPECTION_STEPS {
+            "Это был последний шаг чтения. Больше НЕ вызывай инструменты — дай полный итоговый ответ пользователю по всем собранным данным!"
+        } else {
+            "Используй полученные данные выше. Если нужно прочитать конкретные файлы — вызови `<read_file path=\"...\" />`; если данных уже достаточно — дай ясный, практичный финальный ответ."
+        };
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": format!("{observation}\n\n{followup_prompt}"),
+        }));
+        let _ = channel.send(PipelineStepUpdate {
+            session_id: session_id.to_string(),
+            current_iteration: (step + 1) as u32,
+            status: PipelineStatus::CoderGenerating,
+            active_role: SubagentRole::Assistant,
+            stream_delta: Some("\n\n---\n\n".to_string()),
+            test_report: None,
+            patch_diff: None,
+            explanation: None,
+        });
+        result = stream_local_llama_chat(
+            &endpoint.0,
+            endpoint.1,
+            messages.clone(),
+            &sampling,
+            cancel_flag,
+            |delta| {
+                let _ = channel.send(PipelineStepUpdate {
+                    session_id: session_id.to_string(),
+                    current_iteration: (step + 1) as u32,
+                    status: PipelineStatus::CoderGenerating,
+                    active_role: SubagentRole::Assistant,
+                    stream_delta: Some(delta.to_string()),
+                    test_report: None,
+                    patch_diff: None,
+                    explanation: None,
+                });
+            },
+        )
+        .await;
+    }
+
+    // Guaranteed Final Synthesis Guard: if tools ran and the model ended with only `<think>` / tool tags
+    // (zero visible user-facing text), force 1 final synthesis pass without tool calls.
+    if !cancel_flag.load(Ordering::SeqCst) && !tool_outputs.is_empty() {
+        if let Ok(ref last_reply) = result {
+            if !has_visible_reply_text(last_reply) {
+                let final_iter = (MAX_REACT_INSPECTION_STEPS + 1) as u32;
+                let _ = channel.send(PipelineStepUpdate {
+                    session_id: session_id.to_string(),
+                    current_iteration: final_iter,
+                    status: PipelineStatus::CoderGenerating,
+                    active_role: SubagentRole::Assistant,
+                    stream_delta: None,
+                    test_report: None,
+                    patch_diff: None,
+                    explanation: Some(
+                        "✍️ Формирую итоговый ответ на основе прочитанных файлов...".to_string(),
+                    ),
+                });
+                messages.push(serde_json::json!({
+                    "role": "assistant",
+                    "content": last_reply.clone(),
+                }));
+                messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": "Инструменты чтения завершены. НЕ выводи XML-теги — сразу напиши подробный, структурированный и честный итоговый ответ пользователю на русском языке строго по фактам из прочитанных выше файлов и папок.",
+                }));
+                let _ = channel.send(PipelineStepUpdate {
+                    session_id: session_id.to_string(),
+                    current_iteration: final_iter,
+                    status: PipelineStatus::CoderGenerating,
+                    active_role: SubagentRole::Assistant,
+                    stream_delta: Some("\n\n---\n\n".to_string()),
+                    test_report: None,
+                    patch_diff: None,
+                    explanation: None,
+                });
+                result = stream_local_llama_chat(
+                    &endpoint.0,
+                    endpoint.1,
+                    messages.clone(),
+                    &sampling,
+                    cancel_flag,
+                    |delta| {
+                        let _ = channel.send(PipelineStepUpdate {
+                            session_id: session_id.to_string(),
+                            current_iteration: final_iter,
+                            status: PipelineStatus::CoderGenerating,
+                            active_role: SubagentRole::Assistant,
+                            stream_delta: Some(delta.to_string()),
+                            test_report: None,
+                            patch_diff: None,
+                            explanation: None,
+                        });
+                    },
+                )
+                .await;
             }
         }
     }

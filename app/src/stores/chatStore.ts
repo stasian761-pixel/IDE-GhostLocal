@@ -106,6 +106,8 @@ export interface ChatState {
   activeQuotes: QuoteReference[];
   attachedContext: ContextAttachment[];
   queuedMessages: QueuedMessage[];
+  activeToolStatus: string | null;
+  toolActivityLog: string[];
   isLoading: boolean;
   error: string | null;
 
@@ -166,6 +168,8 @@ const initialState = {
   activeQuotes: [],
   attachedContext: [],
   queuedMessages: [] as QueuedMessage[],
+  activeToolStatus: null as string | null,
+  toolActivityLog: [] as string[],
   isLoading: false,
   error: null,
 };
@@ -717,6 +721,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         isLoading: true,
         error: null,
         activeTestReport: null,
+        activeToolStatus: null,
+        toolActivityLog: [],
       }));
 
       try {
@@ -766,14 +772,27 @@ export const useChatStore = create<ChatState>((set, get) => {
               }
             }
 
+            const nextIsLoading =
+              update.status === 'coder_generating' || update.status === 'reviewer_verifying';
+            const trimmedExplanation = update.explanation?.trim() || null;
+            const nextToolActivityLog =
+              trimmedExplanation &&
+              state.toolActivityLog[state.toolActivityLog.length - 1] !== trimmedExplanation
+                ? [...state.toolActivityLog, trimmedExplanation]
+                : state.toolActivityLog;
+            const nextActiveToolStatus = nextIsLoading
+              ? (trimmedExplanation ?? state.activeToolStatus)
+              : null;
+
             return {
               messages: updatedMessages,
               pipelineStatus: update.status,
               currentIteration: update.currentIteration,
               activeTestReport: update.testReport ?? state.activeTestReport,
               lastPassedPatch: update.patchDiff ?? state.lastPassedPatch,
-              isLoading:
-                update.status === 'coder_generating' || update.status === 'reviewer_verifying',
+              activeToolStatus: nextActiveToolStatus,
+              toolActivityLog: nextToolActivityLog,
+              isLoading: nextIsLoading,
             };
           });
         };
@@ -800,7 +819,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
 
         if (get().isLoading) {
-          set({ isLoading: false });
+          set({ isLoading: false, activeToolStatus: null });
         }
         get().syncCurrentSession();
         drainNextQueuedMessage();
@@ -809,6 +828,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         const message = err instanceof Error ? err.message : String(err);
         set((state) => ({
           isLoading: false,
+          activeToolStatus: null,
           error: message,
           pipelineStatus: 'idle',
           messages: [
@@ -911,6 +931,8 @@ export const useChatStore = create<ChatState>((set, get) => {
       set({
         isLoading: false,
         pipelineStatus: 'aborted',
+        activeToolStatus: null,
+        toolActivityLog: [],
       });
     },
 
@@ -1169,6 +1191,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         activeQuotes: [],
         attachedContext: [],
         queuedMessages: [],
+        activeToolStatus: null,
+        toolActivityLog: [],
         error: null,
         isLoading: false,
       });
@@ -1191,6 +1215,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         activeQuotes: [],
         attachedContext: [],
         queuedMessages: [],
+        activeToolStatus: null,
+        toolActivityLog: [],
         error: null,
         isLoading: false,
       });
@@ -1219,6 +1245,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           activeQuotes: [],
           attachedContext: [],
           queuedMessages: [],
+          activeToolStatus: null,
+          toolActivityLog: [],
           isLoading: false,
         });
       } else {
@@ -1240,6 +1268,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         activeQuotes: [],
         attachedContext: [],
         queuedMessages: [],
+        activeToolStatus: null,
+        toolActivityLog: [],
         error: null,
         isLoading: false,
       });
@@ -1247,7 +1277,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     reset: () => {
       activeRunSeq += 1;
-      set({ ...initialState, queuedMessages: [] });
+      set({ ...initialState, queuedMessages: [], activeToolStatus: null, toolActivityLog: [] });
     },
   };
 });

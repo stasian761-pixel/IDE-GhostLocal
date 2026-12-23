@@ -43,7 +43,7 @@ describe('AgentSidebarContainer Component (TASK-015 / FEAT-SCR02-008)', () => {
 
     const { rerender } = render(<AgentSidebarContainer />);
 
-    expect(screen.getByRole('status')).toHaveTextContent('Работает...');
+    expect(screen.getByRole('status')).toHaveTextContent('Агент работает...');
 
     useChatStore.setState({
       pipelineStatus: 'reviewer_verifying',
