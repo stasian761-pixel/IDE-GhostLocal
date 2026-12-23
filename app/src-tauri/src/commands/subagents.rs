@@ -16,9 +16,11 @@ use crate::commands::agent_cognition::{
     build_working_memory_anchor, collect_adaptive_memory_context, recover_layout_typo,
 };
 use crate::commands::agent_tools::{
-    build_compact_repo_map, execute_agent_tool_calls_with_approval, execute_read_only_tool_calls,
-    execute_safe_local_command, format_actions_summary_md, parse_agent_tool_calls,
-    parse_read_only_tool_calls, summarize_workspace_files, ReadOnlyToolCall,
+    build_compact_repo_map, execute_agent_tool_calls_with_approval,
+    execute_read_only_tool_calls_with_roots, execute_safe_local_command, format_actions_summary_md,
+    is_safe_external_read_dir, parse_agent_tool_calls, parse_read_only_tool_calls,
+    resolve_safe_workspace_path, summarize_directory_tree, summarize_workspace_files,
+    AgentToolCall, ReadOnlyToolCall,
 };
 use crate::commands::customizations::{
     find_ide_root, resolve_invoked_customizations, ResolvedCustomization,
@@ -1933,7 +1935,7 @@ pub fn build_attached_context_block(context_files: &[String]) -> Option<String> 
                 }
             }
         } else if path.is_dir() {
-            let listing = summarize_workspace_files(path, 40);
+            let listing = summarize_directory_tree(path, 3, 80);
             let text = if listing.is_empty() {
                 "(папка пуста)".to_string()
             } else {
@@ -1943,51 +1945,27 @@ pub fn build_attached_context_block(context_files: &[String]) -> Option<String> 
             let mut dir_block = format!(
                 "--- Вложение (папка `{display_name}`, путь `{trimmed}`) ---\nСодержимое: {text}"
             );
-            // Also preview up to 3 readable text/code/markdown files inside the attached folder
-            if let Ok(entries) = std::fs::read_dir(path) {
-                let mut previewed = 0usize;
-                for entry in entries.flatten() {
-                    if previewed >= 3 || total_chars >= MAX_TOTAL_CHARS {
+            // Preview up to 4 readable text/code/markdown files (root first, then nested up to depth 2)
+            let preview_files = collect_previewable_files(path, 2, 4);
+            for ep in preview_files {
+                if total_chars >= MAX_TOTAL_CHARS {
+                    break;
+                }
+                if let Ok(raw_f) = std::fs::read_to_string(&ep) {
+                    let safe = censor_secrets(&raw_f);
+                    let rem = MAX_TOTAL_CHARS.saturating_sub(total_chars);
+                    let cap = 1000usize.min(rem);
+                    if cap == 0 {
                         break;
                     }
-                    let ep = entry.path();
-                    if !ep.is_file() {
-                        continue;
-                    }
-                    let ext = ep
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let is_text = matches!(
-                        ext.as_str(),
-                        "md" | "txt"
-                            | "ts"
-                            | "tsx"
-                            | "js"
-                            | "jsx"
-                            | "rs"
-                            | "py"
-                            | "json"
-                            | "toml"
-                            | "yaml"
-                            | "yml"
-                            | "css"
-                            | "html"
-                    );
-                    if !is_text {
-                        continue;
-                    }
-                    if let Ok(raw_f) = std::fs::read_to_string(&ep) {
-                        let safe = censor_secrets(&raw_f);
-                        let rem = MAX_TOTAL_CHARS.saturating_sub(total_chars);
-                        let cap = 1000usize.min(rem);
-                        let snippet: String = safe.chars().take(cap).collect();
-                        total_chars += snippet.chars().count();
-                        let fname = entry.file_name().to_string_lossy().to_string();
-                        dir_block.push_str(&format!("\nФайл `{fname}`:\n```\n{snippet}\n```"));
-                        previewed += 1;
-                    }
+                    let snippet: String = safe.chars().take(cap).collect();
+                    total_chars += snippet.chars().count();
+                    let rel_name = ep
+                        .strip_prefix(path)
+                        .unwrap_or(&ep)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    dir_block.push_str(&format!("\nФайл `{rel_name}`:\n```\n{snippet}\n```"));
                 }
             }
             sections.push(dir_block);
@@ -2006,6 +1984,259 @@ pub fn build_attached_context_block(context_files: &[String]) -> Option<String> 
         "[ПРИКРЕПЛЁННЫЕ ФАЙЛЫ КОНТЕКСТА ОТ ПОЛЬЗОВАТЕЛЯ (УЖЕ ПРОЧИТАНЫ С ДИСКА — ОБЯЗАТЕЛЬНО ИСПОЛЬЗУЙ ИХ СОДЕРЖИМОЕ!)]\n{}",
         sections.join("\n\n")
     ))
+}
+
+fn is_previewable_text_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "md" | "txt"
+            | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "rs"
+            | "py"
+            | "json"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "css"
+            | "html"
+    )
+}
+
+fn collect_previewable_files(root: &Path, max_depth: usize, max_files: usize) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut queue: std::collections::VecDeque<(PathBuf, usize)> = std::collections::VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0));
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if out.len() >= max_files {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files = Vec::new();
+        let mut subdirs = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "dist")
+            {
+                continue;
+            }
+            let p = entry.path();
+            if p.is_file() {
+                if is_previewable_text_file(&p) {
+                    files.push(p);
+                }
+            } else if p.is_dir() && depth < max_depth {
+                subdirs.push(p);
+            }
+        }
+        files.sort();
+        subdirs.sort();
+        for f in files {
+            if out.len() >= max_files {
+                break;
+            }
+            out.push(f);
+        }
+        for sd in subdirs {
+            queue.push_back((sd, depth + 1));
+        }
+    }
+    out
+}
+
+fn normalize_dir_key(path: &Path) -> String {
+    let norm = path
+        .to_string_lossy()
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    let unprefixed = norm.strip_prefix("//?/").unwrap_or(&norm);
+    if cfg!(target_os = "windows") {
+        unprefixed.to_lowercase()
+    } else {
+        unprefixed.to_string()
+    }
+}
+
+fn try_resolve_existing_dir_prefix(raw_candidate: &str) -> Option<PathBuf> {
+    let mut cur = raw_candidate
+        .trim()
+        .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '`', '\'', '"']);
+    while cur.len() >= 3 {
+        let p = Path::new(cur);
+        if is_safe_external_read_dir(p) {
+            return Some(p.to_path_buf());
+        }
+        match cur.rfind(|c: char| c.is_whitespace() || matches!(c, '—' | '–' | '(' | '[')) {
+            Some(idx) if idx >= 3 => {
+                cur = cur[..idx]
+                    .trim_end()
+                    .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '`', '\'', '"']);
+            }
+            _ => break,
+        }
+    }
+    None
+}
+
+static QUOTED_WIN_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"[`'"]([A-Za-z]:[\\/][^`'"<>\r\n*?|\t]+)[`'"]"#).ok());
+static BARE_WIN_PATH_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"([A-Za-z]:[\\/][^\r\n<>"'`*?|\t,;()]+)"#).ok());
+
+/// Collects valid, safe extra read-only folder roots from currently attached `context_files`
+/// and recent `history` messages (e.g. `G:\Идеи и MVP\V1 MVP`), excluding `project_root`
+/// and blocking system/secret directories.
+pub fn collect_extra_read_roots(
+    context_files: &[String],
+    history: &[ChatHistoryMessage],
+    project_root: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    if let Some(proj) = project_root {
+        seen.insert(normalize_dir_key(proj));
+    }
+
+    let mut push_dir = |candidate: PathBuf| {
+        if roots.len() >= 8 {
+            return;
+        }
+        if !is_safe_external_read_dir(&candidate) {
+            return;
+        }
+        let key = normalize_dir_key(&candidate);
+        if seen.insert(key) {
+            roots.push(candidate);
+        }
+    };
+
+    for raw in context_files {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = Path::new(trimmed);
+        if p.is_dir() {
+            push_dir(p.to_path_buf());
+        }
+    }
+
+    let start = history.len().saturating_sub(12);
+    for msg in history[start..].iter().rev() {
+        if let Some(re) = QUOTED_WIN_PATH_RE.as_ref() {
+            for cap in re.captures_iter(&msg.content) {
+                if let Some(m) = cap.get(1) {
+                    if let Some(dir) = try_resolve_existing_dir_prefix(m.as_str()) {
+                        push_dir(dir);
+                    }
+                }
+            }
+        }
+        if let Some(re) = BARE_WIN_PATH_RE.as_ref() {
+            for cap in re.captures_iter(&msg.content) {
+                if let Some(m) = cap.get(1) {
+                    if let Some(dir) = try_resolve_existing_dir_prefix(m.as_str()) {
+                        push_dir(dir);
+                    }
+                }
+            }
+        }
+    }
+
+    roots
+}
+
+fn is_absolute_path_str(raw: &str) -> bool {
+    let norm = raw.trim().replace('\\', "/");
+    let unprefixed = norm.strip_prefix("//?/").unwrap_or(&norm);
+    unprefixed.starts_with('/')
+        || (unprefixed.len() >= 3
+            && unprefixed.as_bytes()[0].is_ascii_alphabetic()
+            && unprefixed.as_bytes()[1] == b':'
+            && unprefixed.as_bytes()[2] == b'/')
+}
+
+fn extract_windows_drive_prefix(norm_lower: &str) -> Option<String> {
+    let bytes = norm_lower.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        Some(format!("{}:/", bytes[0] as char))
+    } else {
+        None
+    }
+}
+
+/// Safely reanchors a stale absolute write path (from a previously attached/opened folder in chat history)
+/// back to a relative path inside the active `project_root` when the user did NOT mention the stale folder.
+/// Arbitrary external paths (e.g. `C:\Windows\evil.txt`) and `..` traversal paths are NEVER reanchored.
+pub fn reanchor_stale_attached_write_path(
+    raw_path: &str,
+    project_root: &Path,
+    user_prompt: &str,
+    stale_dirs: &[PathBuf],
+) -> String {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || !is_absolute_path_str(trimmed)
+    {
+        return raw_path.to_string();
+    }
+    if resolve_safe_workspace_path(project_root, trimmed).is_ok() {
+        return raw_path.to_string();
+    }
+
+    let proj_key = normalize_dir_key(project_root);
+    let proj_drive = extract_windows_drive_prefix(&proj_key);
+    let prompt_norm = user_prompt.replace('\\', "/").to_lowercase();
+
+    for stale_dir in stale_dirs {
+        let stale_key = normalize_dir_key(stale_dir);
+        if stale_key.is_empty() || stale_key == proj_key {
+            continue;
+        }
+        let Ok(resolved_in_stale) = resolve_safe_workspace_path(stale_dir, trimmed) else {
+            continue;
+        };
+        let Ok(rel) = resolved_in_stale.strip_prefix(stale_dir) else {
+            continue;
+        };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str.is_empty() {
+            continue;
+        }
+
+        // If user explicitly mentioned the stale folder path or its distinct drive in the current prompt,
+        // do NOT silently reanchor it.
+        if prompt_norm.contains(&stale_key) {
+            return raw_path.to_string();
+        }
+        if let Some(stale_drive) = extract_windows_drive_prefix(&stale_key) {
+            if proj_drive.as_deref() != Some(stale_drive.as_str())
+                && prompt_norm.contains(&stale_drive)
+            {
+                return raw_path.to_string();
+            }
+        }
+        return rel_str;
+    }
+
+    raw_path.to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2078,6 +2309,8 @@ async fn run_conversational_chat(
         None
     };
     let attached_context = build_attached_context_block(context_files);
+    let extra_read_roots =
+        collect_extra_read_roots(context_files, history, project_path.map(Path::new));
     let rag_context = if include_workspace_now {
         crate::commands::indexer::query_rag_context_for_chat(db_manager, &effective_prompt, 3)
     } else {
@@ -2401,10 +2634,23 @@ async fn run_conversational_chat(
                 if let Some(root_str) = project_path {
                     let root = Path::new(root_str);
                     if root.is_dir() {
-                        let fs_obs = execute_read_only_tool_calls(root, &read_calls);
+                        let fs_obs = execute_read_only_tool_calls_with_roots(
+                            root,
+                            &extra_read_roots,
+                            &read_calls,
+                        );
                         if !fs_obs.is_empty() {
                             obs_parts.push(fs_obs);
                         }
+                    }
+                } else if let Some((first_extra, rest_extra)) = extra_read_roots.split_first() {
+                    let fs_obs = execute_read_only_tool_calls_with_roots(
+                        first_extra,
+                        rest_extra,
+                        &read_calls,
+                    );
+                    if !fs_obs.is_empty() {
+                        obs_parts.push(fs_obs);
                     }
                 }
                 for call in &read_calls {
@@ -2625,6 +2871,21 @@ async fn run_conversational_chat(
                         }
 
                         if !calls.is_empty() {
+                            for call in &mut calls {
+                                match call {
+                                    AgentToolCall::WriteFile { path, .. }
+                                    | AgentToolCall::EditFile { path, .. }
+                                    | AgentToolCall::CreateDir { path } => {
+                                        *path = reanchor_stale_attached_write_path(
+                                            path,
+                                            root,
+                                            &effective_prompt,
+                                            &extra_read_roots,
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
                             let (results, snapshot_rel) = execute_agent_tool_calls_with_approval(
                                 root,
                                 &calls,
@@ -3099,6 +3360,11 @@ fn build_dynamic_context_suffix(
         .unwrap_or_else(|| "Проект пока не открыт.".to_string());
 
     let mut suffix = format!("Среда: дата {today}; LocalGhost IDE.\n{workspace_info}");
+    if let Some(root) = project_path.map(str::trim).filter(|s| !s.is_empty()) {
+        suffix.push_str(&format!(
+            "\nАКТИВНАЯ ПАПКА ПРОЕКТА СЕЙЧАС: {root}. Все <write_file>/<edit_file>/<create_dir> выполняй строго относительным путём внутри этой папки (например path=\"Readme.md\"), НЕ подставляй старые абсолютные пути из прошлых сообщений!"
+        ));
+    }
     if let Some(mem) = adaptive_memory.map(str::trim).filter(|s| !s.is_empty()) {
         suffix.push_str("\n\n");
         suffix.push_str(mem);
@@ -4601,5 +4867,142 @@ mod tests {
         assert!(sys_prompt.contains("Не могу подтвердить без проверки"));
         assert!(sys_prompt.contains("Гипотеза:"));
         assert!(sys_prompt.contains("действует на ВСЕ задачи"));
+    }
+
+    #[test]
+    fn test_build_attached_context_block_cyrillic_folder_shows_nested_tree_and_previews() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let cyrillic_dir = base.path().join("Идеи и MVP").join("V1 MVP");
+        std::fs::create_dir_all(cyrillic_dir.join("Develop")).expect("mkdir Develop");
+        std::fs::create_dir_all(cyrillic_dir.join("Screens")).expect("mkdir Screens");
+        std::fs::create_dir_all(cyrillic_dir.join(".git")).expect("mkdir .git");
+
+        std::fs::write(cyrillic_dir.join("README.md"), "# Обзор MVP").expect("write README");
+        std::fs::write(
+            cyrillic_dir.join("Develop").join("arch.md"),
+            "# Архитектура ядра",
+        )
+        .expect("write arch");
+        std::fs::write(cyrillic_dir.join("Screens").join("s1.md"), "# Экран SCR-01")
+            .expect("write s1");
+        std::fs::write(cyrillic_dir.join(".git").join("HEAD"), "ref: main").expect("write git");
+
+        let attached = build_attached_context_block(&[cyrillic_dir.to_string_lossy().to_string()])
+            .expect("attached block must be built");
+
+        assert!(attached.contains("Develop/arch.md"), "got: {attached}");
+        assert!(attached.contains("Screens/s1.md"), "got: {attached}");
+        assert!(attached.contains("# Обзор MVP"), "got: {attached}");
+        assert!(attached.contains("# Архитектура ядра"), "got: {attached}");
+        assert!(attached.contains("# Экран SCR-01"), "got: {attached}");
+        assert!(!attached.contains(".git"), "got: {attached}");
+    }
+
+    #[test]
+    fn test_reanchor_stale_attached_write_path_and_extra_roots_and_active_dir_suffix() {
+        let active_root = Path::new(r"K:\test-git");
+        let stale_dirs = vec![PathBuf::from(r"G:\Идеи и MVP\V1 MVP")];
+
+        // 1. Stale absolute path from previously attached Cyrillic folder is reanchored to relative path
+        assert_eq!(
+            reanchor_stale_attached_write_path(
+                r"G:\Идеи и MVP\V1 MVP\Readme.md",
+                active_root,
+                "Создай файл Readme.md",
+                &stale_dirs,
+            ),
+            "Readme.md"
+        );
+        // Case-insensitive Cyrillic nested path
+        assert_eq!(
+            reanchor_stale_attached_write_path(
+                r"g:/идеи и mvp/v1 mvp/docs/plan.md",
+                active_root,
+                "Создай файл plan.md",
+                &stale_dirs,
+            ),
+            "docs/plan.md"
+        );
+
+        // 2. Arbitrary external paths (not in stale_dirs) are NEVER reanchored
+        assert_eq!(
+            reanchor_stale_attached_write_path(
+                r"C:\Windows\evil.txt",
+                active_root,
+                "Создай файл evil.txt",
+                &stale_dirs,
+            ),
+            r"C:\Windows\evil.txt"
+        );
+
+        // 3. Traversal paths with `..` are NEVER reanchored
+        assert_eq!(
+            reanchor_stale_attached_write_path(
+                r"G:\Идеи и MVP\V1 MVP\..\secret.txt",
+                active_root,
+                "Создай файл secret.txt",
+                &stale_dirs,
+            ),
+            r"G:\Идеи и MVP\V1 MVP\..\secret.txt"
+        );
+
+        // 4. If user explicitly mentioned the stale folder/drive in prompt, do NOT reanchor
+        assert_eq!(
+            reanchor_stale_attached_write_path(
+                r"G:\Идеи и MVP\V1 MVP\Readme.md",
+                active_root,
+                r"Создай файл в G:\Идеи и MVP\V1 MVP\Readme.md",
+                &stale_dirs,
+            ),
+            r"G:\Идеи и MVP\V1 MVP\Readme.md"
+        );
+
+        // 5. Already-relative or active-project paths remain untouched
+        assert_eq!(
+            reanchor_stale_attached_write_path(
+                "Readme.md",
+                active_root,
+                "Создай файл Readme.md",
+                &stale_dirs,
+            ),
+            "Readme.md"
+        );
+
+        // 6. collect_extra_read_roots extracts real Cyrillic folder from history and skips C:\Windows
+        let proj = tempfile::tempdir().expect("proj");
+        let attached_base = tempfile::tempdir().expect("attached_base");
+        let attached_cyr = attached_base.path().join("Идеи и MVP").join("V1 MVP");
+        std::fs::create_dir_all(&attached_cyr).expect("mkdir cyr");
+        let history = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: format!(
+                    "Посмотри папку `{}` и не трогай C:\\Windows",
+                    attached_cyr.display()
+                ),
+            },
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: r"На диске C:\ лежит файл".to_string(),
+            },
+        ];
+        let extra = collect_extra_read_roots(&[], &history, Some(proj.path()));
+        assert!(extra.contains(&attached_cyr), "got: {extra:?}");
+        assert!(
+            !extra
+                .iter()
+                .any(|p| p.to_string_lossy().to_lowercase().contains("windows")),
+            "got: {extra:?}"
+        );
+        assert!(
+            !extra.iter().any(|p| p.parent().is_none()),
+            "drive root must never be added to extra_read_roots: {extra:?}"
+        );
+
+        // 7. build_dynamic_context_suffix explicitly states active project directory rule
+        let suffix = build_dynamic_context_suffix(Some(r"K:\test-git"), None, &[], None);
+        assert!(suffix.contains(r"АКТИВНАЯ ПАПКА ПРОЕКТА СЕЙЧАС: K:\test-git"));
+        assert!(suffix.contains("строго относительным путём"));
+        assert!(suffix.contains("НЕ подставляй старые абсолютные пути"));
     }
 }

@@ -174,6 +174,71 @@ pub fn summarize_workspace_files(project_root: &Path, max_entries: usize) -> Str
     names.join(", ")
 }
 
+fn collect_directory_tree_entries(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    max_entries: usize,
+    out: &mut Vec<String>,
+) {
+    if depth > max_depth || out.len() >= max_entries {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<(String, PathBuf, bool)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || should_skip_walk_dir(&name) {
+                return None;
+            }
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            Some((name, entry.path(), is_dir))
+        })
+        .collect();
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (_name, path, is_dir) in children {
+        if out.len() >= max_entries {
+            break;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_dir {
+            if depth < max_depth {
+                let before = out.len();
+                collect_directory_tree_entries(root, &path, depth + 1, max_depth, max_entries, out);
+                if out.len() == before && out.len() < max_entries {
+                    out.push(format!("{rel}/"));
+                }
+            } else {
+                out.push(format!("{rel}/"));
+            }
+        } else {
+            out.push(rel);
+        }
+    }
+}
+
+/// Recursively builds a sorted comma-separated tree of relative paths up to `max_depth`
+/// (skipping `.git`, `node_modules`, `target`, and hidden dot-entries) so the agent sees nested files.
+pub fn summarize_directory_tree(root: &Path, max_depth: usize, max_entries: usize) -> String {
+    if max_entries == 0 || !root.is_dir() {
+        return String::new();
+    }
+    let mut out = Vec::new();
+    collect_directory_tree_entries(root, root, 0, max_depth, max_entries, &mut out);
+    out.sort();
+    out.truncate(max_entries);
+    out.join(", ")
+}
+
 /// Read-only inspection tool calls emitted by the local LLM during ReAct reasoning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadOnlyToolCall {
@@ -322,6 +387,51 @@ pub fn parse_read_only_tool_calls(response_text: &str) -> Vec<ReadOnlyToolCall> 
     calls
 }
 
+const FORBIDDEN_READ_SEGMENTS: &[&str] = &[
+    "c:/windows",
+    "c:/program files",
+    "c:/programdata",
+    "/.ssh",
+    "/.gnupg",
+    "/.aws",
+    "/appdata/local/google",
+    "/appdata/roaming/mozilla",
+    "/.env",
+    "/.git",
+    "id_rsa",
+    "id_ed25519",
+    ".pem",
+    ".key",
+];
+
+fn has_forbidden_read_segment(normalized_slash_path: &str) -> bool {
+    let lower = normalized_slash_path.to_lowercase();
+    FORBIDDEN_READ_SEGMENTS.iter().any(|s| lower.contains(s))
+}
+
+/// Returns `true` when `path` is a safe non-system, non-secret local directory for read-only access.
+/// Strictly blocks filesystem/drive roots (e.g. `C:\`, `D:\`, `/`).
+pub fn is_safe_external_read_dir(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return false;
+    }
+    let norm = path
+        .to_string_lossy()
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    let unprefixed = norm.strip_prefix("//?/").unwrap_or(&norm);
+    if unprefixed.len() <= 2
+        || unprefixed.contains('\0')
+        || unprefixed.contains("..")
+        || has_forbidden_read_segment(unprefixed)
+    {
+        return false;
+    }
+    path.is_dir()
+}
+
 /// Resolves a path for READ-ONLY inspection:
 /// 1) Inside `project_root` via `resolve_safe_workspace_path`, OR
 /// 2) Explicit external local file/folder path (strictly blocking system & secret directories!).
@@ -344,28 +454,43 @@ pub fn resolve_safe_read_path(project_root: &Path, raw_path: &str) -> Result<Pat
             "PATH_TRAVERSAL_BLOCKED: выход за пределы проекта запрещён ('{raw_path}')"
         ));
     }
-    let lower = trimmed.to_ascii_lowercase();
-    const FORBIDDEN_READ_SEGMENTS: &[&str] = &[
-        "c:/windows",
-        "c:/program files",
-        "c:/programdata",
-        "/.ssh",
-        "/.gnupg",
-        "/.aws",
-        "/appdata/local/google",
-        "/appdata/roaming/mozilla",
-        "/.env",
-        "id_rsa",
-        "id_ed25519",
-        ".pem",
-        ".key",
-    ];
-    if FORBIDDEN_READ_SEGMENTS.iter().any(|s| lower.contains(s)) {
+    if has_forbidden_read_segment(&trimmed) {
         return Err(format!(
             "SECURITY_BLOCKED: чтение системных или секретных файлов запрещено ('{raw_path}')"
         ));
     }
     Ok(PathBuf::from(raw_path.trim()))
+}
+
+/// Resolves a path for READ-ONLY inspection across `project_root` and attached `extra_read_roots`:
+/// 1) Tries `resolve_safe_workspace_path(project_root, raw_path)` — returns it if it exists.
+/// 2) Tries each root in `extra_read_roots` — returns the first match that exists on disk.
+/// 3) Falls back to `resolve_safe_read_path(project_root, raw_path)`.
+pub fn resolve_safe_read_path_with_roots(
+    project_root: &Path,
+    extra_read_roots: &[PathBuf],
+    raw_path: &str,
+) -> Result<PathBuf, String> {
+    if let Ok(inside) = resolve_safe_workspace_path(project_root, raw_path) {
+        if inside.exists() {
+            return Ok(inside);
+        }
+    }
+    for extra_root in extra_read_roots {
+        if let Ok(inside_extra) = resolve_safe_workspace_path(extra_root, raw_path) {
+            let norm = inside_extra.to_string_lossy().replace('\\', "/");
+            let unprefixed = norm.strip_prefix("//?/").unwrap_or(&norm);
+            if has_forbidden_read_segment(unprefixed) {
+                return Err(format!(
+                    "SECURITY_BLOCKED: чтение системных или секретных файлов запрещено ('{raw_path}')"
+                ));
+            }
+            if inside_extra.exists() {
+                return Ok(inside_extra);
+            }
+        }
+    }
+    resolve_safe_read_path(project_root, raw_path)
 }
 
 /// Classifies whether a local shell command is safe to execute autonomously in `project_root`.
@@ -455,13 +580,18 @@ pub async fn execute_safe_local_command(project_root: &Path, raw_cmd: &str) -> S
     }
 }
 
-/// Executes read-only filesystem inspection calls (`<read_file>`, `<list_dir>`).
-pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCall]) -> String {
+/// Executes read-only filesystem inspection calls (`<read_file>`, `<read_file_lines>`,
+/// `<list_dir>`, `<grep_search>`) across `project_root` and attached `extra_read_roots`.
+pub fn execute_read_only_tool_calls_with_roots(
+    project_root: &Path,
+    extra_read_roots: &[PathBuf],
+    calls: &[ReadOnlyToolCall],
+) -> String {
     let mut blocks = Vec::new();
     for call in calls {
         match call {
             ReadOnlyToolCall::ReadFile { path } => {
-                match resolve_safe_read_path(project_root, path) {
+                match resolve_safe_read_path_with_roots(project_root, extra_read_roots, path) {
                     Ok(abs) if abs.is_file() => match fs::read_to_string(&abs) {
                         Ok(content) => {
                             let safe = crate::commands::subagents::censor_secrets(&content);
@@ -486,7 +616,7 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
                 path,
                 start_line,
                 end_line,
-            } => match resolve_safe_read_path(project_root, path) {
+            } => match resolve_safe_read_path_with_roots(project_root, extra_read_roots, path) {
                 Ok(abs) if abs.is_file() => match fs::read_to_string(&abs) {
                     Ok(content) => {
                         let safe = crate::commands::subagents::censor_secrets(&content);
@@ -519,13 +649,18 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
                 Err(e) => blocks.push(format!("[ДОСТУП ЗАПРЕЩЁН `{path}`]: {e}")),
             },
             ReadOnlyToolCall::GrepSearch { pattern, glob } => {
-                blocks.push(execute_grep_search(project_root, pattern, glob.as_deref()));
+                blocks.push(execute_grep_search_with_roots(
+                    project_root,
+                    extra_read_roots,
+                    pattern,
+                    glob.as_deref(),
+                ));
             }
             ReadOnlyToolCall::ListDir { path } => {
                 let target_res = if is_project_root_alias(project_root, path) {
                     Ok(project_root.to_path_buf())
                 } else {
-                    resolve_safe_read_path(project_root, path)
+                    resolve_safe_read_path_with_roots(project_root, extra_read_roots, path)
                 };
                 match target_res {
                     Ok(abs) if abs.is_dir() => {
@@ -552,6 +687,11 @@ pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCa
         }
     }
     blocks.join("\n\n")
+}
+
+/// Executes read-only filesystem inspection calls (`<read_file>`, `<list_dir>`) inside `project_root`.
+pub fn execute_read_only_tool_calls(project_root: &Path, calls: &[ReadOnlyToolCall]) -> String {
+    execute_read_only_tool_calls_with_roots(project_root, &[], calls)
 }
 
 fn should_skip_walk_dir(name: &str) -> bool {
@@ -612,52 +752,71 @@ fn collect_workspace_files(
     }
 }
 
-/// Fast bounded grep across `project_root` (up to 25 matches, skipping binary/ignored dirs).
-pub fn execute_grep_search(project_root: &Path, pattern: &str, glob: Option<&str>) -> String {
+/// Fast bounded grep across `project_root` and attached `extra_read_roots`
+/// (up to 25 matches, skipping binary/ignored dirs).
+pub fn execute_grep_search_with_roots(
+    project_root: &Path,
+    extra_read_roots: &[PathBuf],
+    pattern: &str,
+    glob: Option<&str>,
+) -> String {
     let clean_pat = pattern.trim();
     if clean_pat.is_empty() {
         return "[GREP]: пустой поисковый запрос".to_string();
     }
     let re = Regex::new(&format!("(?i){}", regex::escape(clean_pat))).ok();
-    let mut files = Vec::new();
-    collect_workspace_files(project_root, 0, 5, 400, &mut files);
+    let mut search_roots: Vec<&Path> = Vec::new();
+    if project_root.is_dir() {
+        search_roots.push(project_root);
+    }
+    for extra in extra_read_roots {
+        if extra.is_dir() && extra.as_path() != project_root {
+            search_roots.push(extra.as_path());
+        }
+    }
 
     let mut matches: Vec<String> = Vec::new();
-    for file in files {
+    for root in search_roots {
         if matches.len() >= 25 {
             break;
         }
-        let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if let Some(g) = glob {
-            if !matches_simple_glob(file_name, g) {
+        let mut files = Vec::new();
+        collect_workspace_files(root, 0, 5, 400, &mut files);
+
+        for file in files {
+            if matches.len() >= 25 {
+                break;
+            }
+            let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if let Some(g) = glob {
+                if !matches_simple_glob(file_name, g) {
+                    continue;
+                }
+            }
+            if fs::metadata(&file).map(|m| m.len()).unwrap_or(u64::MAX) > 256 * 1024 {
                 continue;
             }
-        }
-        if fs::metadata(&file).map(|m| m.len()).unwrap_or(u64::MAX) > 256 * 1024 {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(&file) else {
-            continue;
-        };
-        let rel = file
-            .strip_prefix(project_root)
-            .unwrap_or(&file)
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        for (idx, line) in content.lines().enumerate() {
-            let hit = match &re {
-                Some(r) => r.is_match(line),
-                None => line
-                    .to_ascii_lowercase()
-                    .contains(&clean_pat.to_ascii_lowercase()),
+            let Ok(content) = fs::read_to_string(&file) else {
+                continue;
             };
-            if hit {
-                let safe_line = crate::commands::subagents::censor_secrets(line.trim());
-                let clipped: String = safe_line.chars().take(160).collect();
-                matches.push(format!("{rel}:{}: {clipped}", idx + 1));
-                if matches.len() >= 25 {
-                    break;
+            let rel = file
+                .strip_prefix(root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+
+            for (idx, line) in content.lines().enumerate() {
+                let hit = match &re {
+                    Some(r) => r.is_match(line),
+                    None => line.to_lowercase().contains(&clean_pat.to_lowercase()),
+                };
+                if hit {
+                    let safe_line = crate::commands::subagents::censor_secrets(line.trim());
+                    let clipped: String = safe_line.chars().take(160).collect();
+                    matches.push(format!("{rel}:{}: {clipped}", idx + 1));
+                    if matches.len() >= 25 {
+                        break;
+                    }
                 }
             }
         }
@@ -672,6 +831,11 @@ pub fn execute_grep_search(project_root: &Path, pattern: &str, glob: Option<&str
             matches.join("\n")
         )
     }
+}
+
+/// Fast bounded grep across `project_root` (up to 25 matches, skipping binary/ignored dirs).
+pub fn execute_grep_search(project_root: &Path, pattern: &str, glob: Option<&str>) -> String {
+    execute_grep_search_with_roots(project_root, &[], pattern, glob)
 }
 
 /// Builds a compact static RepoMap of exported/top-level symbols (`<= max_chars`, ~350-450 tokens)
@@ -998,10 +1162,34 @@ fn is_project_root_alias(project_root: &Path, raw: &str) -> bool {
         return false;
     }
     if cfg!(target_os = "windows") {
-        norm_trimmed.eq_ignore_ascii_case(&root_norm)
+        norm_trimmed.to_lowercase() == root_norm.to_lowercase()
     } else {
         norm_trimmed == root_norm
     }
+}
+
+/// Strips `root_norm` prefix from `trimmed` using segment-by-segment Unicode comparison
+/// (case-insensitive on Windows, exact on non-Windows) without slicing UTF-8 byte indices.
+fn strip_root_prefix_safe(trimmed: &str, root_norm: &str) -> Option<String> {
+    if trimmed.starts_with('/') != root_norm.starts_with('/') {
+        return None;
+    }
+    let root_segs: Vec<&str> = root_norm.split('/').filter(|s| !s.is_empty()).collect();
+    let path_segs: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    if root_segs.is_empty() || path_segs.len() <= root_segs.len() {
+        return None;
+    }
+    let matches_prefix = root_segs.iter().zip(path_segs.iter()).all(|(r, p)| {
+        if cfg!(target_os = "windows") {
+            r.to_lowercase() == p.to_lowercase()
+        } else {
+            r == p
+        }
+    });
+    if !matches_prefix {
+        return None;
+    }
+    Some(path_segs[root_segs.len()..].join("/"))
 }
 
 fn parse_search_replace_block(body: &str) -> Option<(String, String)> {
@@ -1067,16 +1255,8 @@ pub fn resolve_safe_workspace_path(project_root: &Path, raw_rel: &str) -> Result
         .unwrap_or(&root_norm_raw)
         .to_string();
     if !root_norm.is_empty() {
-        let root_prefix = format!("{root_norm}/");
-        let matches_root = if cfg!(target_os = "windows") {
-            trimmed
-                .to_ascii_lowercase()
-                .starts_with(&root_prefix.to_ascii_lowercase())
-        } else {
-            trimmed.starts_with(&root_prefix)
-        };
-        if matches_root {
-            trimmed = trimmed[root_prefix.len()..].to_string();
+        if let Some(stripped) = strip_root_prefix_safe(&trimmed, &root_norm) {
+            trimmed = stripped;
         }
     }
 
@@ -1984,5 +2164,140 @@ export const x = 42;
             resolve_safe_workspace_path(root, r"C:\Users\Home\demo-app\..\secret.txt").is_err()
         );
         assert!(resolve_safe_workspace_path(root, r"../outside.txt").is_err());
+    }
+
+    #[test]
+    fn test_resolve_safe_workspace_path_cyrillic_and_spaces_case_insensitive_with_strict_guards() {
+        let root = Path::new(r"G:\Идеи и MVP\V1 MVP");
+
+        // Exact Cyrillic + spaces path inside root
+        let exact = resolve_safe_workspace_path(root, r"G:\Идеи и MVP\V1 MVP\Readme.md")
+            .expect("Cyrillic absolute path inside root must be normalized");
+        assert_eq!(exact, root.join("Readme.md"));
+
+        // Different Cyrillic case (lower/upper) + forward slashes
+        let mixed_case =
+            resolve_safe_workspace_path(root, r"g:/идеи и mvp/v1 mvp/Develop/Архитектура.md")
+                .expect("case-insensitive Cyrillic in-root path must be normalized");
+        assert_eq!(mixed_case, root.join("Develop").join("Архитектура.md"));
+
+        // Strict PATH_TRAVERSAL_BLOCKED for `..`, `.git`, `\0`, `C:\Windows`, sibling prefix
+        assert!(
+            resolve_safe_workspace_path(root, r"G:\Идеи и MVP\V1 MVP\..\secret.txt")
+                .unwrap_err()
+                .contains("PATH_TRAVERSAL_BLOCKED")
+        );
+        assert!(
+            resolve_safe_workspace_path(root, r"G:\Идеи и MVP\V1 MVP\.git\config")
+                .unwrap_err()
+                .contains("PATH_TRAVERSAL_BLOCKED")
+        );
+        assert!(resolve_safe_workspace_path(root, "Readme\0.md")
+            .unwrap_err()
+            .contains("PATH_TRAVERSAL_BLOCKED"));
+        assert!(
+            resolve_safe_workspace_path(root, r"C:\Windows\System32\cmd.exe")
+                .unwrap_err()
+                .contains("PATH_TRAVERSAL_BLOCKED")
+        );
+        assert!(
+            resolve_safe_workspace_path(root, r"G:\Идеи и MVP\V1 MVP-2\Readme.md")
+                .unwrap_err()
+                .contains("PATH_TRAVERSAL_BLOCKED")
+        );
+    }
+
+    #[test]
+    fn test_summarize_directory_tree_includes_nested_and_skips_ignored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("README.md"), "# MVP").expect("write readme");
+        fs::create_dir_all(dir.path().join("Develop")).expect("mkdir Develop");
+        fs::write(dir.path().join("Develop").join("arch.md"), "# Arch").expect("write arch");
+        fs::create_dir_all(dir.path().join("Screens")).expect("mkdir Screens");
+        fs::write(dir.path().join("Screens").join("s1.md"), "# Screen 1").expect("write s1");
+        fs::create_dir_all(dir.path().join(".git")).expect("mkdir .git");
+        fs::write(dir.path().join(".git").join("HEAD"), "ref: refs/heads/main")
+            .expect("write HEAD");
+        fs::create_dir_all(dir.path().join("node_modules").join("pkg")).expect("mkdir nm");
+        fs::write(
+            dir.path().join("node_modules").join("pkg").join("index.js"),
+            "",
+        )
+        .expect("write nm");
+
+        let tree = summarize_directory_tree(dir.path(), 3, 80);
+        assert!(tree.contains("README.md"), "got: {tree}");
+        assert!(tree.contains("Develop/arch.md"), "got: {tree}");
+        assert!(tree.contains("Screens/s1.md"), "got: {tree}");
+        assert!(!tree.contains(".git"), "got: {tree}");
+        assert!(!tree.contains("node_modules"), "got: {tree}");
+    }
+
+    #[test]
+    fn test_execute_read_only_tool_calls_with_roots_reads_from_attached_cyrillic_folder() {
+        let empty_project = tempfile::tempdir().expect("empty project");
+        let attached_base = tempfile::tempdir().expect("attached base");
+        let attached_dir = attached_base.path().join("Идеи и MVP").join("V1 MVP");
+        fs::create_dir_all(attached_dir.join("Develop")).expect("mkdir Develop");
+        fs::create_dir_all(attached_dir.join("Screens")).expect("mkdir Screens");
+        fs::write(
+            attached_dir.join("Develop").join("arch.md"),
+            "# Архитектура V1\nТокен-бюджет: 8192",
+        )
+        .expect("write arch");
+        fs::write(
+            attached_dir.join("Screens").join("s1.md"),
+            "# Главный экран",
+        )
+        .expect("write s1");
+
+        let reply = r#"<list_dir path="Screens" /> <read_file path="Develop/arch.md" /> <read_file_lines path="Develop/arch.md" start="1" end="2" /> <grep_search pattern="Токен-бюджет" glob="*.md" />"#;
+        let calls = parse_read_only_tool_calls(reply);
+        assert_eq!(calls.len(), 4);
+
+        let extra_roots = vec![attached_dir];
+        let obs =
+            execute_read_only_tool_calls_with_roots(empty_project.path(), &extra_roots, &calls);
+        assert!(obs.contains("s1.md"), "list_dir Screens failed: {obs}");
+        assert!(
+            obs.contains("# Архитектура V1"),
+            "read_file Develop/arch.md failed: {obs}"
+        );
+        assert!(
+            obs.contains("L2: Токен-бюджет: 8192"),
+            "read_file_lines failed: {obs}"
+        );
+        assert!(
+            obs.contains("Develop/arch.md:2: Токен-бюджет: 8192"),
+            "grep_search failed: {obs}"
+        );
+        assert!(!obs.contains("НЕ НАЙДЕНА"), "got: {obs}");
+        assert!(!obs.contains("НЕ НАЙДЕН"), "got: {obs}");
+    }
+
+    #[test]
+    fn test_extra_read_roots_blocks_drive_roots_and_secret_files() {
+        assert!(!is_safe_external_read_dir(Path::new(r"C:\")));
+        assert!(!is_safe_external_read_dir(Path::new(r"D:\")));
+        assert!(!is_safe_external_read_dir(Path::new("/")));
+
+        let empty_project = tempfile::tempdir().expect("empty project");
+        let extra_dir = tempfile::tempdir().expect("extra dir");
+        fs::write(extra_dir.path().join(".env"), "API_KEY=secret").expect("write .env");
+        fs::create_dir_all(extra_dir.path().join(".ssh")).expect("mkdir .ssh");
+        fs::write(extra_dir.path().join(".ssh").join("id_rsa"), "PRIVATE KEY")
+            .expect("write id_rsa");
+        fs::write(extra_dir.path().join("cert.pem"), "PEM DATA").expect("write cert.pem");
+
+        let extra_roots = vec![extra_dir.path().to_path_buf()];
+        for secret_rel in [".env", ".ssh/id_rsa", "cert.pem"] {
+            let err =
+                resolve_safe_read_path_with_roots(empty_project.path(), &extra_roots, secret_rel)
+                    .expect_err(&format!("{secret_rel} must be blocked in extra_read_roots"));
+            assert!(
+                err.contains("SECURITY_BLOCKED"),
+                "expected SECURITY_BLOCKED for {secret_rel}, got: {err}"
+            );
+        }
     }
 }
