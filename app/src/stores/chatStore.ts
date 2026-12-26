@@ -43,6 +43,8 @@ export interface ChatSession {
   projectName: string;
   messages: AgentMessage[];
   isPinned: boolean;
+  isUnread?: boolean;
+  isArchived?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -87,6 +89,33 @@ function deriveSessionTitle(messages: AgentMessage[]): string {
     .trim();
   if (!clean) return 'Новый чат';
   return clean.length > 46 ? `${clean.slice(0, 46)}…` : clean;
+}
+
+function buildDerivedSession(
+  source: ChatSession,
+  titleSuffix: string,
+  sliceMessages: AgentMessage[],
+): ChatSession {
+  const newId = generateId();
+  const now = Date.now();
+  const clonedMessages: AgentMessage[] = sliceMessages.map((m) => ({
+    ...m,
+    id: generateId(),
+    sessionId: newId,
+    attachments: m.attachments ? m.attachments.map((a) => ({ ...a })) : undefined,
+  }));
+  return {
+    id: newId,
+    title: `${source.title} ${titleSuffix}`,
+    projectPath: source.projectPath,
+    projectName: source.projectName,
+    messages: clonedMessages,
+    isPinned: false,
+    isUnread: false,
+    isArchived: false,
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 export interface ChatState {
@@ -140,7 +169,12 @@ export interface ChatState {
   clearDraftRewindPrompt: () => void;
   createNewSession: (projectPath?: string | null, projectName?: string | null) => string;
   switchSession: (sessionId: string) => void;
+  renameSession: (sessionId: string, newTitle: string) => void;
   togglePinSession: (sessionId: string) => void;
+  toggleUnreadSession: (sessionId: string) => void;
+  forkSession: (sessionId: string) => string | null;
+  splitSession: (sessionId: string) => string | null;
+  toggleArchiveSession: (sessionId: string) => void;
   deleteSession: (sessionId: string) => void;
   syncCurrentSession: () => void;
   clearChat: () => void;
@@ -1201,11 +1235,19 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     switchSession: (sessionId: string) => {
       get().syncCurrentSession();
-      const target = get().sessions.find((s) => s.id === sessionId);
+      const sessions = get().sessions;
+      const target = sessions.find((s) => s.id === sessionId);
       if (!target) return;
+      const nextSessions = target.isUnread
+        ? sessions.map((s) => (s.id === sessionId ? { ...s, isUnread: false } : s))
+        : sessions;
+      if (target.isUnread) {
+        savePersistedSessions(nextSessions);
+      }
       activeRunSeq += 1;
       set({
         currentSessionId: target.id,
+        sessions: nextSessions,
         messages: [...target.messages],
         pipelineStatus: 'idle',
         currentIteration: 0,
@@ -1222,9 +1264,108 @@ export const useChatStore = create<ChatState>((set, get) => {
       });
     },
 
-    togglePinSession: (sessionId: string) => {
+    renameSession: (sessionId: string, newTitle: string) => {
+      const trimmed = newTitle.trim();
+      if (!trimmed) return;
+      const now = Date.now();
       const nextSessions = get().sessions.map((s) =>
-        s.id === sessionId ? { ...s, isPinned: !s.isPinned } : s,
+        s.id === sessionId ? { ...s, title: trimmed, updatedAt: now } : s,
+      );
+      savePersistedSessions(nextSessions);
+      set({ sessions: nextSessions });
+    },
+
+    togglePinSession: (sessionId: string) => {
+      const now = Date.now();
+      const nextSessions = get().sessions.map((s) =>
+        s.id === sessionId ? { ...s, isPinned: !s.isPinned, updatedAt: now } : s,
+      );
+      savePersistedSessions(nextSessions);
+      set({ sessions: nextSessions });
+    },
+
+    toggleUnreadSession: (sessionId: string) => {
+      const now = Date.now();
+      const nextSessions = get().sessions.map((s) =>
+        s.id === sessionId ? { ...s, isUnread: !s.isUnread, updatedAt: now } : s,
+      );
+      savePersistedSessions(nextSessions);
+      set({ sessions: nextSessions });
+    },
+
+    forkSession: (sessionId: string) => {
+      get().syncCurrentSession();
+      const source = get().sessions.find((s) => s.id === sessionId);
+      if (!source) return null;
+      const forked = buildDerivedSession(source, '(ветка)', source.messages);
+      const nextSessions = [forked, ...get().sessions];
+      savePersistedSessions(nextSessions);
+      activeRunSeq += 1;
+      set({
+        currentSessionId: forked.id,
+        sessions: nextSessions,
+        messages: forked.messages,
+        pipelineStatus: 'idle',
+        currentIteration: 0,
+        activeTestReport: null,
+        lastPassedPatch: null,
+        activeQuote: null,
+        activeQuotes: [],
+        attachedContext: [],
+        queuedMessages: [],
+        activeToolStatus: null,
+        toolActivityLog: [],
+        error: null,
+        isLoading: false,
+      });
+      return forked.id;
+    },
+
+    splitSession: (sessionId: string) => {
+      get().syncCurrentSession();
+      const source = get().sessions.find((s) => s.id === sessionId);
+      if (!source) return null;
+      let sliceMessages = source.messages;
+      if (source.messages.length > 2) {
+        let lastUserIdx = -1;
+        for (let i = source.messages.length - 1; i >= 0; i -= 1) {
+          if (source.messages[i].role === 'user') {
+            lastUserIdx = i;
+            break;
+          }
+        }
+        if (lastUserIdx !== -1) {
+          sliceMessages = source.messages.slice(lastUserIdx);
+        }
+      }
+      const split = buildDerivedSession(source, '(часть 2)', sliceMessages);
+      const nextSessions = [split, ...get().sessions];
+      savePersistedSessions(nextSessions);
+      activeRunSeq += 1;
+      set({
+        currentSessionId: split.id,
+        sessions: nextSessions,
+        messages: split.messages,
+        pipelineStatus: 'idle',
+        currentIteration: 0,
+        activeTestReport: null,
+        lastPassedPatch: null,
+        activeQuote: null,
+        activeQuotes: [],
+        attachedContext: [],
+        queuedMessages: [],
+        activeToolStatus: null,
+        toolActivityLog: [],
+        error: null,
+        isLoading: false,
+      });
+      return split.id;
+    },
+
+    toggleArchiveSession: (sessionId: string) => {
+      const now = Date.now();
+      const nextSessions = get().sessions.map((s) =>
+        s.id === sessionId ? { ...s, isArchived: !s.isArchived, updatedAt: now } : s,
       );
       savePersistedSessions(nextSessions);
       set({ sessions: nextSessions });

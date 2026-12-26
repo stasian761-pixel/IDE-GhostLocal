@@ -940,4 +940,147 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
     run2Deferred.resolve('aborted');
     await run2;
   });
+
+  it('supports renameSession, toggleUnreadSession (+ auto-clear on switchSession), and toggleArchiveSession', () => {
+    const s1 = {
+      id: 'sess-ops-1',
+      title: 'Исходный чат',
+      projectPath: '/test/project',
+      projectName: 'project',
+      messages: [
+        {
+          id: 'm1',
+          sessionId: 'sess-ops-1',
+          role: 'user' as const,
+          content: 'Привет',
+          timestamp: 100,
+        },
+      ],
+      isPinned: false,
+      createdAt: 100,
+      updatedAt: 100,
+    };
+    useChatStore.setState({ sessions: [s1], currentSessionId: null, messages: [] });
+
+    // renameSession trims and ignores blank
+    useChatStore.getState().renameSession('sess-ops-1', '   ');
+    expect(useChatStore.getState().sessions[0].title).toBe('Исходный чат');
+
+    useChatStore.getState().renameSession('sess-ops-1', '  Переименованный чат  ');
+    expect(useChatStore.getState().sessions[0].title).toBe('Переименованный чат');
+    expect(useChatStore.getState().sessions[0].updatedAt).toBeGreaterThanOrEqual(100);
+
+    // toggleUnreadSession toggles isUnread
+    useChatStore.getState().toggleUnreadSession('sess-ops-1');
+    expect(useChatStore.getState().sessions[0].isUnread).toBe(true);
+
+    // switchSession automatically clears isUnread
+    useChatStore.getState().switchSession('sess-ops-1');
+    expect(useChatStore.getState().currentSessionId).toBe('sess-ops-1');
+    expect(useChatStore.getState().sessions[0].isUnread).toBe(false);
+
+    // toggleArchiveSession toggles isArchived
+    useChatStore.getState().toggleArchiveSession('sess-ops-1');
+    expect(useChatStore.getState().sessions[0].isArchived).toBe(true);
+    useChatStore.getState().toggleArchiveSession('sess-ops-1');
+    expect(useChatStore.getState().sessions[0].isArchived).toBe(false);
+  });
+
+  it('supports forkSession and splitSession (both >2 messages and <=2 messages)', () => {
+    const longSession = {
+      id: 'sess-long',
+      title: 'Длинный диалог',
+      projectPath: '/test/project',
+      projectName: 'project',
+      messages: [
+        {
+          id: 'm1',
+          sessionId: 'sess-long',
+          role: 'user' as const,
+          content: 'Вопрос 1',
+          timestamp: 1,
+        },
+        {
+          id: 'm2',
+          sessionId: 'sess-long',
+          role: 'assistant' as const,
+          content: 'Ответ 1',
+          timestamp: 2,
+        },
+        {
+          id: 'm3',
+          sessionId: 'sess-long',
+          role: 'user' as const,
+          content: 'Вопрос 2',
+          timestamp: 3,
+        },
+        {
+          id: 'm4',
+          sessionId: 'sess-long',
+          role: 'assistant' as const,
+          content: 'Ответ 2',
+          timestamp: 4,
+        },
+      ],
+      isPinned: true,
+      createdAt: 1,
+      updatedAt: 4,
+    };
+    const shortSession = {
+      id: 'sess-short',
+      title: 'Короткий диалог',
+      projectPath: '/test/project',
+      projectName: 'project',
+      messages: [
+        {
+          id: 's1',
+          sessionId: 'sess-short',
+          role: 'user' as const,
+          content: 'Привет',
+          timestamp: 1,
+        },
+        {
+          id: 's2',
+          sessionId: 'sess-short',
+          role: 'assistant' as const,
+          content: 'Хай',
+          timestamp: 2,
+        },
+      ],
+      isPinned: false,
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    useChatStore.setState({
+      sessions: [longSession, shortSession],
+      currentSessionId: 'sess-long',
+      messages: longSession.messages,
+    });
+
+    // forkSession clones all messages into "{title} (ветка)" and switches to it
+    const forkedId = useChatStore.getState().forkSession('sess-long');
+    expect(forkedId).not.toBeNull();
+    expect(useChatStore.getState().currentSessionId).toBe(forkedId);
+    const forked = useChatStore.getState().sessions.find((s) => s.id === forkedId);
+    expect(forked?.title).toBe('Длинный диалог (ветка)');
+    expect(forked?.messages).toHaveLength(4);
+    expect(forked?.messages[0].id).not.toBe('m1');
+    expect(forked?.messages[0].sessionId).toBe(forkedId);
+    expect(forked?.isPinned).toBe(false);
+
+    // splitSession on >2 messages slices from the last user message
+    const splitLongId = useChatStore.getState().splitSession('sess-long');
+    expect(splitLongId).not.toBeNull();
+    expect(useChatStore.getState().currentSessionId).toBe(splitLongId);
+    const splitLong = useChatStore.getState().sessions.find((s) => s.id === splitLongId);
+    expect(splitLong?.title).toBe('Длинный диалог (часть 2)');
+    expect(splitLong?.messages.map((m) => m.content)).toEqual(['Вопрос 2', 'Ответ 2']);
+
+    // splitSession on <=2 messages keeps full copy
+    const splitShortId = useChatStore.getState().splitSession('sess-short');
+    expect(splitShortId).not.toBeNull();
+    const splitShort = useChatStore.getState().sessions.find((s) => s.id === splitShortId);
+    expect(splitShort?.title).toBe('Короткий диалог (часть 2)');
+    expect(splitShort?.messages.map((m) => m.content)).toEqual(['Привет', 'Хай']);
+  });
 });

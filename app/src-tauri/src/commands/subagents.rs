@@ -797,7 +797,11 @@ pub fn should_use_qwen3_fast_reply(model_name: Option<&str>, prompt: &str) -> bo
         return false;
     }
     let trimmed = prompt.trim();
-    if trimmed.chars().count() > 40 || trimmed.contains('/') || trimmed.contains('@') {
+    if trimmed.chars().count() > 40
+        || trimmed.contains('/')
+        || trimmed.contains('@')
+        || is_technical_or_structured_prompt(trimmed)
+    {
         return false;
     }
     let lower = trimmed.to_lowercase();
@@ -811,6 +815,11 @@ pub fn should_use_qwen3_fast_reply(model_name: Option<&str>, prompt: &str) -> bo
         "здравствуй",
         "хай",
         "йо",
+        "ваззап",
+        "че ты",
+        "чё ты",
+        "че молчим",
+        "чё молчим",
         "калайсын",
         "қалайсың",
         "как оно",
@@ -2385,21 +2394,6 @@ async fn run_conversational_chat(
             None
         };
 
-    let system_prompt = build_assistant_system_prompt(
-        if include_workspace_now {
-            project_path
-        } else {
-            None
-        },
-        turbo_enabled,
-        allow_file_mutations,
-        user_confirmed_destructive,
-        active_model_name.as_deref(),
-        &invoked_customizations,
-        qwen_runtime.as_ref().map(|b| b.static_prefix.as_str()),
-        adaptive_memory.as_deref(),
-    );
-
     // Extract the most recently created/edited file or skill from recent assistant turns
     // so follow-ups like "переведи его на русский" unambiguously target that file, NOT the chat reply!
     let last_touched_file = extract_last_touched_file_from_history(history);
@@ -2446,6 +2440,35 @@ async fn run_conversational_chat(
     } else {
         effective_prompt.clone()
     };
+    let is_coding_or_tools = allow_file_mutations
+        || include_workspace_now
+        || !invoked_customizations.is_empty()
+        || is_technical_or_structured_prompt(&clean_prompt_for_llm);
+    let is_pure_casual_chat = !is_coding_or_tools
+        && !include_workspace_now
+        && !allow_file_mutations
+        && invoked_customizations.is_empty()
+        && attached_context.is_none()
+        && auto_web_context.is_none()
+        && auto_fetched_urls.is_empty();
+    let system_prompt = if is_pure_casual_chat {
+        build_casual_chat_system_prompt()
+    } else {
+        build_assistant_system_prompt(
+            if include_workspace_now {
+                project_path
+            } else {
+                None
+            },
+            turbo_enabled,
+            allow_file_mutations,
+            user_confirmed_destructive,
+            active_model_name.as_deref(),
+            &invoked_customizations,
+            qwen_runtime.as_ref().map(|b| b.static_prefix.as_str()),
+            adaptive_memory.as_deref(),
+        )
+    };
     let use_fast_reply =
         should_use_qwen3_fast_reply(active_model_name.as_deref(), &clean_prompt_for_llm);
     let fast_suffix = if use_fast_reply { " /no_think" } else { "" };
@@ -2481,10 +2504,6 @@ async fn run_conversational_chat(
             ..QwenSamplingParams::default()
         },
     };
-    let is_coding_or_tools = allow_file_mutations
-        || include_workspace_now
-        || !invoked_customizations.is_empty()
-        || is_technical_or_structured_prompt(&clean_prompt_for_llm);
     let mut sampling = calibrate_sampling_for_model(
         base_sampling,
         active_model_name.as_deref(),
@@ -3468,6 +3487,18 @@ fn build_dynamic_context_suffix(
         }
     }
     suffix
+}
+
+/// Compact, relaxed Russian system prompt for pure casual/small-talk turns so 9B models
+/// reply naturally without freezing under heavy technical/Zero-Hallucination guardrails.
+pub fn build_casual_chat_system_prompt() -> String {
+    "Ты — LocalGhost, живой, остроумный и непринуждённый собеседник на русском языке. \
+Общайся на равных: свободно подхватывай сленг, юмор, иронию и вайб пользователя. \
+В обычной болтовне отвечай естественно и по делу — 1–4 предложения, без канцелярщины, \
+без сухих отписок вроде «Готов к работе.» и без навязчивых реплик вроде «Гав, шеф». \
+Оставайся честным и не выдумывай несуществующие факты, но не читай лекций про ограничения и внутренние правила. \
+Если собеседник перейдёт к коду, архитектуре или задаче по проекту — сразу и легко переключайся на техническую работу."
+        .to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5088,5 +5119,61 @@ mod tests {
         assert!(suffix.contains(r"АКТИВНАЯ ПАПКА ПРОЕКТА СЕЙЧАС: K:\test-git"));
         assert!(suffix.contains("строго относительным путём"));
         assert!(suffix.contains("НЕ подставляй старые абсолютные пути"));
+    }
+
+    #[test]
+    fn test_casual_chat_system_prompt_is_lightweight_and_natural() {
+        let casual = build_casual_chat_system_prompt();
+        assert!(
+            casual.chars().count() < 800,
+            "casual prompt must stay compact (~100-140 tokens), got {} chars",
+            casual.chars().count()
+        );
+        assert!(casual.contains("LocalGhost"));
+        assert!(casual.contains("на русском языке"));
+        assert!(!casual.contains("Zero Hallucination"));
+        assert!(!casual.to_lowercase().contains("zero hallucination"));
+        assert!(!casual.contains("РЕЖИМ TURBO"));
+        assert!(!casual.contains("СТРОГИЙ ЗАПРЕТ"));
+        let lower = casual.to_lowercase();
+        assert!(!lower.contains("папк"));
+        assert!(!lower.contains("файл"));
+        assert!(!lower.contains("чек-лист"));
+        assert!(!lower.contains("чеклист"));
+
+        // Technical system prompt MUST still enforce strict Zero Hallucination / Evidence-Only rules
+        let technical = build_assistant_system_prompt(
+            Some(r"K:\test-git"),
+            true,
+            true,
+            false,
+            Some("Qwythos-9B-v2"),
+            &[],
+            None,
+            None,
+        );
+        assert!(technical.contains("ZERO HALLUCINATION"));
+        assert!(technical.contains("Evidence-Only"));
+    }
+
+    #[test]
+    fn test_should_use_qwen3_fast_reply_for_slang_and_small_talk() {
+        assert!(should_use_qwen3_fast_reply(
+            Some("Qwythos-9B-v2"),
+            "Ваззап май нигга! Че ты?"
+        ));
+        assert!(should_use_qwen3_fast_reply(
+            Some("Qwythos-9B-v2"),
+            "Че молчим?"
+        ));
+        assert!(should_use_qwen3_fast_reply(
+            Some("Qwen3-8B-Instruct"),
+            "Чё молчим?"
+        ));
+        // Technical markers disable fast reply even if prompt is short and contains a casual phrase
+        assert!(!should_use_qwen3_fast_reply(
+            Some("Qwythos-9B-v2"),
+            "Привет, почини баг в Rust"
+        ));
     }
 }

@@ -1,10 +1,25 @@
-import { Folder, MessageSquare, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
+import {
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  MessageSquare,
+  MoreVertical,
+  Plus,
+  X,
+} from 'lucide-react';
 import type React from 'react';
-import { useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { useAppStore } from '../../stores/appStore';
 import { type ChatSession, useChatStore } from '../../stores/chatStore';
 import { useWelcomeStore } from '../../stores/welcomeStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
+import {
+  ChatSessionMenu,
+  type ChatSessionMenuAnchor,
+  formatSessionAsMarkdown,
+} from './ChatSessionMenu';
 
 interface ChatSessionsDrawerProps {
   isOpen: boolean;
@@ -26,7 +41,12 @@ export const ChatSessionsDrawer: React.FC<ChatSessionsDrawerProps> = ({ isOpen, 
   const currentSessionId = useChatStore((state) => state.currentSessionId);
   const createNewSession = useChatStore((state) => state.createNewSession);
   const switchSession = useChatStore((state) => state.switchSession);
+  const renameSession = useChatStore((state) => state.renameSession);
   const togglePinSession = useChatStore((state) => state.togglePinSession);
+  const toggleUnreadSession = useChatStore((state) => state.toggleUnreadSession);
+  const forkSession = useChatStore((state) => state.forkSession);
+  const splitSession = useChatStore((state) => state.splitSession);
+  const toggleArchiveSession = useChatStore((state) => state.toggleArchiveSession);
   const deleteSession = useChatStore((state) => state.deleteSession);
   const syncCurrentSession = useChatStore((state) => state.syncCurrentSession);
 
@@ -36,21 +56,47 @@ export const ChatSessionsDrawer: React.FC<ChatSessionsDrawerProps> = ({ isOpen, 
   const setProjectPath = useWorkspaceStore((state) => state.setProjectPath);
   const setActiveProject = useAppStore((state) => state.setActiveProject);
 
+  const [openMenu, setOpenMenu] = useState<{
+    sessionId: string;
+    anchor: ChatSessionMenuAnchor;
+  } | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [isArchiveOpen, setIsArchiveOpen] = useState(false);
+
+  const closeMenu = useCallback(() => setOpenMenu(null), []);
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setOpenMenu(null);
+      setRenamingId(null);
+      return;
+    }
     syncCurrentSession();
     void loadInitialData();
+  }, [isOpen, syncCurrentSession, loadInitialData]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (openMenu || renamingId) return;
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose, syncCurrentSession, loadInitialData]);
+  }, [isOpen, onClose, openMenu, renamingId]);
 
   if (!isOpen) return null;
 
-  const pinned = sessions.filter((s) => s.isPinned);
-  const regular = sessions.filter((s) => !s.isPinned);
+  const pinned = sessions.filter((s) => !s.isArchived && s.isPinned);
+  const regular = sessions.filter((s) => !s.isArchived && !s.isPinned);
+  const archived = sessions.filter((s) => Boolean(s.isArchived));
+
+  const activeMenuSession = openMenu
+    ? (sessions.find((s) => s.id === openMenu.sessionId) ?? null)
+    : null;
 
   const handleSelectSession = (session: ChatSession) => {
     switchSession(session.id);
@@ -78,8 +124,64 @@ export const ChatSessionsDrawer: React.FC<ChatSessionsDrawerProps> = ({ isOpen, 
     onClose();
   };
 
+  const handleStartRename = (session: ChatSession) => {
+    setRenamingId(session.id);
+    setRenameDraft(session.title);
+  };
+
+  const handleCommitRename = (sessionId: string) => {
+    const trimmed = renameDraft.trim();
+    if (trimmed) {
+      renameSession(sessionId, trimmed);
+    }
+    setRenamingId(null);
+    setRenameDraft('');
+  };
+
+  const handleCancelRename = () => {
+    setRenamingId(null);
+    setRenameDraft('');
+  };
+
+  const handleCopySession = (session: ChatSession) => {
+    const markdown = formatSessionAsMarkdown(session);
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      toast.error('Буфер обмена недоступен');
+      return;
+    }
+    void navigator.clipboard
+      .writeText(markdown)
+      .then(() => {
+        toast.success('Чат скопирован в буфер обмена');
+      })
+      .catch(() => {
+        toast.error('Не удалось скопировать чат в буфер обмена');
+      });
+  };
+
+  const handleOpenMenu = (sessionId: string, e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (openMenu?.sessionId === sessionId) {
+      setOpenMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    setOpenMenu({
+      sessionId,
+      anchor: {
+        top: rect.top,
+        left: rect.left,
+        bottom: rect.bottom,
+        right: rect.right,
+      },
+    });
+  };
+
   const renderSessionRow = (s: ChatSession) => {
     const isActive = s.id === currentSessionId;
+    const isRenaming = renamingId === s.id;
+    const isMenuOpen = openMenu?.sessionId === s.id;
+
     return (
       <div
         key={s.id}
@@ -89,49 +191,86 @@ export const ChatSessionsDrawer: React.FC<ChatSessionsDrawerProps> = ({ isOpen, 
             : 'text-[#CBD5E1] hover:bg-[#141C26] border border-transparent'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => handleSelectSession(s)}
-          className="flex-1 min-w-0 text-left cursor-pointer"
-        >
-          <div className="truncate font-medium leading-snug">{s.title}</div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[#64748B]">
-            <span className="truncate max-w-[130px]">{s.projectName}</span>
-            <span>·</span>
-            <span>{s.messages.length} сообщ.</span>
-          </div>
-        </button>
+        {isRenaming ? (
+          <input
+            type="text"
+            value={renameDraft}
+            aria-label={`Новое название чата ${s.title}`}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onBlur={() => handleCommitRename(s.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                e.stopPropagation();
+                handleCommitRename(s.id);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                handleCancelRename();
+              }
+            }}
+            // biome-ignore lint/a11y/noAutofocus: intentional focus transfer on explicit inline rename action
+            autoFocus
+            className="flex-1 min-w-0 rounded border border-[#5BF0B8]/70 bg-[#0E141C] px-2 py-1 text-xs text-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8]"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => handleSelectSession(s)}
+            className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8] rounded"
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              {s.isUnread && (
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full bg-[#5BF0B8]"
+                  aria-label="Непрочитанный чат"
+                  title="Непрочитанный чат"
+                />
+              )}
+              <span
+                className={`truncate leading-snug ${s.isUnread ? 'font-semibold text-[#F8FAFC]' : 'font-medium'}`}
+              >
+                {s.title}
+              </span>
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[#64748B]">
+              <span className="truncate max-w-[130px]">{s.projectName}</span>
+              <span>·</span>
+              <span>{s.messages.length} сообщ.</span>
+            </div>
+          </button>
+        )}
 
-        <div className="flex items-center gap-1 shrink-0">
-          <span className="text-[10px] font-mono text-[#64748B] group-hover:hidden">
-            {formatCompactAge(s.updatedAt)}
-          </span>
-          <button
-            type="button"
-            onClick={() => togglePinSession(s.id)}
-            aria-label={s.isPinned ? 'Открепить чат' : 'Закрепить чат'}
-            title={s.isPinned ? 'Открепить' : 'Закрепить'}
-            className="hidden group-hover:inline-flex rounded p-1 text-[#94A3B8] hover:bg-[#0E141C] hover:text-[#5BF0B8] cursor-pointer"
-          >
-            {s.isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => deleteSession(s.id)}
-            aria-label={`Удалить чат ${s.title}`}
-            title="Удалить чат"
-            className="hidden group-hover:inline-flex rounded p-1 text-[#94A3B8] hover:bg-[#0E141C] hover:text-[#F87171] cursor-pointer"
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
-        </div>
+        {!isRenaming && (
+          <div className="flex items-center gap-1 shrink-0">
+            <span className="text-[10px] font-mono text-[#64748B]">
+              {formatCompactAge(s.updatedAt)}
+            </span>
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => handleOpenMenu(s.id, e)}
+              aria-haspopup="menu"
+              aria-expanded={isMenuOpen}
+              aria-label={`Действия для чата ${s.title}`}
+              title="Действия"
+              className={`rounded p-1 text-[#94A3B8] transition-colors hover:bg-[#0E141C] hover:text-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8] cursor-pointer ${
+                isMenuOpen
+                  ? 'bg-[#0E141C] text-[#5BF0B8] opacity-100'
+                  : 'opacity-70 group-hover:opacity-100 focus-visible:opacity-100'
+              }`}
+            >
+              <MoreVertical className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     );
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex bg-black/50 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex bg-[#0B0F17]/70 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Чаты и проекты"
@@ -139,7 +278,7 @@ export const ChatSessionsDrawer: React.FC<ChatSessionsDrawerProps> = ({ isOpen, 
         if (e.target === e.currentTarget) onClose();
       }}
       onKeyDown={(e) => {
-        if (e.key === 'Escape') onClose();
+        if (e.key === 'Escape' && !openMenu && !renamingId) onClose();
       }}
     >
       <div className="flex h-full w-76 flex-col border-r border-[#243041] bg-[#0E141C] text-[#E2E8F0] shadow-2xl">
@@ -153,18 +292,18 @@ export const ChatSessionsDrawer: React.FC<ChatSessionsDrawerProps> = ({ isOpen, 
             type="button"
             onClick={onClose}
             aria-label="Закрыть панель чатов и проектов"
-            className="rounded p-1 text-[#94A3B8] hover:bg-[#1E293B] hover:text-white cursor-pointer"
+            className="rounded p-1 text-[#94A3B8] hover:bg-[#1E293B] hover:text-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* + New Conversation button (Screenshot 6 style) */}
+        {/* + New Conversation button */}
         <div className="p-3 border-b border-[#1E293B]/60">
           <button
             type="button"
             onClick={handleNewChat}
-            className="flex w-full items-center gap-2 rounded-lg border border-[#334155] bg-[#141C26] px-3 py-2 text-xs font-medium text-[#F8FAFC] hover:border-[#5BF0B8]/60 hover:bg-[#1E293B] transition-colors cursor-pointer"
+            className="flex w-full items-center gap-2 rounded-lg border border-[#334155] bg-[#141C26] px-3 py-2 text-xs font-medium text-[#F8FAFC] hover:border-[#5BF0B8]/60 hover:bg-[#1E293B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8] transition-colors cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5 text-[#5BF0B8]" />
             <span>Новый чат</span>
@@ -195,6 +334,28 @@ export const ChatSessionsDrawer: React.FC<ChatSessionsDrawerProps> = ({ isOpen, 
             )}
           </div>
 
+          {archived.length > 0 && (
+            <div className="border-t border-[#1E293B]/70 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsArchiveOpen((prev) => !prev)}
+                aria-expanded={isArchiveOpen}
+                className="flex w-full items-center gap-1.5 rounded px-1 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] hover:text-[#CBD5E1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8] cursor-pointer"
+              >
+                {isArchiveOpen ? (
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0" />
+                )}
+                <Archive className="h-3 w-3 shrink-0" />
+                <span>Архив ({archived.length})</span>
+              </button>
+              {isArchiveOpen && (
+                <div className="mt-1.5 space-y-1">{archived.map(renderSessionRow)}</div>
+              )}
+            </div>
+          )}
+
           {/* Projects switcher */}
           <div className="border-t border-[#1E293B] pt-3">
             <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
@@ -213,7 +374,7 @@ export const ChatSessionsDrawer: React.FC<ChatSessionsDrawerProps> = ({ isOpen, 
                       key={proj.id}
                       type="button"
                       onClick={() => handleSelectProject(proj.id, proj.path, proj.name)}
-                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8] cursor-pointer ${
                         isCurrent
                           ? 'bg-[#123B2E]/50 text-[#5BF0B8] border border-[#5BF0B8]/30'
                           : 'text-[#CBD5E1] hover:bg-[#141C26] border border-transparent'
@@ -234,6 +395,22 @@ export const ChatSessionsDrawer: React.FC<ChatSessionsDrawerProps> = ({ isOpen, 
           </div>
         </div>
       </div>
+
+      {activeMenuSession && openMenu && (
+        <ChatSessionMenu
+          session={activeMenuSession}
+          anchor={openMenu.anchor}
+          onClose={closeMenu}
+          onRename={handleStartRename}
+          onTogglePin={togglePinSession}
+          onToggleUnread={toggleUnreadSession}
+          onCopy={handleCopySession}
+          onFork={forkSession}
+          onSplit={splitSession}
+          onToggleArchive={toggleArchiveSession}
+          onDelete={deleteSession}
+        />
+      )}
     </div>
   );
 };
