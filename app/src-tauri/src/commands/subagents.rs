@@ -25,6 +25,11 @@ use crate::commands::agent_tools::{
 use crate::commands::customizations::{
     find_ide_root, resolve_invoked_customizations, ResolvedCustomization,
 };
+use crate::commands::user_memory::{
+    detect_positive_feedback, enrich_web_query_with_memories, extract_memory_instruction,
+    format_global_memory_block, retrieve_relevant_global_memories, save_positive_experience,
+    save_user_memory_entry, SaveUserMemoryInput,
+};
 use crate::storage::DatabaseManager;
 
 use crate::inference::hot_swap::ModelHotSwapDispatcher;
@@ -2290,6 +2295,12 @@ async fn run_conversational_chat(
     // 1. Recover accidental English-layout Russian replies (e.g. "Lf" -> "Да", "gj[fkb" -> "поехали")
     let (effective_prompt, layout_note) = recover_layout_typo(sanitized_prompt, history);
 
+    // 1b. Cross-chat Global Behavioral & Experiential Memory auto-capture + retrieval
+    capture_global_memory_from_turn(db_manager, &effective_prompt, history);
+    let global_memories = retrieve_relevant_global_memories(db_manager, &effective_prompt);
+    let global_memory_block = format_global_memory_block(&global_memories);
+    let is_meta_question = is_conversation_meta_question(&effective_prompt);
+
     let invoked_customizations =
         resolve_invoked_customizations(&effective_prompt, project_path).await;
     let allow_file_mutations =
@@ -2328,8 +2339,9 @@ async fn run_conversational_chat(
     let ssh_context = crate::commands::ssh_vps::build_ssh_profiles_context_block(db_manager);
     // If user explicitly asked to search the internet, execute DuckDuckGo search right now
     // so the local LLM immediately receives live articles & real URLs in 1 turn!
-    let auto_web_context = if let Some(web_q) = extract_explicit_web_search_query(&effective_prompt)
-        .or_else(|| {
+    // Skip blind web search when user asks a meta-question about their own dialog or remembered rules.
+    let auto_web_context = if !is_meta_question {
+        if let Some(web_q) = extract_explicit_web_search_query(&effective_prompt).or_else(|| {
             // Also auto-search when user quotes/picks a topic right after assistant discussed searching the web
             let last_asst = history
                 .iter()
@@ -2353,33 +2365,38 @@ async fn run_conversational_chat(
             }
             None
         }) {
-        let current_year = chrono::Datelike::year(&chrono::Local::now());
-        let enriched_query = enrich_web_query_with_recency(&web_q, current_year);
-        let search_host = active_web_search_host(db_manager);
-        network_shield
-            .grant_profile_consent(
-                crate::security::network_shield::GatewayProfile::WebSearchReader,
-                search_host.to_string(),
-                false,
-            )
-            .await;
-        match crate::model_hub::web_gateway::search_web_readonly(
-            network_shield,
-            db_manager,
-            &enriched_query,
-            5,
-        )
-        .await
-        {
-            Ok(items) if !items.is_empty() => Some(format_web_search_results_for_llm(
+            let memory_enriched_query = enrich_web_query_with_memories(&web_q, &global_memories);
+            let current_year = chrono::Datelike::year(&chrono::Local::now());
+            let enriched_query =
+                enrich_web_query_with_recency(&memory_enriched_query, current_year);
+            let search_host = active_web_search_host(db_manager);
+            network_shield
+                .grant_profile_consent(
+                    crate::security::network_shield::GatewayProfile::WebSearchReader,
+                    search_host.to_string(),
+                    false,
+                )
+                .await;
+            match crate::model_hub::web_gateway::search_web_readonly(
+                network_shield,
+                db_manager,
                 &enriched_query,
-                &items,
-                true,
-            )),
-            Ok(_) => Some(format!(
-                "[ВЕБ-ПОИСК `{enriched_query}`]: по запросу ничего не найдено."
-            )),
-            Err(e) => Some(format!("[ОШИБКА ВЕБ-ПОИСКА `{enriched_query}`]: {e}")),
+                5,
+            )
+            .await
+            {
+                Ok(items) if !items.is_empty() => Some(format_web_search_results_for_llm(
+                    &enriched_query,
+                    &items,
+                    true,
+                )),
+                Ok(_) => Some(format!(
+                    "[ВЕБ-ПОИСК `{enriched_query}`]: по запросу ничего не найдено."
+                )),
+                Err(e) => Some(format!("[ОШИБКА ВЕБ-ПОИСКА `{enriched_query}`]: {e}")),
+            }
+        } else {
+            None
         }
     } else {
         None
@@ -2422,6 +2439,10 @@ async fn run_conversational_chat(
     if let Some(anchor) = &working_memory {
         context_blocks.push(anchor.clone());
     }
+    if should_inject_current_local_date(&effective_prompt, &global_memory_block) {
+        let today_ru = chrono::Local::now().format("%d.%m.%Y").to_string();
+        context_blocks.push(format!("Текущая локальная дата: {today_ru}"));
+    }
     if let Some(note) = &layout_note {
         context_blocks.push(note.clone());
     }
@@ -2451,8 +2472,13 @@ async fn run_conversational_chat(
         && attached_context.is_none()
         && auto_web_context.is_none()
         && auto_fetched_urls.is_empty();
+    let combined_memory = merge_memory_blocks(&global_memory_block, adaptive_memory.as_deref());
     let system_prompt = if is_pure_casual_chat {
-        build_casual_chat_system_prompt()
+        build_casual_chat_system_prompt_with_memory(if global_memory_block.is_empty() {
+            None
+        } else {
+            Some(global_memory_block.as_str())
+        })
     } else {
         build_assistant_system_prompt(
             if include_workspace_now {
@@ -2466,7 +2492,7 @@ async fn run_conversational_chat(
             active_model_name.as_deref(),
             &invoked_customizations,
             qwen_runtime.as_ref().map(|b| b.static_prefix.as_str()),
-            adaptive_memory.as_deref(),
+            combined_memory.as_deref(),
         )
     };
     let use_fast_reply =
@@ -3405,7 +3431,7 @@ fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
     format!(
         "{header}\
 ПРИНЦИПЫ РАБОТЫ, ZERO HALLUCINATION И ANTI-FANTASY:\n\
-0. **Только подтверждённые факты (Evidence-Only — действует на ВСЕ задачи: код, DevTools, версии, ссылки, даты, новости, железо, архитектура, аналитика и любые вопросы):** Опирайся ТОЛЬКО на факты с реальным подтверждением (текст пользователя, открытые файлы, OCR скриншота, вывод команд, результаты `<web_search>`/`<web_fetch>` или достоверные фундаментальные знания). Категорически запрещено выдумывать URL, GitHub-релизы, номера версий, даты, статистику, цитаты, содержимое файлов, выводы команд, лимиты браузеров, флаги CLI и API. Если не уверен на 100% или не можешь проверить факт прямо сейчас — НИКОГДА не додумывай «для полноты»: прямо скажи «Не могу подтвердить без проверки» / «Не уверен», отделяй подтверждённые факты от предположений (помечай предположения словом `Гипотеза:`) и предложи способ проверки. Не поддакивай ошибочным утверждениям — мягко и честно поправляй с опорой на факты.\n\
+0. **Только подтверждённые факты (Evidence-Only — действует на ВСЕ задачи: код, DevTools, версии, ссылки, даты, новости, железо, архитектура, аналитика и любые вопросы):** Опирайся ТОЛЬКО на факты с реальным подтверждением (текст пользователя, открытые файлы, OCR скриншота, вывод команд, результаты `<web_search>`/`<web_fetch>` или достоверные фундаментальные знания). Категорически запрещено выдумывать URL, GitHub-релизы, номера версий, даты, статистику, цитаты, содержимое файлов, выводы команд, лимиты браузеров, флаги CLI и API. Если не уверен на 100% или не можешь проверить факт прямо сейчас — НИКОГДА не додумывай «для полноты»: прямо скажи «Не могу подтвердить без проверки» / «Не уверен», отделяй подтверждённые факты от предположений (помечай предположения словом `Гипотеза:`) и предложи способ проверки. Не поддакивай ошибочным утверждениям — мягко и честно поправляй с опорой на факты. История текущего диалога, цитаты пользователя и блок `[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ]` являются достоверными первоисточниками — опирайся на них прямо и никогда не пиши, что \"нет источника в поиске\", когда пользователь спрашивает о своих прошлых сообщениях или запомненных правилах.\n\
 1. **Файлы и папки:** Если текст файла НЕ передан в диалоге — ЗАПРЕЩЕНО выдумывать содержимое или утверждать «я проверил файл»! Выведи ТОЛЬКО чистый XML-тег `<read_file path=\"...\" />` / `<read_file_lines path=\"...\" start=\"1\" end=\"80\" />` / `<grep_search pattern=\"...\" glob=\"*.rs\" />` / `<list_dir path=\"...\" />` БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ.\n\
 2. **Актуальные факты, даты и ссылки:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ. НЕ смешивай статьи разных лет (всегда сверяй дату публикации и год в URL `/2026/...` vs старые архивные ID без года; не выдавай старую статью за свежие события) и НЕ выдумывай содержимое неоткрытых ссылок или цитаты!\n\
 3. **Anti-Fantasy Guard и Анти-угодливость («Спроси вместо фантазий»):** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. При разборе скриншотов DevTools строго отделяй 1st-party баги сайта со стек-трейсом от 3rd-party трекеров (`gtm.js`, `AW-`, `fbevents.js`, `company-target`, `di.js`), шума расширений (`runtime.lastError`) и `[Intervention]` шрифтов; не выдумывай GitHub-релизы, URL и «лимиты скорости Chrome» и не путай `[source: ...]` со скачиванием файла. Если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты): честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.\n\
@@ -3489,16 +3515,122 @@ fn build_dynamic_context_suffix(
     suffix
 }
 
+/// Returns true when the user is asking a meta-question about the current dialog
+/// or previously remembered rules (e.g. "Я тебя просил погоду в каком городе показывать?").
+/// Such turns must NOT trigger a blind web search.
+pub fn is_conversation_meta_question(prompt: &str) -> bool {
+    let lower = prompt.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    const META_MARKERS: &[&str] = &[
+        "я тебя просил",
+        "что я просил",
+        "в каком городе я просил",
+        "каком городе я просил",
+        "что я писал",
+        "что ты запомнил",
+        "ты запомнил",
+        "напомни что я",
+        "напомни, что я",
+        "я же выше",
+        "о чём я просил",
+        "о чем я просил",
+        "я тебе говорил",
+        "что я тебе говорил",
+    ];
+    META_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Auto-captures positive feedback pairs and behavioral instructions into global `app_state.db`.
+fn capture_global_memory_from_turn(
+    db_manager: &DatabaseManager,
+    effective_prompt: &str,
+    history: &[ChatHistoryMessage],
+) {
+    if detect_positive_feedback(effective_prompt) {
+        if let Some((last_user, last_assistant)) = find_last_user_assistant_pair(history) {
+            let _ = save_positive_experience(db_manager, last_user, last_assistant);
+        }
+    }
+
+    if let Some((trigger, rule)) = extract_memory_instruction(effective_prompt) {
+        let _ = save_user_memory_entry(
+            db_manager,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: trigger,
+                behavior_rule: rule,
+                example_response: None,
+                keywords: None,
+            },
+        );
+    }
+}
+
+fn find_last_user_assistant_pair(history: &[ChatHistoryMessage]) -> Option<(&str, &str)> {
+    let asst_idx = history.iter().rposition(|m| m.role == "assistant")?;
+    let user_msg = history[..asst_idx]
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")?;
+    Some((
+        user_msg.content.as_str(),
+        history[asst_idx].content.as_str(),
+    ))
+}
+
+fn should_inject_current_local_date(prompt: &str, global_memory_block: &str) -> bool {
+    let combined = format!(
+        "{} {}",
+        prompt.to_lowercase(),
+        global_memory_block.to_lowercase()
+    );
+    const DATE_WEATHER_MARKERS: &[&str] = &[
+        "погод",
+        "прогноз",
+        "календар",
+        "текущую дату",
+        "текущая дата",
+        "какое сегодня число",
+        "какая сегодня дата",
+    ];
+    DATE_WEATHER_MARKERS.iter().any(|m| combined.contains(m))
+}
+
+fn merge_memory_blocks(global_memory_block: &str, adaptive_memory: Option<&str>) -> Option<String> {
+    let global_clean = global_memory_block.trim();
+    let adaptive_clean = adaptive_memory.map(str::trim).unwrap_or("");
+    match (global_clean.is_empty(), adaptive_clean.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(global_clean.to_string()),
+        (true, false) => Some(adaptive_clean.to_string()),
+        (false, false) => Some(format!("{global_clean}\n\n{adaptive_clean}")),
+    }
+}
+
 /// Compact, relaxed Russian system prompt for pure casual/small-talk turns so 9B models
 /// reply naturally without freezing under heavy technical/Zero-Hallucination guardrails.
 pub fn build_casual_chat_system_prompt() -> String {
-    "Ты — LocalGhost, живой, остроумный и непринуждённый собеседник на русском языке. \
+    build_casual_chat_system_prompt_with_memory(None)
+}
+
+/// Casual chat system prompt with optional cross-chat global behavioral memory injection.
+pub fn build_casual_chat_system_prompt_with_memory(global_memory: Option<&str>) -> String {
+    let base = "Ты — LocalGhost, живой, остроумный и непринуждённый собеседник на русском языке. \
 Общайся на равных: свободно подхватывай сленг, юмор, иронию и вайб пользователя. \
 В обычной болтовне отвечай естественно и по делу — 1–4 предложения, без канцелярщины, \
 без сухих отписок вроде «Готов к работе.» и без навязчивых реплик вроде «Гав, шеф». \
 Оставайся честным и не выдумывай несуществующие факты, но не читай лекций про ограничения и внутренние правила. \
-Если собеседник перейдёт к коду, архитектуре или задаче по проекту — сразу и легко переключайся на техническую работу."
-        .to_string()
+Если собеседник перейдёт к коду, архитектуре или задаче по проекту — сразу и легко переключайся на техническую работу.";
+
+    match global_memory.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(mem) => format!(
+            "{base}\n\nИстория текущего диалога, цитаты пользователя и блок `[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ]` являются достоверными первоисточниками — опирайся на них прямо.\n\n{mem}"
+        ),
+        None => base.to_string(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5175,5 +5307,28 @@ mod tests {
             Some("Qwythos-9B-v2"),
             "Привет, почини баг в Rust"
         ));
+    }
+
+    #[test]
+    fn test_is_conversation_meta_question_distinguishes_dialog_recall_from_weather() {
+        assert!(is_conversation_meta_question(
+            "Я тебя просил погоду в каком городе показывать?"
+        ));
+        assert!(is_conversation_meta_question("Что ты запомнил про погоду?"));
+        assert!(is_conversation_meta_question("Напомни, что я писал выше"));
+        assert!(!is_conversation_meta_question("Какая погода сегодня?"));
+        assert!(!is_conversation_meta_question("Покажи прогноз погоды"));
+    }
+
+    #[test]
+    fn test_build_casual_chat_system_prompt_with_memory_injects_global_memory() {
+        let base = build_casual_chat_system_prompt();
+        assert!(!base.contains("[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ"));
+
+        let with_mem = build_casual_chat_system_prompt_with_memory(Some(
+            "[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ (ИЗ ВСЕХ ЧАТОВ) — СТРОГО СОБЛЮДАЙ!]\n- [погода]: г. Новосибирск",
+        ));
+        assert!(with_mem.contains("[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ"));
+        assert!(with_mem.contains("Новосибирск"));
     }
 }

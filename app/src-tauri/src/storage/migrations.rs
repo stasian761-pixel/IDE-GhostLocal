@@ -264,6 +264,7 @@ pub fn apply_global_migrations(conn: &mut Connection) -> Result<(), String> {
     apply_global_v3_migration(&tx)?;
     apply_global_v4_migration(&tx)?;
     apply_global_v5_migration(&tx)?;
+    apply_global_v6_migration(&tx)?;
 
     tx.commit()
         .map_err(|e| format!("Failed to commit global migration transaction: {e}"))?;
@@ -450,6 +451,38 @@ fn apply_global_v5_migration(tx: &rusqlite::Transaction<'_>) -> Result<(), Strin
 
     tx.execute_batch("INSERT OR IGNORE INTO schema_migrations (version) VALUES (5);")
         .map_err(|e| format!("Error recording global v5 migration: {e}"))?;
+
+    Ok(())
+}
+
+/// Applies incremental v6 schema migration for the global database (app_state.db).
+/// Creates `user_behavioral_memories` for cross-chat behavioral rules and positive experiences.
+/// Idempotent: safe to re-run on already migrated databases.
+fn apply_global_v6_migration(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS user_behavioral_memories (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'action_rule',
+            trigger_context TEXT NOT NULL DEFAULT '',
+            behavior_rule TEXT NOT NULL,
+            example_response TEXT,
+            keywords_json TEXT NOT NULL DEFAULT '[]',
+            confidence_score REAL NOT NULL DEFAULT 1.0,
+            used_count INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            deleted_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_user_behavioral_memories_active
+            ON user_behavioral_memories(is_active, deleted_at, updated_at DESC);
+
+        INSERT OR IGNORE INTO schema_migrations (version) VALUES (6);
+        ",
+    )
+    .map_err(|e| format!("Error applying global v6 migration: {e}"))?;
 
     Ok(())
 }
@@ -728,4 +761,45 @@ pub fn apply_project_migrations(conn: &mut Connection) -> Result<(), String> {
     tx.commit()
         .map_err(|e| format!("Failed to commit project migration transaction: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_v6_migration_creates_user_behavioral_memories_idempotently() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory sqlite");
+
+        apply_global_migrations(&mut conn).expect("first global migration pass");
+        // Second call must be completely idempotent
+        apply_global_migrations(&mut conn).expect("second global migration pass");
+
+        let table_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'user_behavioral_memories'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query sqlite_master");
+        assert_eq!(table_exists, 1);
+
+        let index_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_user_behavioral_memories_active'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query index");
+        assert_eq!(index_exists, 1);
+
+        let version_recorded: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 6",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query schema_migrations v6");
+        assert_eq!(version_recorded, 1);
+    }
 }

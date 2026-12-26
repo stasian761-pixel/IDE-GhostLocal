@@ -597,11 +597,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         attachments: [...effectiveAttachments],
       };
 
-      // Human-First: Intercept natural language rule requests
-      // e.g. "Создай правило: делай все кнопки закругленными" or "Запомни: ..."
-      const ruleMatch =
-        trimmed.match(/^(?:создай|создать|запомни|добавь)\s+правило[:\s]+(.*)$/i) ||
-        trimmed.match(/^запомни[:\s]+(.*)$/i);
+      // Human-First: Intercept explicit project code-rule creation requests
+      // e.g. "Создай правило: делай все кнопки закругленными"
+      // Natural "Запомни ..." phrases pass through to Rust global behavioral memory.
+      const ruleMatch = trimmed.match(/^(?:создай|создать|добавь)\s+правило[:\s]+(.*)$/i);
 
       if (ruleMatch?.[1]?.trim()) {
         const ruleText = ruleMatch[1].trim();

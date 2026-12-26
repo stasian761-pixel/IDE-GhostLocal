@@ -14,12 +14,15 @@ import {
   Quote,
   Sparkles,
   Terminal,
+  ThumbsUp,
   Undo2,
   User,
 } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import type { AgentMessage, TestExecutionReport } from '../../core/ipc/types';
+import { saveUserMemory } from '../../core/ipc/userMemory';
 import { useChatStore } from '../../stores/chatStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { MarkdownViewer } from '../customizations/MarkdownViewer';
@@ -177,6 +180,8 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
 
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [savedMemoryMsgIds, setSavedMemoryMsgIds] = useState<Record<string, boolean>>({});
+  const [savingMemoryMsgId, setSavingMemoryMsgId] = useState<string | null>(null);
   const [hoveredCheckpointIdx, setHoveredCheckpointIdx] = useState<number | null>(null);
   const [activeCheckpointId, setActiveCheckpointId] = useState<string | null>(null);
   // Track open/collapsed state for "Worked for Xs" sections
@@ -384,6 +389,35 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
       rewindToMessage(msg.id);
     },
     [rewindToMessage],
+  );
+
+  const handleSavePositiveExperience = useCallback(
+    async (msg: AgentMessage, msgIndex: number, cleanReply: string) => {
+      if (savedMemoryMsgIds[msg.id] || savingMemoryMsgId === msg.id) return;
+
+      const prevUserMsg = [...messages.slice(0, msgIndex)].reverse().find((m) => m.role === 'user');
+      const userPrompt = prevUserMsg?.content.trim() || 'Общий диалог';
+      const triggerContext = userPrompt.slice(0, 100);
+      const behaviorRule = `Удачный ответ на запрос: ${userPrompt.slice(0, 160)}`;
+      const exampleResponse = cleanReply.trim().slice(0, 360);
+
+      setSavingMemoryMsgId(msg.id);
+      try {
+        await saveUserMemory({
+          kind: 'positive_experience',
+          triggerContext,
+          behaviorRule,
+          exampleResponse,
+        });
+        setSavedMemoryMsgIds((prev) => ({ ...prev, [msg.id]: true }));
+        toast.success('Удачный опыт сохранён в глобальную память агента');
+      } catch {
+        toast.error('Не удалось сохранить удачный опыт в память');
+      } finally {
+        setSavingMemoryMsgId((prev) => (prev === msg.id ? null : prev));
+      }
+    },
+    [messages, savedMemoryMsgIds, savingMemoryMsgId],
   );
 
   const scrollToCheckpoint = useCallback((msgId: string) => {
@@ -834,6 +868,35 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
                   )
                 )}
               </div>
+
+              {/* Assistant Action Footer: Save Positive Experience (👍) to Global Memory */}
+              {msg.role === 'assistant' &&
+                mainContent.trim().length > 0 &&
+                !(isLoading && index === messages.length - 1) && (
+                  <div className="mt-1.5 flex items-center gap-1.5 text-[10px] text-[#64748B]">
+                    <button
+                      type="button"
+                      disabled={Boolean(savedMemoryMsgIds[msg.id]) || savingMemoryMsgId === msg.id}
+                      onClick={() => void handleSavePositiveExperience(msg, index, mainContent)}
+                      aria-label="Запомнить удачный опыт"
+                      title="Запомнить удачный опыт в глобальную память"
+                      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5BF0B8] ${
+                        savedMemoryMsgIds[msg.id]
+                          ? 'border-[#5BF0B8]/40 bg-[#123B2E]/50 text-[#5BF0B8] cursor-default'
+                          : 'border-transparent hover:border-[#334155] hover:bg-[#1E293B] hover:text-[#5BF0B8] cursor-pointer disabled:opacity-50'
+                      }`}
+                    >
+                      {savedMemoryMsgIds[msg.id] ? (
+                        <Check className="h-3 w-3 text-[#5BF0B8]" />
+                      ) : (
+                        <ThumbsUp className="h-3 w-3" />
+                      )}
+                      <span>
+                        {savedMemoryMsgIds[msg.id] ? 'Сохранено в память' : 'Удачный опыт'}
+                      </span>
+                    </button>
+                  </div>
+                )}
             </div>
           );
         })}

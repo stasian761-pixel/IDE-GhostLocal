@@ -1,9 +1,22 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { toast } from 'sonner';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentMessage } from '../../core/ipc/types';
+import { saveUserMemory } from '../../core/ipc/userMemory';
 import { useChatStore } from '../../stores/chatStore';
 import { AgentMessagesFeed, sanitizeToolTagsForDisplay } from './AgentMessagesFeed';
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}));
+
+vi.mock('../../core/ipc/userMemory', () => ({
+  saveUserMemory: vi.fn(),
+}));
 
 describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
   beforeEach(() => {
@@ -376,5 +389,93 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     expect(liveActivity).toHaveAttribute('aria-live', 'polite');
     expect(liveActivity).toHaveTextContent('📂 Читаю папку: G:\\Идеи и MVP');
     expect(liveActivity).toHaveTextContent('📄 Читаю файл: V1 MVP/README.md');
+  });
+
+  it('saves positive experience via 👍 button, disables button, and shows success toast', async () => {
+    vi.mocked(saveUserMemory).mockResolvedValueOnce({
+      id: 'mem-1',
+      kind: 'positive_experience',
+      triggerContext: 'Какая погода сегодня?',
+      behaviorRule: 'Удачный ответ на запрос: Какая погода сегодня?',
+      exampleResponse: '26.12.2026, Новосибирск: -12°C, ясно.',
+      keywords: ['погода', 'новосибирск'],
+      confidenceScore: 1.0,
+      usedCount: 0,
+      isActive: true,
+      createdAt: '2026-12-26',
+      updatedAt: '2026-12-26',
+    });
+
+    const messages: AgentMessage[] = [
+      {
+        id: 'u-pos',
+        sessionId: 's-pos',
+        role: 'user',
+        content: 'Какая погода сегодня?',
+        timestamp: 1000,
+      },
+      {
+        id: 'a-pos',
+        sessionId: 's-pos',
+        role: 'assistant',
+        content: '<think>Проверю календарь</think>26.12.2026, Новосибирск: -12°C, ясно.',
+        timestamp: 2000,
+      },
+    ];
+
+    render(<AgentMessagesFeed messages={messages} />);
+
+    const thumbBtn = screen.getByRole('button', { name: /Запомнить удачный опыт/i });
+    expect(thumbBtn).toBeEnabled();
+
+    fireEvent.click(thumbBtn);
+
+    await waitFor(() => {
+      expect(saveUserMemory).toHaveBeenCalledWith({
+        kind: 'positive_experience',
+        triggerContext: 'Какая погода сегодня?',
+        behaviorRule: 'Удачный ответ на запрос: Какая погода сегодня?',
+        exampleResponse: '26.12.2026, Новосибирск: -12°C, ясно.',
+      });
+    });
+
+    await waitFor(() => {
+      expect(thumbBtn).toBeDisabled();
+      expect(thumbBtn).toHaveTextContent('Сохранено в память');
+      expect(toast.success).toHaveBeenCalledWith(
+        'Удачный опыт сохранён в глобальную память агента',
+      );
+    });
+  });
+
+  it('shows error toast and keeps 👍 button enabled when saveUserMemory fails', async () => {
+    vi.mocked(saveUserMemory).mockRejectedValueOnce(new Error('DB locked'));
+
+    const messages: AgentMessage[] = [
+      {
+        id: 'u-err',
+        sessionId: 's-err',
+        role: 'user',
+        content: 'Погода в Новосибирске',
+        timestamp: 1000,
+      },
+      {
+        id: 'a-err',
+        sessionId: 's-err',
+        role: 'assistant',
+        content: '26.12.2026: -10°C',
+        timestamp: 2000,
+      },
+    ];
+
+    render(<AgentMessagesFeed messages={messages} />);
+
+    const thumbBtn = screen.getByRole('button', { name: /Запомнить удачный опыт/i });
+    fireEvent.click(thumbBtn);
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Не удалось сохранить удачный опыт в память');
+    });
+    expect(thumbBtn).toBeEnabled();
   });
 });

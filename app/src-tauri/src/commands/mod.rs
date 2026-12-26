@@ -40,6 +40,7 @@ pub mod storage;
 pub mod subagents;
 pub mod telemetry_bridge;
 pub mod terminal;
+pub mod user_memory;
 pub mod vram;
 pub mod welcome;
 pub mod wizard;
