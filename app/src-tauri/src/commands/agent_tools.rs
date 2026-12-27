@@ -728,8 +728,104 @@ pub fn format_read_only_tool_status(calls: &[ReadOnlyToolCall]) -> String {
     }
 }
 
+/// Autonomous global memory entry emitted by the LLM via `<remember ... />` or `<remember ...>...</remember>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RememberToolCall {
+    pub kind: String,
+    pub trigger_context: String,
+    pub behavior_rule: String,
+}
+
+fn normalize_remember_kind(raw: Option<String>) -> String {
+    match raw.as_deref().map(str::trim) {
+        Some("action_rule") => "action_rule".to_string(),
+        Some("successful_pattern") => "successful_pattern".to_string(),
+        Some("learned_fact") => "learned_fact".to_string(),
+        _ => "learned_fact".to_string(),
+    }
+}
+
+const MAX_REMEMBER_TRIGGER_CHARS: usize = 80;
+const MAX_REMEMBER_RULE_CHARS: usize = 300;
+
+fn truncate_chars_utf8(text: &str, max_chars: usize) -> String {
+    text.trim().chars().take(max_chars).collect()
+}
+
+fn build_remember_call(attrs: &str, body_override: Option<&str>) -> Option<RememberToolCall> {
+    let raw_rule = body_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| extract_xml_attr(attrs, "rule"))
+        .unwrap_or_default();
+    let behavior_rule = truncate_chars_utf8(&raw_rule, MAX_REMEMBER_RULE_CHARS);
+    if behavior_rule.is_empty() {
+        return None;
+    }
+    let raw_trigger = extract_xml_attr(attrs, "trigger")
+        .or_else(|| extract_xml_attr(attrs, "trigger_context"))
+        .unwrap_or_else(|| "общее".to_string());
+    let trigger_context = truncate_chars_utf8(&raw_trigger, MAX_REMEMBER_TRIGGER_CHARS);
+    let kind = normalize_remember_kind(extract_xml_attr(attrs, "kind"));
+    Some(RememberToolCall {
+        kind,
+        trigger_context,
+        behavior_rule,
+    })
+}
+
+/// Parses autonomous `<remember trigger="..." rule="..." kind="action_rule|learned_fact|successful_pattern" />`
+/// and paired `<remember trigger="..." kind="...">rule</remember>` tags from the visible portion of an LLM reply.
+/// Preserves document order, caps at 3 tags per turn, and ignores empty `behavior_rule` entries.
+pub fn parse_remember_tool_calls(response_text: &str) -> Vec<RememberToolCall> {
+    let visible = match response_text.rfind("</think>") {
+        Some(idx) => &response_text[idx + "</think>".len()..],
+        None => response_text,
+    };
+
+    let mut indexed_calls: Vec<(usize, RememberToolCall)> = Vec::new();
+    let mut matched_ranges: Vec<(usize, usize)> = Vec::new();
+
+    if let Ok(re_self) = Regex::new(r#"(?is)<remember\s+((?:"[^"]*"|'[^']*'|[^>"'])+?)\s*/>"#) {
+        for cap in re_self.captures_iter(visible) {
+            let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            matched_ranges.push((full.start(), full.end()));
+            if let Some(call) = build_remember_call(attrs.as_str(), None) {
+                indexed_calls.push((full.start(), call));
+            }
+        }
+    }
+
+    if let Ok(re_paired) = Regex::new(
+        r#"(?is)<remember\s+((?:"[^"]*"|'[^']*'|[^>"'/]|/+[^>"'/])+)>([\s\S]*?)</remember>"#,
+    ) {
+        for cap in re_paired.captures_iter(visible) {
+            let (Some(full), Some(attrs), Some(body)) = (cap.get(0), cap.get(1), cap.get(2)) else {
+                continue;
+            };
+            if is_inside_ranges(full.start(), &matched_ranges) {
+                continue;
+            }
+            if let Some(call) = build_remember_call(attrs.as_str(), Some(body.as_str())) {
+                indexed_calls.push((full.start(), call));
+            }
+        }
+    }
+
+    indexed_calls.sort_by_key(|(pos, _)| *pos);
+    indexed_calls
+        .into_iter()
+        .take(3)
+        .map(|(_, call)| call)
+        .collect()
+}
+
 /// Returns `true` when `reply` contains visible user-facing text after stripping
-/// `<think>...</think>` blocks, read-only tool XML tags, and horizontal separators (`---`).
+/// `<think>...</think>` blocks, read-only tool XML tags, `<remember>` tags, and separators (`---`).
 pub fn has_visible_reply_text(reply: &str) -> bool {
     let mut cleaned = reply.to_string();
     if let Ok(re_think) = Regex::new(r"(?is)<think>.*?</think>") {
@@ -740,6 +836,14 @@ pub fn has_visible_reply_text(reply: &str) -> bool {
     }
     if let Ok(re_open_think) = Regex::new(r"(?is)<think>.*$") {
         cleaned = re_open_think.replace_all(&cleaned, "").into_owned();
+    }
+    if let Ok(re_rem_self) = Regex::new(r#"(?is)<remember\s+(?:"[^"]*"|'[^']*'|[^>"'])*?/>"#) {
+        cleaned = re_rem_self.replace_all(&cleaned, "").into_owned();
+    }
+    if let Ok(re_rem_paired) =
+        Regex::new(r#"(?is)<remember\s+(?:"[^"]*"|'[^']*'|[^>"'/]|/+[^>"'/])*>[\s\S]*?</remember>"#)
+    {
+        cleaned = re_rem_paired.replace_all(&cleaned, "").into_owned();
     }
     if let Ok(re_tools) = Regex::new(
         r"(?is)<(?:read_file|read_file_lines|list_dir|grep_search|web_search|web_fetch|run_command|ssh_exec)\s+[^>]*?/?>",
@@ -2470,5 +2574,78 @@ export const x = 42;
 В папке `G:\Идеи и MVP` находятся проекты V1 MVP и заметки."#
         ));
         assert!(has_visible_reply_text("Готово, файлы проанализированы."));
+    }
+
+    #[test]
+    fn test_parse_remember_tool_calls_self_closing_paired_limit_and_validation() {
+        let reply = r#"<think>Пример <remember trigger="ignored" rule="из think" kind="learned_fact" /></think>
+Ответил пользователю.
+<remember trigger="rx580" rule="Максимум VRAM на RX 580 — 7500 МБ" kind="learned_fact" />
+<remember trigger="sqlite" kind="successful_pattern">Используй BEGIN IMMEDIATE вместо FOR UPDATE</remember>
+<remember trigger="стиль" rule="Пиши без воды" kind="action_rule" />
+<remember trigger="extra" rule="Четвёртый тег должен быть отброшен по лимиту" kind="learned_fact" />
+<remember trigger="empty" rule="   " kind="learned_fact" />"#;
+
+        let calls = parse_remember_tool_calls(reply);
+        assert_eq!(calls.len(), 3, "must cap at 3 valid tags, got: {calls:?}");
+
+        assert_eq!(
+            calls[0],
+            RememberToolCall {
+                kind: "learned_fact".to_string(),
+                trigger_context: "rx580".to_string(),
+                behavior_rule: "Максимум VRAM на RX 580 — 7500 МБ".to_string(),
+            }
+        );
+        assert_eq!(
+            calls[1],
+            RememberToolCall {
+                kind: "successful_pattern".to_string(),
+                trigger_context: "sqlite".to_string(),
+                behavior_rule: "Используй BEGIN IMMEDIATE вместо FOR UPDATE".to_string(),
+            }
+        );
+        assert_eq!(
+            calls[2],
+            RememberToolCall {
+                kind: "action_rule".to_string(),
+                trigger_context: "стиль".to_string(),
+                behavior_rule: "Пиши без воды".to_string(),
+            }
+        );
+
+        // Empty body and missing rule attribute are skipped
+        let empty_reply = r#"<remember trigger="bad" kind="learned_fact">   </remember>"#;
+        assert!(parse_remember_tool_calls(empty_reply).is_empty());
+        assert!(!has_visible_reply_text(
+            r#"<remember trigger="a" rule="b" kind="learned_fact" />"#
+        ));
+
+        // Quotes containing `>` (e.g. `Code -> Test -> Docs`) and UTF-8 safe length caps
+        let arrow_reply = r#"<remember trigger="цикл" rule="Code -> Test -> Docs" kind="successful_pattern" />
+<remember trigger="plan -> review" kind="successful_pattern">Plan -> Audit -> Code</remember>"#;
+        let arrow_calls = parse_remember_tool_calls(arrow_reply);
+        assert_eq!(arrow_calls.len(), 2, "got: {arrow_calls:?}");
+        assert_eq!(arrow_calls[0].behavior_rule, "Code -> Test -> Docs");
+        assert_eq!(arrow_calls[0].kind, "successful_pattern");
+        assert_eq!(arrow_calls[1].trigger_context, "plan -> review");
+        assert_eq!(arrow_calls[1].behavior_rule, "Plan -> Audit -> Code");
+        assert!(!has_visible_reply_text(arrow_reply));
+
+        let long_trigger = "Т".repeat(120);
+        let long_rule = "П".repeat(420);
+        let long_reply = format!(
+            r#"<remember trigger="{long_trigger}" rule="{long_rule}" kind="learned_fact" />"#
+        );
+        let long_calls = parse_remember_tool_calls(&long_reply);
+        assert_eq!(long_calls.len(), 1);
+        assert_eq!(
+            long_calls[0].trigger_context.chars().count(),
+            MAX_REMEMBER_TRIGGER_CHARS
+        );
+        assert_eq!(
+            long_calls[0].behavior_rule.chars().count(),
+            MAX_REMEMBER_RULE_CHARS
+        );
     }
 }

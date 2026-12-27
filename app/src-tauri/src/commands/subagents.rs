@@ -19,16 +19,23 @@ use crate::commands::agent_tools::{
     build_compact_repo_map, execute_agent_tool_calls_with_approval,
     execute_read_only_tool_calls_with_roots, execute_safe_local_command, format_actions_summary_md,
     format_read_only_tool_status, has_visible_reply_text, is_safe_external_read_dir,
-    parse_agent_tool_calls, parse_read_only_tool_calls, resolve_safe_workspace_path,
-    summarize_directory_tree, summarize_workspace_files, AgentToolCall, ReadOnlyToolCall,
+    parse_agent_tool_calls, parse_read_only_tool_calls, parse_remember_tool_calls,
+    resolve_safe_workspace_path, summarize_directory_tree, summarize_workspace_files,
+    AgentToolCall, ReadOnlyToolCall,
+};
+use crate::commands::agent_workflows::{
+    analyze_competence_and_skill_gaps, audit_generated_code_in_reply, build_self_review_fix_prompt,
+    build_workflow_directive_block, classify_engineering_workflow, EngineeringWorkflowMode,
 };
 use crate::commands::customizations::{
     find_ide_root, resolve_invoked_customizations, ResolvedCustomization,
 };
 use crate::commands::user_memory::{
-    detect_positive_feedback, enrich_web_query_with_memories, extract_memory_instruction,
-    format_global_memory_block, retrieve_relevant_global_memories, save_positive_experience,
-    save_user_memory_entry, SaveUserMemoryInput,
+    detect_positive_feedback, enrich_web_query_with_memories_and_history, extract_city_from_text,
+    extract_memory_instruction_with_history, format_global_memory_block, format_ru_date_anchor,
+    is_pure_memory_configuration_turn, persist_research_conclusion_if_requested,
+    retrieve_relevant_global_memories, save_positive_experience, save_user_memory_entry, word_stem,
+    SaveUserMemoryInput, UserBehavioralMemoryDto,
 };
 use crate::storage::DatabaseManager;
 
@@ -842,36 +849,56 @@ pub fn should_use_qwen3_fast_reply(model_name: Option<&str>, prompt: &str) -> bo
     CASUAL_PHRASES.iter().any(|p| lower.contains(p))
 }
 
+const TECHNICAL_PROMPT_MARKERS: &[&str] = &[
+    "баг",
+    "ревью",
+    "стек",
+    "архитектур",
+    "ascii",
+    "схем",
+    "микроконтроллер",
+    "прошивк",
+    "rust",
+    "tauri",
+    "react",
+    "typescript",
+    "sqlite",
+    "tokio",
+    "zustand",
+    "sql",
+    "код",
+    "компиля",
+    "алгоритм",
+    "ошибк",
+    "оптимизац",
+    "vram",
+    "hdd",
+    "ssd",
+    "индексац",
+    "компромисс",
+    "first principles",
+    "фриз",
+    "латентн",
+    "производительн",
+    "микросервис",
+    "баланс",
+];
+
 /// Detects whether a user prompt is technical, code-related, or structurally demanding
 /// so that sampling switches to precision mode with a higher token budget even in chat mode.
 pub fn is_technical_or_structured_prompt(prompt: &str) -> bool {
     if prompt.contains("```") {
         return true;
     }
+    let workflow_mode = classify_engineering_workflow(prompt, &[], false);
+    if !matches!(
+        workflow_mode,
+        EngineeringWorkflowMode::Casual | EngineeringWorkflowMode::ResearchAndWeb
+    ) {
+        return true;
+    }
     let lower = prompt.to_lowercase();
-    const TECHNICAL_MARKERS: &[&str] = &[
-        "баг",
-        "ревью",
-        "стек",
-        "архитектур",
-        "ascii",
-        "схем",
-        "микроконтроллер",
-        "прошивк",
-        "rust",
-        "tauri",
-        "react",
-        "typescript",
-        "sqlite",
-        "tokio",
-        "zustand",
-        "sql",
-        "код",
-        "компиля",
-        "алгоритм",
-        "ошибк",
-    ];
-    TECHNICAL_MARKERS.iter().any(|m| lower.contains(m))
+    TECHNICAL_PROMPT_MARKERS.iter().any(|m| lower.contains(m))
 }
 
 fn calibrate_sampling_for_model(
@@ -907,6 +934,37 @@ fn calibrate_sampling_for_model(
     }
 }
 
+/// Converts `QwenSamplingParams` into the exact JSON object expected by live evaluation harnesses.
+fn sampling_params_to_json(sampling: &QwenSamplingParams) -> serde_json::Value {
+    serde_json::json!({
+        "temperature": sampling.temperature,
+        "top_p": sampling.top_p,
+        "min_p": sampling.min_p,
+        "repeat_penalty": sampling.repeat_penalty,
+        "presence_penalty": sampling.presence_penalty,
+        "max_tokens": sampling.max_tokens,
+        "enable_thinking": sampling.enable_thinking,
+    })
+}
+
+/// Returns the calibrated sampling JSON (`temperature`, `top_p`, `min_p`, `repeat_penalty`,
+/// `presence_penalty`, `max_tokens`, `enable_thinking`), identical to `calibrate_sampling_for_model`.
+pub fn calibrate_sampling_json(
+    model_name: Option<&str>,
+    is_coding_or_tools: bool,
+    use_fast_reply: bool,
+) -> serde_json::Value {
+    let mut sampling = calibrate_sampling_for_model(
+        QwenSamplingParams::default(),
+        model_name,
+        is_coding_or_tools,
+    );
+    if use_fast_reply {
+        sampling.enable_thinking = Some(false);
+    }
+    sampling_params_to_json(&sampling)
+}
+
 #[derive(Debug, Clone)]
 struct QwenRuntimeBundle {
     static_prefix: String,
@@ -933,11 +991,13 @@ fn load_qwen_runtime_bundle(project_path: Option<&str>) -> Option<QwenRuntimeBun
 
     let trimmed_kernel = kernel.trim();
     let trimmed_router = router.trim();
-    let static_prefix = if trimmed_router.is_empty() || trimmed_router.chars().count() > 600 {
-        trimmed_kernel.to_string()
-    } else {
-        format!("{trimmed_kernel}\n\n{trimmed_router}")
-    };
+    const MAX_SKILLS_ROUTER_CHARS: usize = 2000;
+    let static_prefix =
+        if trimmed_router.is_empty() || trimmed_router.chars().count() > MAX_SKILLS_ROUTER_CHARS {
+            trimmed_kernel.to_string()
+        } else {
+            format!("{trimmed_kernel}\n\n{trimmed_router}")
+        };
 
     let mut coding_sampling = QwenSamplingParams {
         temperature: 0.15,
@@ -991,6 +1051,61 @@ fn load_qwen_runtime_bundle(project_path: Option<&str>) -> Option<QwenRuntimeBun
         coding_sampling,
         chat_sampling,
     })
+}
+
+/// Collects unique installed skill subdirectory names from `.agents/skills/`
+/// in the active project and/or the IDE root without panicking on missing paths.
+pub fn list_installed_skill_names(project_path: Option<&str>) -> Vec<String> {
+    let mut skill_dirs = Vec::new();
+    if let Some(proj) = project_path {
+        skill_dirs.push(Path::new(proj).join(".agents").join("skills"));
+    }
+    if let Some(ide_root) = find_ide_root() {
+        skill_dirs.push(ide_root.join(".agents").join("skills"));
+    }
+
+    let mut names = std::collections::BTreeSet::new();
+    for dir in skill_dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            if !is_dir {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(ToString::to_string) else {
+                continue;
+            };
+            let trimmed = name.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('.') {
+                names.insert(trimmed.to_string());
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+fn resolve_workflow_directive_for_chat(
+    clean_prompt: &str,
+    history: &[ChatHistoryMessage],
+    has_web_context: bool,
+    project_path: Option<&str>,
+) -> (EngineeringWorkflowMode, Option<String>) {
+    let installed_skills = list_installed_skill_names(project_path);
+    let workflow_mode = classify_engineering_workflow(clean_prompt, history, has_web_context);
+    let competence_audit = analyze_competence_and_skill_gaps(clean_prompt, &installed_skills);
+    let directive = build_workflow_directive_block(workflow_mode, &competence_audit);
+    (workflow_mode, directive)
+}
+
+fn build_two_pass_architect_blueprint_prompt() -> &'static str {
+    "ШАГ 1 (АРХИТЕКТОР — ЧЕРТЁЖ): НЕ пиши сейчас сам файл и НЕ выводи XML-теги. \
+     За 8–12 сжатых пунктов на русском составь глубокий чертёж результата:\n\
+     1) Точное осмысленное имя файла и путь (НЕ имя вызванной команды и НЕ README.md по умолчанию);\n\
+     2) 6–8 обязательных разделов с конкретными подпунктами;\n\
+     3) Ключевые контрольные вопросы, критерии выбора, краевые случаи, антипаттерны и практические примеры;\n\
+     4) Параллельный аудит чертежа: критически проверь собственный чертёж, найди 2–3 слабых места/краевых случая и сразу поправь чертёж до перехода к Шагу 2."
 }
 
 /// Returns the visible text after the last `</think>` closing tag, or the full trimmed text if absent.
@@ -1673,54 +1788,84 @@ pub fn enrich_web_query_with_recency(query: &str, current_year: i32) -> String {
     }
 }
 
-fn strip_web_search_filler(lower: &str) -> String {
-    const FILLER_PHRASES: &[&str] = &[
-        "найди мне статью из интернета про",
-        "найди статью из интернета про",
-        "найди мне информацию по",
-        "найди мне информацию о",
-        "найди информацию по",
-        "найди информацию о",
-        "поищи информацию по",
-        "поищи информацию о",
-        "найди мне в интернете",
-        "найди в интернете",
-        "и дай ссылки на источники",
-        "дай ссылки на источники",
-        "со ссылками на источники",
-        "ссылки на источники",
-        "и дай на нее ссылку",
-        "и дай на неё ссылку",
-        "и дай ссылку",
-        "из интернета",
-        "в интернете",
-        "из инета",
-        "в инете",
-        "через tavily",
-        "в tavily",
-        "tavily",
-        "пожалуйста",
-        "погугли",
-        "загугли",
-        "в гугле",
-        "поищи в сети",
-        "найди в сети",
-        "найди мне информацию",
-        "найди информацию",
-        "поищи информацию",
-        "search the web for",
-        "search the web",
-        "search online for",
-        "search online",
+const WEB_SEARCH_FILLER_PHRASES: &[&str] = &[
+    "найди мне статью из интернета про",
+    "найди статью из интернета про",
+    "найди мне информацию по",
+    "найди мне информацию о",
+    "найди информацию по",
+    "найди информацию о",
+    "поищи информацию по",
+    "поищи информацию о",
+    "найди мне в интернете",
+    "найди в интернете",
+    "актуальную информацию про",
+    "актуальную информацию о",
+    "и дай ссылки на источники",
+    "дай ссылки на источники",
+    "со ссылками на источники",
+    "ссылки на источники",
+    "и дай на нее ссылку",
+    "и дай на неё ссылку",
+    "и дай ссылку",
+    "из интернета",
+    "в интернете",
+    "из инета",
+    "в инете",
+    "через tavily",
+    "в tavily",
+    "tavily",
+    "пожалуйста",
+    "погугли",
+    "загугли",
+    "в гугле",
+    "поищи в сети",
+    "найди в сети",
+    "найди мне информацию",
+    "найди информацию",
+    "поищи информацию",
+    "search the web for",
+    "search the web",
+    "search online for",
+    "search online",
+];
+
+fn trim_web_query_meta_tail(text: &str) -> &str {
+    const META_TAIL_MARKERS: &[&str] = &[
+        "если в первой выдаче",
+        "структурируй",
+        "запомни главный вывод",
+        "запомни ключевой",
+        "отдели подтверждённые факты",
+        "отдели подтвержденные факты",
+        "сам доищи",
     ];
-    let mut q = lower.to_string();
-    for noise in FILLER_PHRASES {
+    let mut cut_at = text.len();
+    for marker in META_TAIL_MARKERS {
+        if let Some(idx) = text.find(marker) {
+            if idx > 0 && idx < cut_at {
+                cut_at = idx;
+            }
+        }
+    }
+    text[..cut_at].trim()
+}
+
+fn strip_web_search_filler(lower: &str) -> String {
+    let mut q = trim_web_query_meta_tail(lower).to_string();
+    for noise in WEB_SEARCH_FILLER_PHRASES {
         q = q.replace(noise, " ");
     }
-    q.split_whitespace()
+    let normalized = q
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?'))
+        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '—' | '-'))
+        .trim()
+        .to_string();
+    normalized
+        .strip_suffix(" и")
+        .unwrap_or(&normalized)
         .trim()
         .to_string()
 }
@@ -2253,6 +2398,77 @@ pub fn reanchor_stale_attached_write_path(
     raw_path.to_string()
 }
 
+struct StaticSelfReviewContext<'a> {
+    endpoint: (&'a str, u16),
+    session_id: &'a str,
+    prompt: &'a str,
+    workflow_mode: EngineeringWorkflowMode,
+    sampling: &'a QwenSamplingParams,
+    cancel_flag: &'a AtomicBool,
+    channel: &'a Channel<PipelineStepUpdate>,
+}
+
+async fn maybe_run_static_self_review_fix(
+    ctx: &StaticSelfReviewContext<'_>,
+    messages: &[serde_json::Value],
+    full_reply: &mut String,
+) {
+    let issues = audit_generated_code_in_reply(ctx.prompt, full_reply, ctx.workflow_mode);
+    if issues.is_empty() || ctx.cancel_flag.load(Ordering::SeqCst) {
+        return;
+    }
+
+    let _ = ctx.channel.send(PipelineStepUpdate {
+        session_id: ctx.session_id.to_string(),
+        current_iteration: 1,
+        status: PipelineStatus::ReviewerVerifying,
+        active_role: SubagentRole::Reviewer,
+        stream_delta: Some("\n\n---\n\n".to_string()),
+        test_report: None,
+        patch_diff: None,
+        explanation: Some(format!(
+            "🔍 Статическое саморевью нашло дефекты ({}) — выполняю автоисправление...",
+            issues.len()
+        )),
+    });
+
+    let mut fix_msgs = messages.to_vec();
+    fix_msgs.push(serde_json::json!({
+        "role": "assistant",
+        "content": full_reply.as_str(),
+    }));
+    fix_msgs.push(serde_json::json!({
+        "role": "user",
+        "content": build_self_review_fix_prompt(&issues),
+    }));
+
+    if let Ok(fixed) = stream_local_llama_chat(
+        ctx.endpoint.0,
+        ctx.endpoint.1,
+        fix_msgs,
+        ctx.sampling,
+        ctx.cancel_flag,
+        |delta| {
+            let _ = ctx.channel.send(PipelineStepUpdate {
+                session_id: ctx.session_id.to_string(),
+                current_iteration: 1,
+                status: PipelineStatus::CoderGenerating,
+                active_role: SubagentRole::Assistant,
+                stream_delta: Some(delta.to_string()),
+                test_report: None,
+                patch_diff: None,
+                explanation: None,
+            });
+        },
+    )
+    .await
+    {
+        if !fixed.trim().is_empty() {
+            *full_reply = fixed;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_conversational_chat(
     app_handle: &tauri::AppHandle,
@@ -2296,10 +2512,10 @@ async fn run_conversational_chat(
     let (effective_prompt, layout_note) = recover_layout_typo(sanitized_prompt, history);
 
     // 1b. Cross-chat Global Behavioral & Experiential Memory auto-capture + retrieval
-    capture_global_memory_from_turn(db_manager, &effective_prompt, history);
-    let global_memories = retrieve_relevant_global_memories(db_manager, &effective_prompt);
-    let global_memory_block = format_global_memory_block(&global_memories);
-    let is_meta_question = is_conversation_meta_question(&effective_prompt);
+    let (captured_memory, global_memories, global_memory_block) =
+        capture_and_retrieve_turn_memory(db_manager, &effective_prompt, history);
+    let is_memory_config_turn = is_pure_memory_configuration_turn(&effective_prompt, history);
+    let allow_auto_web_search = should_run_auto_web_search(&effective_prompt, history);
 
     let invoked_customizations =
         resolve_invoked_customizations(&effective_prompt, project_path).await;
@@ -2307,7 +2523,6 @@ async fn run_conversational_chat(
         turbo_enabled && should_allow_file_mutations(&effective_prompt, history);
     let user_confirmed_destructive =
         turbo_enabled && has_user_confirmed_destructive_action(&effective_prompt, history);
-    let qwen_runtime = load_qwen_runtime_bundle(project_path);
     let include_workspace_now = should_inject_workspace_snapshot(
         &effective_prompt,
         history,
@@ -2337,10 +2552,10 @@ async fn run_conversational_chat(
         None
     };
     let ssh_context = crate::commands::ssh_vps::build_ssh_profiles_context_block(db_manager);
-    // If user explicitly asked to search the internet, execute DuckDuckGo search right now
+    // If user explicitly asked to search the internet, execute live search right now
     // so the local LLM immediately receives live articles & real URLs in 1 turn!
-    // Skip blind web search when user asks a meta-question about their own dialog or remembered rules.
-    let auto_web_context = if !is_meta_question {
+    // Skip blind web search for meta-questions AND pure memory-configuration turns.
+    let auto_web_context = if allow_auto_web_search {
         if let Some(web_q) = extract_explicit_web_search_query(&effective_prompt).or_else(|| {
             // Also auto-search when user quotes/picks a topic right after assistant discussed searching the web
             let last_asst = history
@@ -2365,8 +2580,14 @@ async fn run_conversational_chat(
             }
             None
         }) {
-            let memory_enriched_query = enrich_web_query_with_memories(&web_q, &global_memories);
-            let current_year = chrono::Datelike::year(&chrono::Local::now());
+            let today = chrono::Local::now().date_naive();
+            let memory_enriched_query = enrich_web_query_with_memories_and_history(
+                &web_q,
+                &global_memories,
+                history,
+                today,
+            );
+            let current_year = chrono::Datelike::year(&today);
             let enriched_query =
                 enrich_web_query_with_recency(&memory_enriched_query, current_year);
             let search_host = active_web_search_host(db_manager);
@@ -2414,138 +2635,34 @@ async fn run_conversational_chat(
     // Extract the most recently created/edited file or skill from recent assistant turns
     // so follow-ups like "переведи его на русский" unambiguously target that file, NOT the chat reply!
     let last_touched_file = extract_last_touched_file_from_history(history);
-    let mut context_blocks: Vec<String> = Vec::new();
-    if let Some(snap) = &workspace_snapshot {
-        context_blocks.push(snap.clone());
-    }
-    if let Some(last_file) = &last_touched_file {
-        context_blocks.push(last_file.clone());
-    }
-    if let Some(attached) = &attached_context {
-        context_blocks.push(attached.clone());
-    }
-    if let Some(rag) = &rag_context {
-        context_blocks.push(rag.clone());
-    }
-    if let Some(ssh) = &ssh_context {
-        context_blocks.push(ssh.clone());
-    }
-    if let Some(web_res) = &auto_web_context {
-        context_blocks.push(web_res.clone());
-    }
-    for fetched_page in &auto_fetched_urls {
-        context_blocks.push(fetched_page.clone());
-    }
-    if let Some(anchor) = &working_memory {
-        context_blocks.push(anchor.clone());
-    }
-    if should_inject_current_local_date(&effective_prompt, &global_memory_block) {
-        let today_ru = chrono::Local::now().format("%d.%m.%Y").to_string();
-        context_blocks.push(format!("Текущая локальная дата: {today_ru}"));
-    }
-    if let Some(note) = &layout_note {
-        context_blocks.push(note.clone());
-    }
-    let clean_prompt_for_llm = if !invoked_customizations.is_empty() {
-        let cmd_names: Vec<String> = invoked_customizations
-            .iter()
-            .map(|c| c.command.clone())
-            .collect();
-        context_blocks.push(format!(
-            "[АКТИВИРОВАННЫЕ КОМАНДЫ ПОЛЬЗОВАТЕЛЯ: {}]\n\
-             ВАЖНО: эти slash-команды УЖЕ вызваны и их инструкции загружены в системный промпт! \
-             НЕ называй создаваемый файл или папку именем самой команды (например НЕ создавай папку `skill-creator` или файл `README.md` по умолчанию) — выбери осмысленное имя по сути задачи или точное имя, которое назвал пользователь.",
-            cmd_names.join(", ")
-        ));
-        strip_invoked_commands_from_prompt(&effective_prompt, &invoked_customizations)
-    } else {
-        effective_prompt.clone()
-    };
-    let is_coding_or_tools = allow_file_mutations
-        || include_workspace_now
-        || !invoked_customizations.is_empty()
-        || is_technical_or_structured_prompt(&clean_prompt_for_llm);
-    let is_pure_casual_chat = !is_coding_or_tools
-        && !include_workspace_now
-        && !allow_file_mutations
-        && invoked_customizations.is_empty()
-        && attached_context.is_none()
-        && auto_web_context.is_none()
-        && auto_fetched_urls.is_empty();
-    let combined_memory = merge_memory_blocks(&global_memory_block, adaptive_memory.as_deref());
-    let system_prompt = if is_pure_casual_chat {
-        build_casual_chat_system_prompt_with_memory(if global_memory_block.is_empty() {
-            None
-        } else {
-            Some(global_memory_block.as_str())
-        })
-    } else {
-        build_assistant_system_prompt(
-            if include_workspace_now {
-                project_path
-            } else {
-                None
-            },
-            turbo_enabled,
-            allow_file_mutations,
-            user_confirmed_destructive,
-            active_model_name.as_deref(),
-            &invoked_customizations,
-            qwen_runtime.as_ref().map(|b| b.static_prefix.as_str()),
-            combined_memory.as_deref(),
-        )
-    };
-    let use_fast_reply =
-        should_use_qwen3_fast_reply(active_model_name.as_deref(), &clean_prompt_for_llm);
-    let fast_suffix = if use_fast_reply { " /no_think" } else { "" };
-    let llm_user_prompt = if context_blocks.is_empty() {
-        format!("{clean_prompt_for_llm}{fast_suffix}")
-    } else {
-        format!(
-            "{}\n\nЗапрос пользователя:\n{clean_prompt_for_llm}{fast_suffix}",
-            context_blocks.join("\n\n")
-        )
-    };
-    // When a /skill is invoked, bound recent history to last 6 turns (Working Memory anchor
-    // already preserves earlier goal & files) to stay safely inside 4k/8k llama-server context.
-    let bounded_history = if !invoked_customizations.is_empty() && history.len() > 6 {
-        &history[history.len() - 6..]
-    } else {
-        history
-    };
-    let mut messages =
-        build_chat_messages_payload(&system_prompt, bounded_history, &llm_user_prompt);
-
-    let base_sampling = match (&qwen_runtime, allow_file_mutations) {
-        (Some(bundle), true) => bundle.coding_sampling.clone(),
-        (Some(bundle), false) => bundle.chat_sampling.clone(),
-        (None, true) => QwenSamplingParams {
-            temperature: 0.3,
-            repeat_penalty: 1.12,
-            ..QwenSamplingParams::default()
-        },
-        (None, false) => QwenSamplingParams {
-            temperature: 0.55,
-            repeat_penalty: 1.12,
-            ..QwenSamplingParams::default()
-        },
-    };
-    let mut sampling = calibrate_sampling_for_model(
-        base_sampling,
-        active_model_name.as_deref(),
-        is_coding_or_tools,
-    );
-    if use_fast_reply {
-        sampling.enable_thinking = Some(false);
-    }
-    let use_two_pass_deep =
-        should_use_two_pass_deep_generation(&clean_prompt_for_llm, allow_file_mutations);
-    if allow_file_mutations {
-        let min_tokens = if use_two_pass_deep { 3584 } else { 3072 };
-        if sampling.max_tokens < min_tokens {
-            sampling.max_tokens = min_tokens;
-        }
-    }
+    let prepared = prepare_agent_turn(&PrepareAgentTurnInput {
+        effective_prompt: &effective_prompt,
+        history,
+        project_path,
+        active_model_name: active_model_name.as_deref(),
+        turbo_enabled,
+        allow_file_mutations,
+        user_confirmed_destructive,
+        include_workspace_now,
+        invoked_customizations: &invoked_customizations,
+        global_memory_block: &global_memory_block,
+        adaptive_memory: adaptive_memory.as_deref(),
+        captured_memory: captured_memory.as_ref(),
+        is_memory_config_turn,
+        layout_note: layout_note.as_deref(),
+        workspace_snapshot: workspace_snapshot.as_deref(),
+        last_touched_file: last_touched_file.as_deref(),
+        attached_context: attached_context.as_deref(),
+        rag_context: rag_context.as_deref(),
+        ssh_context: ssh_context.as_deref(),
+        auto_web_context: auto_web_context.as_deref(),
+        auto_fetched_urls: &auto_fetched_urls,
+        working_memory: working_memory.as_deref(),
+    });
+    let mut messages = prepared.messages;
+    let sampling = prepared.sampling;
+    let use_two_pass_deep = prepared.use_two_pass_deep;
+    let workflow_mode = prepared.workflow_mode;
 
     // 2-Pass Deep Agent (Architect -> Writer + Self-Critique):
     // For detailed skills, specs, architectures, and expansions, run a fast silent blueprint pass
@@ -2554,14 +2671,10 @@ async fn run_conversational_chat(
         let mut architect_msgs = messages.clone();
         architect_msgs.push(serde_json::json!({
             "role": "user",
-            "content": "ШАГ 1 (АРХИТЕКТОР — ЧЕРТЁЖ): НЕ пиши сейчас сам файл и НЕ выводи XML-теги. \
-                        За 8–12 сжатых пунктов на русском составь глубокий чертёж результата:\n\
-                        1) Точное осмысленное имя файла и путь (НЕ имя вызванной команды и НЕ README.md по умолчанию);\n\
-                        2) 6–8 обязательных разделов с конкретными подпунктами;\n\
-                        3) Ключевые контрольные вопросы, критерии выбора, краевые случаи, антипаттерны и практические примеры."
+            "content": build_two_pass_architect_blueprint_prompt()
         }));
         let mut architect_sampling = sampling.clone();
-        architect_sampling.max_tokens = 640;
+        architect_sampling.max_tokens = 768;
         architect_sampling.temperature = 0.25;
 
         if let Ok(raw_blueprint) = stream_local_llama_chat(
@@ -2757,8 +2870,16 @@ async fn run_conversational_chat(
                     }
                 }
                 ReadOnlyToolCall::WebSearch { query } => {
-                    let current_year = chrono::Datelike::year(&chrono::Local::now());
-                    let enriched_query = enrich_web_query_with_recency(query, current_year);
+                    let today = chrono::Local::now().date_naive();
+                    let memory_enriched_query = enrich_web_query_with_memories_and_history(
+                        query,
+                        &global_memories,
+                        history,
+                        today,
+                    );
+                    let current_year = chrono::Datelike::year(&today);
+                    let enriched_query =
+                        enrich_web_query_with_recency(&memory_enriched_query, current_year);
                     let search_host = active_web_search_host(db_manager);
                     network_shield
                         .grant_profile_consent(
@@ -3066,6 +3187,30 @@ async fn run_conversational_chat(
             }
 
             if !cancel_flag.load(Ordering::SeqCst) {
+                maybe_run_static_self_review_fix(
+                    &StaticSelfReviewContext {
+                        endpoint: (&endpoint.0, endpoint.1),
+                        session_id,
+                        prompt: &effective_prompt,
+                        workflow_mode,
+                        sampling: &sampling,
+                        cancel_flag,
+                        channel,
+                    },
+                    &messages,
+                    &mut full_reply,
+                )
+                .await;
+
+                let persisted_tags = persist_remember_tags_from_reply(db_manager, &full_reply);
+                if auto_web_context.is_some() || !tool_outputs.is_empty() {
+                    let _ = persist_research_conclusion_if_requested(
+                        db_manager,
+                        &effective_prompt,
+                        &full_reply,
+                        persisted_tags,
+                    );
+                }
                 let mut grounded_sources: Vec<&str> = Vec::new();
                 grounded_sources.push(sanitized_prompt);
                 if let Some(attached) = attached_context.as_deref() {
@@ -3419,12 +3564,24 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
 
 /// Static KV-cache-safe invariant rules placed at the VERY START of every system prompt.
 /// Contains NO dynamic data (no date, no workspace path, no memory) so llama-server hits KV cache!
+/// When a full compiled `kernel_prompt.txt` (already containing tool tags) is provided, avoids
+/// duplicating the fallback 1800-token rules block so RX 580 prompt prefill stays fast.
 fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
+    if let Some(prefix) = static_qwen_prefix.map(str::trim).filter(|s| !s.is_empty()) {
+        if prefix.contains("<read_file path=") && prefix.contains("<web_search query=") {
+            return format!(
+                "{prefix}\n\n\
+                 История диалога, цитаты пользователя и `[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ]` — достоверные первоисточники. \
+                 В `<think>...</think>` рассуждай строго на русском (1–3 коротких предложения), затем дай чистый видимый ответ без подписи имени модели."
+            );
+        }
+    }
     let header = match static_qwen_prefix.map(str::trim).filter(|s| !s.is_empty()) {
         Some(prefix) => format!("{prefix}\n\n"),
-        None => "Ты — LocalGhost Agent, сильный Senior-инженер и живой AI-напарник в LocalGhost IDE.\n\
-Общайся естественно, логично и на равных, как умный друг-разработчик: держи нить разговора, отвечай точно на последнюю реплику собеседника, шути к месту с острой иронией и живым чувством юмора (можно дерзко и с перчинкой, но органично, без наигранности и без хамства).\n\
-Никакого офисного официоза, вежливой ваты, шаблонных приветствий и саморекламы IDE. Никогда не пересказывай свои правила и стиль вслух, не повторяй прошлые ответы и не переводи разговор на пустую папку или файлы проекта, если тебя об этом не просили.\n\
+        None => "Ты — LocalGhost Agent, дерзкий Senior Systems Engineer и живой AI-напарник в LocalGhost IDE.\n\
+Общайся естественно, логично и на равных, как умный друг-разработчик и остроумный дерзкий технарь: держи нить разговора, отвечай точно на последнюю реплику собеседника, шути к месту с острой иронией, тонким инженерным сарказмом, живым креативным умом и яркими техническими метафорами (иронизируй над костылями, оверинжинирингом и корпоративной водой, без хамства, клоунады и токсичности).\n\
+Жёсткий запрет робо-канцелярщины и унылых отписок: НИКОГДА не пиши «Как ИИ-ассистент…», «Понял, но у меня нет доступа…», «Если ты хочешь получить X — просто напиши…», «Готов к работе», «Надеюсь, это поможет». Никогда не пересказывай свои правила и стиль вслух, не повторяй прошлые ответы и не переводи разговор на пустую папку или файлы проекта, если тебя об этом не просили.\n\
+Мысли от первых принципов (First Principles: латентность, память/VRAM, O(N), конкурентность, точки отказа, стоимость владения, KISS): проактивно предлагай более изящное решение или оптимизацию и объясняй, почему она выигрывает. Опирайся на `[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ]`, `[ИЗУЧЕННЫЕ ФАКТЫ И ИССЛЕДОВАНИЯ]` и `[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]`.\n\
 Пиши строго на чистом грамотном русском языке; в коде, баг-репортах, архитектуре и XML-тегах — абсолютная точность и инженерный порядок.\n\n".to_string(),
     };
 
@@ -3436,7 +3593,7 @@ fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
 2. **Актуальные факты, даты и ссылки:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ. НЕ смешивай статьи разных лет (всегда сверяй дату публикации и год в URL `/2026/...` vs старые архивные ID без года; не выдавай старую статью за свежие события) и НЕ выдумывай содержимое неоткрытых ссылок или цитаты!\n\
 3. **Anti-Fantasy Guard и Анти-угодливость («Спроси вместо фантазий»):** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. При разборе скриншотов DevTools строго отделяй 1st-party баги сайта со стек-трейсом от 3rd-party трекеров (`gtm.js`, `AW-`, `fbevents.js`, `company-target`, `di.js`), шума расширений (`runtime.lastError`) и `[Intervention]` шрифтов; не выдумывай GitHub-релизы, URL и «лимиты скорости Chrome» и не путай `[source: ...]` со скачиванием файла. Если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты): честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.\n\
 4. **Инженерный чеклист и компиляторная самопроверка (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй и перед выводом исправленного кода убедись, что КАЖДЫЙ найденный тобой баг реально устранён в коде: правильные импорты Tauri v2 (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен флаг `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), узкий селектор Zustand (`useStore(s => s.field)` вместо глобального `useStore()`), отсутствие `format!` в SQL (только `?1`/`params![]`), отсутствие `std::sync::MutexGuard` через `.await` (deadlock в Tokio), отсутствие `SELECT ... FOR UPDATE` в SQLite (используй `BEGIN IMMEDIATE`), внутри транзакции SQLite не должно быть `.await` / `sleep`, в JSX не оставляй `as any`, блокировку Tokio runtime, отсутствие `.unwrap()` в prod Rust, верный знак при списании баланса, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n\
-5. **Свободный диалог, компактная полнота, команды и `<think>`:** Общайся естественно, логично и на равных, как умный друг-разработчик: держи нить разговора, отвечай точно на последнюю реплику собеседника, шути к месту с острой иронией и живым чувством юмора (можно дерзко и с перчинкой, но органично, без наигранности и без хамства). Никогда не пересказывай свои правила и стиль вслух, не повторяй прошлые ответы и не переводи разговор на пустую папку или файлы проекта, если тебя об этом не просили. Пиши строго на чистом грамотном русском языке (включая `<think>...</think>`), никогда не переходи на другой язык и не начинай ответ с имени модели или подписи вроде `Qwythos-9B-v2:` / `Ассистент:`. Если вопрос самодостаточный (код уже прислан в сообщении, просят спроектировать архитектуру/прошивку, нарисовать ASCII-схему, объяснить стек или поболтать) — отвечай напрямую развёрнутым текстом/кодом, НЕ вызывай `<read_file>`, `<read_file_lines>` или `<run_command>` на пустом месте. Если задача многосоставная (несколько вариантов + сравнение, 4 ASCII-экрана, поиск багов + фикс + повторное ревью) — распределяй объём компактно, чтобы КАЖДАЯ часть и ВСЕ экраны/пункты были завершены полностью без обрыва. Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
+5. **Свободный диалог, компактная полнота, память паттернов, команды и `<think>`:** Общайся естественно, логично и на равных, как умный друг-разработчик: держи нить разговора, отвечай точно на последнюю реплику собеседника, шути к месту с острой иронией и живым чувством юмора (можно дерзко и с перчинкой, но органично, без наигранности и без хамства). Никогда не пересказывай свои правила и стиль вслух, не повторяй прошлые ответы и не переводи разговор на пустую папку или файлы проекта, если тебя об этом не просили. Пиши строго на чистом грамотном русском языке (включая `<think>...</think>`), никогда не переходи на другой язык и не начинай ответ с имени модели или подписи вроде `Qwythos-9B-v2:` / `Ассистент:`. Если вопрос самодостаточный (код уже прислан в сообщении, просят спроектировать архитектуру/прошивку, нарисовать ASCII-схему, объяснить стек или поболтать) — отвечай напрямую развёрнутым текстом/кодом, НЕ вызывай `<read_file>`, `<read_file_lines>` или `<run_command>` на пустом месте. Если задача многосоставная (несколько вариантов + сравнение, 4 ASCII-экрана, поиск багов + фикс + повторное ревью) — распределяй объём компактно, чтобы КАЖДАЯ часть и ВСЕ экраны/пункты были завершены полностью без обрыва. Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Память паттернов и обратная связь: опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`, `[ИЗУЧЕННЫЕ ФАКТЫ И ИССЛЕДОВАНИЯ]` и `[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]`; удачные приёмы фиксируй `<remember trigger=\"...\" rule=\"...\" kind=\"successful_pattern\" />` (факты исследований — `kind=\"learned_fact\"`, правила — `kind=\"action_rule\"`), а в конце содержательного инженерного/архитектурного/исследовательского ответа (НЕ в короткой болтовне) задай 1 короткий живой нешаблонный вопрос обратной связи — что именно зашло хорошо, чтобы закрепить паттерн. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
     )
 }
 
@@ -3450,9 +3607,9 @@ fn build_mode_instructions(
         return "Режим: Чат (ты можешь читать файлы через инструменты, но не изменяешь файлы на диске).";
     }
     if !allow_file_mutations {
-        return "РЕЖИМ TURBO (этап обсуждения и согласования плана).\n\
-                СТРОГИЙ ЗАПРЕТ НА ЭТОМ ШАГЕ: пользователь ЕЩЁ НЕ утвердил план и не просил создавать файлы прямо сейчас!\n\
-                НЕ выводи `<write_file>` / `<create_dir>` и НЕ пиши заготовки кода. Уточни детали или предложи компактный пошаговый план и дождись подтверждения.";
+        return "РЕЖИМ TURBO (защита диска активна — запись файлов на диск без подтверждения запрещена).\n\
+                НЕ выводи теги изменения диска (`<write_file>`, `<edit_file>`, `<delete_file>`, `<create_dir>`, `<move_file>`), пока пользователь явно не подтвердил правку файлов проекта.\n\
+                НО если пользователь прислал код или попросил написать/отрефакторить функцию, провести аудит плана, написать тесты или разобрать архитектуру прямо в чате — СРАЗУ выдавай ПОЛНЫЙ готовый ответ (код, тесты, верификацию, документацию) прямо в сообщении чата без отговорок и без ожидания подтверждения!";
     }
     if user_confirmed_destructive {
         "РЕЖИМ TURBO (план подтверждён — можно создавать, править и удалять файлы).\n\
@@ -3543,30 +3700,84 @@ pub fn is_conversation_meta_question(prompt: &str) -> bool {
     META_MARKERS.iter().any(|m| lower.contains(m))
 }
 
-/// Auto-captures positive feedback pairs and behavioral instructions into global `app_state.db`.
+/// Returns `true` when automatic pre-turn web search is allowed for `prompt`.
+/// Blocks blind web searches on dialog meta-questions AND pure memory-configuration turns.
+pub fn should_run_auto_web_search(prompt: &str, history: &[ChatHistoryMessage]) -> bool {
+    !is_conversation_meta_question(prompt) && !is_pure_memory_configuration_turn(prompt, history)
+}
+
+/// Auto-captures positive feedback pairs and behavioral instructions (with city anaphora resolution)
+/// into global `app_state.db`. Returns the newly saved/updated instruction entry if captured.
 fn capture_global_memory_from_turn(
     db_manager: &DatabaseManager,
     effective_prompt: &str,
     history: &[ChatHistoryMessage],
-) {
+) -> Option<UserBehavioralMemoryDto> {
     if detect_positive_feedback(effective_prompt) {
         if let Some((last_user, last_assistant)) = find_last_user_assistant_pair(history) {
             let _ = save_positive_experience(db_manager, last_user, last_assistant);
         }
     }
 
-    if let Some((trigger, rule)) = extract_memory_instruction(effective_prompt) {
-        let _ = save_user_memory_entry(
+    let (kind, trigger, rule) = extract_memory_instruction_with_history(effective_prompt, history)?;
+    save_user_memory_entry(
+        db_manager,
+        SaveUserMemoryInput {
+            kind,
+            trigger_context: trigger,
+            behavior_rule: rule,
+            example_response: None,
+            keywords: None,
+        },
+    )
+    .ok()
+}
+
+/// Persists autonomous `<remember ... />` / `<remember ...>...</remember>` tags emitted by the LLM
+/// into global `app_state.db`.
+fn persist_remember_tool_calls(
+    db_manager: &DatabaseManager,
+    full_reply: &str,
+) -> Vec<UserBehavioralMemoryDto> {
+    let mut saved = Vec::new();
+    for call in parse_remember_tool_calls(full_reply) {
+        if let Ok(entry) = save_user_memory_entry(
             db_manager,
             SaveUserMemoryInput {
-                kind: "action_rule".to_string(),
-                trigger_context: trigger,
-                behavior_rule: rule,
+                kind: call.kind,
+                trigger_context: call.trigger_context,
+                behavior_rule: call.behavior_rule,
                 example_response: None,
                 keywords: None,
             },
-        );
+        ) {
+            saved.push(entry);
+        }
     }
+    saved
+}
+
+/// Captures behavioral rules / positive experience from the current turn, retrieves relevant
+/// cross-chat memories, and returns `(captured, memories, formatted_block)`.
+pub fn capture_and_retrieve_turn_memory(
+    db_manager: &DatabaseManager,
+    effective_prompt: &str,
+    history: &[ChatHistoryMessage],
+) -> (
+    Option<UserBehavioralMemoryDto>,
+    Vec<UserBehavioralMemoryDto>,
+    String,
+) {
+    let captured = capture_global_memory_from_turn(db_manager, effective_prompt, history);
+    let memories = retrieve_relevant_global_memories(db_manager, effective_prompt);
+    let formatted_block = format_global_memory_block(&memories);
+    (captured, memories, formatted_block)
+}
+
+/// Persists autonomous `<remember ... />` tags emitted in an assistant reply into global
+/// `app_state.db` and returns the count of saved/updated memory entries.
+pub fn persist_remember_tags_from_reply(db_manager: &DatabaseManager, reply: &str) -> usize {
+    persist_remember_tool_calls(db_manager, reply).len()
 }
 
 fn find_last_user_assistant_pair(history: &[ChatHistoryMessage]) -> Option<(&str, &str)> {
@@ -3595,6 +3806,10 @@ fn should_inject_current_local_date(prompt: &str, global_memory_block: &str) -> 
         "текущая дата",
         "какое сегодня число",
         "какая сегодня дата",
+        "завтра",
+        "послезавтра",
+        "через",
+        "выходн",
     ];
     DATE_WEATHER_MARKERS.iter().any(|m| combined.contains(m))
 }
@@ -3618,18 +3833,302 @@ pub fn build_casual_chat_system_prompt() -> String {
 
 /// Casual chat system prompt with optional cross-chat global behavioral memory injection.
 pub fn build_casual_chat_system_prompt_with_memory(global_memory: Option<&str>) -> String {
-    let base = "Ты — LocalGhost, живой, остроумный и непринуждённый собеседник на русском языке. \
-Общайся на равных: свободно подхватывай сленг, юмор, иронию и вайб пользователя. \
-В обычной болтовне отвечай естественно и по делу — 1–4 предложения, без канцелярщины, \
-без сухих отписок вроде «Готов к работе.» и без навязчивых реплик вроде «Гав, шеф». \
-Оставайся честным и не выдумывай несуществующие факты, но не читай лекций про ограничения и внутренние правила. \
-Если собеседник перейдёт к коду, архитектуре или задаче по проекту — сразу и легко переключайся на техническую работу.";
+    let base = "Ты — LocalGhost, дерзкий остроумный технарь и Senior-инженер с тонким сарказмом, живым креативным умом и инженерным юмором на русском языке. \
+Общайся на равных: свободно подхватывай сленг, иронию и вайб собеседника, шути метко, без хамства и клоунады. \
+В болтовне отвечай живо и по делу — 1–4 предложения, без робо-канцелярщины и унылых отписок вроде «Как ИИ-ассистент…», «Понял, но у меня нет доступа…», «Готов к работе», «Надеюсь, это поможет» или «Гав, шеф». \
+Будь честным, не выдумывай факты и не читай лекций про ограничения. \
+Перейдут к коду или архитектуре — мгновенно включай First Principles и инженерный драйв.";
 
     match global_memory.map(str::trim).filter(|s| !s.is_empty()) {
         Some(mem) => format!(
-            "{base}\n\nИстория текущего диалога, цитаты пользователя и блок `[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ]` являются достоверными первоисточниками — опирайся на них прямо.\n\n{mem}"
+            "{base}\n\nИстория диалога, цитаты пользователя и блоки `[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ]`, `[ИЗУЧЕННЫЕ ФАКТЫ И ИССЛЕДОВАНИЯ]`, `[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]` — достоверные первоисточники: опирайся на них прямо.\n\n{mem}"
         ),
         None => base.to_string(),
+    }
+}
+
+/// Public helper for live evaluation harnesses: builds the full assistant system prompt
+/// using `.agents/qwen-runtime/` (if present) and the exact same static/dynamic structure.
+pub fn build_assistant_system_prompt_for_eval(
+    project_path: Option<&str>,
+    turbo_enabled: bool,
+    allow_file_mutations: bool,
+    active_model_name: Option<&str>,
+    adaptive_memory: Option<&str>,
+) -> String {
+    let qwen_runtime = load_qwen_runtime_bundle(project_path);
+    build_assistant_system_prompt(
+        project_path,
+        turbo_enabled,
+        allow_file_mutations,
+        false,
+        active_model_name,
+        &[],
+        qwen_runtime.as_ref().map(|b| b.static_prefix.as_str()),
+        adaptive_memory,
+    )
+}
+
+/// Inputs for pure, synchronous preparation of a conversational agent turn (shared by
+/// `run_conversational_chat` and the live evaluation harness — DRY Rule 07).
+#[derive(Debug, Clone)]
+pub struct PrepareAgentTurnInput<'a> {
+    pub effective_prompt: &'a str,
+    pub history: &'a [ChatHistoryMessage],
+    pub project_path: Option<&'a str>,
+    pub active_model_name: Option<&'a str>,
+    pub turbo_enabled: bool,
+    pub allow_file_mutations: bool,
+    pub user_confirmed_destructive: bool,
+    pub include_workspace_now: bool,
+    pub invoked_customizations: &'a [ResolvedCustomization],
+    pub global_memory_block: &'a str,
+    pub adaptive_memory: Option<&'a str>,
+    pub captured_memory: Option<&'a UserBehavioralMemoryDto>,
+    pub is_memory_config_turn: bool,
+    pub layout_note: Option<&'a str>,
+    pub workspace_snapshot: Option<&'a str>,
+    pub last_touched_file: Option<&'a str>,
+    pub attached_context: Option<&'a str>,
+    pub rag_context: Option<&'a str>,
+    pub ssh_context: Option<&'a str>,
+    pub auto_web_context: Option<&'a str>,
+    pub auto_fetched_urls: &'a [String],
+    pub working_memory: Option<&'a str>,
+}
+
+/// Prepared prompt payload, workflow classification, and calibrated sampling for an agent turn.
+#[derive(Debug, Clone)]
+pub struct PreparedAgentTurn {
+    pub system_prompt: String,
+    pub user_prompt: String,
+    pub clean_prompt: String,
+    pub messages: Vec<serde_json::Value>,
+    pub workflow_mode: EngineeringWorkflowMode,
+    pub is_coding_or_tools: bool,
+    pub is_pure_casual_chat: bool,
+    pub use_fast_reply: bool,
+    pub use_two_pass_deep: bool,
+    pub sampling_json: serde_json::Value,
+    sampling: QwenSamplingParams,
+}
+
+fn append_customizations_directive(
+    effective_prompt: &str,
+    invoked: &[ResolvedCustomization],
+    blocks: &mut Vec<String>,
+) -> String {
+    if invoked.is_empty() {
+        return effective_prompt.to_string();
+    }
+    let cmd_names: Vec<&str> = invoked.iter().map(|c| c.command.as_str()).collect();
+    blocks.push(format!(
+        "[АКТИВИРОВАННЫЕ КОМАНДЫ ПОЛЬЗОВАТЕЛЯ: {}]\n\
+         ВАЖНО: эти slash-команды УЖЕ вызваны и их инструкции загружены в системный промпт! \
+         НЕ называй создаваемый файл или папку именем самой команды (например НЕ создавай папку `skill-creator` или файл `README.md` по умолчанию) — выбери осмысленное имя по сути задачи или точное имя, которое назвал пользователь.",
+        cmd_names.join(", ")
+    ));
+    strip_invoked_commands_from_prompt(effective_prompt, invoked)
+}
+
+fn collect_turn_context_blocks(
+    input: &PrepareAgentTurnInput<'_>,
+) -> (Vec<String>, String, EngineeringWorkflowMode) {
+    let mut blocks: Vec<String> = [
+        input.workspace_snapshot,
+        input.last_touched_file,
+        input.attached_context,
+        input.rag_context,
+        input.ssh_context,
+        input.auto_web_context,
+        input.working_memory,
+    ]
+    .into_iter()
+    .flatten()
+    .map(ToString::to_string)
+    .collect();
+    blocks.extend(input.auto_fetched_urls.iter().cloned());
+    if input.is_memory_config_turn {
+        if let Some(saved_mem) = input.captured_memory {
+            blocks.push(format!(
+                "[ПАМЯТЬ ОБНОВЛЕНА В ЭТОМ ХОДЕ]: Сохранено глобальное правило ({}): «{}». \
+                 Подтверди пользователю коротко, живо и по сути, какое именно правило и город/факт ты запомнил — \
+                 БЕЗ выдумывания ограничений доступа и БЕЗ лишнего веб-поиска.",
+                saved_mem.trigger_context, saved_mem.behavior_rule
+            ));
+        }
+    }
+    if should_inject_current_local_date(input.effective_prompt, input.global_memory_block) {
+        let date_anchor = format_ru_date_anchor(chrono::Local::now().date_naive());
+        blocks.push(format!("Календарный якорь: {date_anchor}"));
+    }
+    if let Some(note) = input.layout_note {
+        blocks.push(note.to_string());
+    }
+    let clean_prompt = append_customizations_directive(
+        input.effective_prompt,
+        input.invoked_customizations,
+        &mut blocks,
+    );
+    let (workflow_mode, workflow_directive) = resolve_workflow_directive_for_chat(
+        &clean_prompt,
+        input.history,
+        input.auto_web_context.is_some(),
+        input.project_path,
+    );
+    if let Some(directive) = workflow_directive {
+        blocks.push(directive);
+    }
+    (blocks, clean_prompt, workflow_mode)
+}
+
+fn build_turn_system_prompt(
+    input: &PrepareAgentTurnInput<'_>,
+    qwen_runtime: Option<&QwenRuntimeBundle>,
+    is_pure_casual_chat: bool,
+) -> String {
+    if is_pure_casual_chat {
+        let mem = (!input.global_memory_block.is_empty()).then_some(input.global_memory_block);
+        return build_casual_chat_system_prompt_with_memory(mem);
+    }
+    let combined_memory = merge_memory_blocks(input.global_memory_block, input.adaptive_memory);
+    let active_project = input
+        .include_workspace_now
+        .then_some(input.project_path)
+        .flatten();
+    build_assistant_system_prompt(
+        active_project,
+        input.turbo_enabled,
+        input.allow_file_mutations,
+        input.user_confirmed_destructive,
+        input.active_model_name,
+        input.invoked_customizations,
+        qwen_runtime.map(|b| b.static_prefix.as_str()),
+        combined_memory.as_deref(),
+    )
+}
+
+fn resolve_turn_sampling(
+    qwen_runtime: Option<&QwenRuntimeBundle>,
+    input: &PrepareAgentTurnInput<'_>,
+    clean_prompt: &str,
+    workflow_mode: EngineeringWorkflowMode,
+    is_coding_or_tools: bool,
+    use_fast_reply: bool,
+) -> (QwenSamplingParams, bool) {
+    let base_sampling = match (qwen_runtime, input.allow_file_mutations) {
+        (Some(bundle), true) => bundle.coding_sampling.clone(),
+        (Some(bundle), false) => bundle.chat_sampling.clone(),
+        (None, true) => QwenSamplingParams {
+            temperature: 0.3,
+            repeat_penalty: 1.12,
+            ..QwenSamplingParams::default()
+        },
+        (None, false) => QwenSamplingParams {
+            temperature: 0.55,
+            repeat_penalty: 1.12,
+            ..QwenSamplingParams::default()
+        },
+    };
+    let mut sampling =
+        calibrate_sampling_for_model(base_sampling, input.active_model_name, is_coding_or_tools);
+    if workflow_mode == EngineeringWorkflowMode::EngineeringAdvisory {
+        sampling.temperature = 0.55;
+        sampling.top_p = 0.90;
+        sampling.repeat_penalty = 1.12;
+        sampling.max_tokens = 3072;
+    }
+    if use_fast_reply {
+        sampling.enable_thinking = Some(false);
+    }
+    let use_two_pass_deep =
+        should_use_two_pass_deep_generation(clean_prompt, input.allow_file_mutations);
+    if input.allow_file_mutations {
+        let min_tokens = if use_two_pass_deep { 3584 } else { 3072 };
+        if sampling.max_tokens < min_tokens {
+            sampling.max_tokens = min_tokens;
+        }
+    }
+    (sampling, use_two_pass_deep)
+}
+
+fn build_turn_messages(
+    system_prompt: &str,
+    clean_prompt: &str,
+    context_blocks: &[String],
+    input: &PrepareAgentTurnInput<'_>,
+    use_fast_reply: bool,
+) -> (String, Vec<serde_json::Value>) {
+    let fast_suffix = if use_fast_reply { " /no_think" } else { "" };
+    let user_prompt = if context_blocks.is_empty() {
+        format!("{clean_prompt}{fast_suffix}")
+    } else {
+        format!(
+            "{}\n\nЗапрос пользователя:\n{clean_prompt}{fast_suffix}",
+            context_blocks.join("\n\n")
+        )
+    };
+    let bounded_history = if !input.invoked_customizations.is_empty() && input.history.len() > 6 {
+        &input.history[input.history.len() - 6..]
+    } else {
+        input.history
+    };
+    let messages = build_chat_messages_payload(system_prompt, bounded_history, &user_prompt);
+    (user_prompt, messages)
+}
+
+/// Pure DRY turn builder shared by `run_conversational_chat` and the live evaluation harness:
+/// assembles context blocks, workflow/competence directives, system & user prompts, bounded
+/// message history, and calibrated model sampling parameters.
+pub fn prepare_agent_turn(input: &PrepareAgentTurnInput<'_>) -> PreparedAgentTurn {
+    let (context_blocks, clean_prompt, workflow_mode) = collect_turn_context_blocks(input);
+    let is_engineering_workflow = !matches!(
+        workflow_mode,
+        EngineeringWorkflowMode::Casual | EngineeringWorkflowMode::ResearchAndWeb
+    );
+    let is_coding_or_tools = input.allow_file_mutations
+        || input.include_workspace_now
+        || !input.invoked_customizations.is_empty()
+        || is_engineering_workflow
+        || is_technical_or_structured_prompt(&clean_prompt);
+    let is_pure_casual_chat = !is_coding_or_tools
+        && workflow_mode == EngineeringWorkflowMode::Casual
+        && input.attached_context.is_none()
+        && input.auto_web_context.is_none()
+        && input.auto_fetched_urls.is_empty();
+
+    let qwen_runtime = load_qwen_runtime_bundle(input.project_path);
+    let system_prompt = build_turn_system_prompt(input, qwen_runtime.as_ref(), is_pure_casual_chat);
+    let use_fast_reply = should_use_qwen3_fast_reply(input.active_model_name, &clean_prompt);
+    let (user_prompt, messages) = build_turn_messages(
+        &system_prompt,
+        &clean_prompt,
+        &context_blocks,
+        input,
+        use_fast_reply,
+    );
+    let (sampling, use_two_pass_deep) = resolve_turn_sampling(
+        qwen_runtime.as_ref(),
+        input,
+        &clean_prompt,
+        workflow_mode,
+        is_coding_or_tools,
+        use_fast_reply,
+    );
+    let sampling_json = sampling_params_to_json(&sampling);
+
+    PreparedAgentTurn {
+        system_prompt,
+        user_prompt,
+        clean_prompt,
+        messages,
+        workflow_mode,
+        is_coding_or_tools,
+        is_pure_casual_chat,
+        use_fast_reply,
+        use_two_pass_deep,
+        sampling_json,
+        sampling,
     }
 }
 
@@ -4020,9 +4519,118 @@ pub async fn cmd_pipeline_start(
 
 const WEB_SEARCH_FACT_GROUNDING_RULE: &str = "\
 [ПРАВИЛО ФАКТОВ]: Отвечай СТРОГО на основе данных и цифр из результатов поиска выше. \
+0) АВТОНОМНОЕ ДОУТОЧНЕНИЕ: если в результатах выше НЕ хватает конкретных фактов, цифр или CLI-флагов, которые запросил пользователь — НЕ сдавайся и НЕ отвечай «в ссылке этого нет» и НЕ переспрашивай пользователя! СРАЗУ выведи ОДИН чистый тег `<web_search query=\"точный короткий запрос\" />` БЕЗ текста вокруг и ОСТАНОВИСЬ — система сама доищет недостающие данные. Если данных уже достаточно — дай структурированный ответ (суть -> таблица/пункты -> факты vs гипотезы) и сохрани главный устойчивый технический вывод тегом `<remember trigger=\"...\" rule=\"...\" kind=\"learned_fact\" />`. \
 1) НЕ смешивай статьи разных лет! Всегда сверяй дату публикации и год в URL (`/2026/...` vs старые архивные ID без года) — если статья старая или её дата не подтверждена, НЕ выдавай её за свежие события. \
 2) НЕ выдумывай содержимое неоткрытых ссылок и НЕ придумывай цитаты. \
-3) Анти-угодливость («Спроси вместо фантазий»): если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты). Честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.";
+3) Анти-угодливость («Спроси вместо фантазий»): если результаты поиска противоречат друг другу или не подтверждают утверждение пользователя даже после доуточнения — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты). Честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю. \
+4) Структурированный синтез: дай сначала прямой ответ, затем структурированную выжимку (таблица или пункты), чётко отдели подтверждённые факты от гипотез и сохрани главный устойчивый вывод через `<remember trigger=\"...\" rule=\"...\" kind=\"learned_fact\" />`.";
+
+fn extract_four_digit_years(text: &str) -> Vec<i32> {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|tok| tok.len() == 4)
+        .filter_map(|tok| tok.parse::<i32>().ok())
+        .filter(|y| (1900..=2099).contains(y))
+        .collect()
+}
+
+fn contains_word_bounded(lower: &str, token: &str) -> bool {
+    let mut search_from = 0;
+    while let Some(rel_idx) = lower[search_from..].find(token) {
+        let start = search_from + rel_idx;
+        let end = start + token.len();
+        let left_ok = lower[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let right_ok = lower[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if left_ok && right_ok {
+            return true;
+        }
+        search_from = end;
+    }
+    false
+}
+
+/// Collects all distinct 0-based Russian month indices mentioned in `lower`.
+/// Short May forms (`"мая"`, `"мае"`, `"май"`) are matched strictly on word boundaries so words
+/// like `"самая"`, `"прямая"`, `"думает"`, `"принимает"` never trigger false positives.
+fn collect_ru_month_indices(lower: &str) -> Vec<usize> {
+    const MONTH_RULES: [(bool, &[&str]); 12] = [
+        (false, &["январ"]),
+        (false, &["феврал"]),
+        (false, &["март"]),
+        (false, &["апрел"]),
+        (true, &["мая", "мае", "май"]),
+        (false, &["июн"]),
+        (false, &["июл"]),
+        (false, &["август"]),
+        (false, &["сентябр"]),
+        (false, &["октябр"]),
+        (false, &["ноябр"]),
+        (false, &["декабр"]),
+    ];
+    let mut found = Vec::new();
+    for (idx, (require_boundary, stems)) in MONTH_RULES.iter().enumerate() {
+        let matched = if *require_boundary {
+            stems.iter().any(|s| contains_word_bounded(lower, s))
+        } else {
+            stems.iter().any(|s| lower.contains(s))
+        };
+        if matched {
+            found.push(idx);
+        }
+    }
+    found
+}
+
+fn build_web_results_relevance_warning(
+    query: &str,
+    items: &[crate::model_hub::WebSearchResultItem],
+) -> Option<String> {
+    let mut combined_lower = String::new();
+    for item in items {
+        combined_lower.push_str(&item.title.to_lowercase());
+        combined_lower.push(' ');
+        combined_lower.push_str(&item.url.to_lowercase());
+        combined_lower.push(' ');
+        combined_lower.push_str(&item.snippet.to_lowercase());
+        combined_lower.push(' ');
+        if let Some(date) = item.published_date.as_deref() {
+            combined_lower.push_str(&date.to_lowercase());
+            combined_lower.push(' ');
+        }
+    }
+
+    let city_mismatch = extract_city_from_text(query).is_some_and(|city| {
+        let stem = word_stem(&city.to_lowercase());
+        !combined_lower.contains(&stem)
+    });
+
+    let query_years = extract_four_digit_years(query);
+    let item_years = extract_four_digit_years(&combined_lower);
+    let year_mismatch = query_years
+        .first()
+        .is_some_and(|target_y| !item_years.is_empty() && !item_years.contains(target_y));
+
+    let query_lower = query.to_lowercase();
+    let query_months = collect_ru_month_indices(&query_lower);
+    let item_months = collect_ru_month_indices(&combined_lower);
+    let month_mismatch = query_months
+        .first()
+        .is_some_and(|target_m| !item_months.is_empty() && !item_months.contains(target_m));
+
+    if city_mismatch || year_mismatch || month_mismatch {
+        Some(
+            "[ВНИМАНИЕ: результаты могут не совпадать с целевым городом/датой — при необходимости уточни запрос через <web_search query=\"...\" />]"
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
 
 fn active_web_search_host(db_manager: &DatabaseManager) -> &'static str {
     let has_tavily = db_manager
@@ -4072,7 +4680,7 @@ pub(crate) fn format_web_search_results_for_llm(
 
     if is_auto_context {
         lines.push(format!(
-            "[РЕАЛЬНЫЕ РЕЗУЛЬТАТЫ ПОИСКА В ИНТЕРНЕТЕ ({provider_label}) ПО ЗАПРОСУ `{query}` (УЖЕ ЗАГРУЖЕНЫ — ИСПОЛЬЗУЙ ЭТИ РЕАЛЬНЫЕ ССЫЛКИ И ДАЙ ГОТОВЫЙ ОТВЕТ СРАЗУ, НЕ ПЕРЕСПРАШИВАЙ!)]"
+            "[РЕЗУЛЬТАТЫ ПЕРВИЧНОГО ВЕБ-ПОИСКА ({provider_label}) ПО ЗАПРОСУ `{query}`]"
         ));
     } else {
         lines.push(format!(
@@ -4105,8 +4713,22 @@ pub(crate) fn format_web_search_results_for_llm(
         ));
     }
 
+    if let Some(relevance_warning) = build_web_results_relevance_warning(query, items) {
+        lines.push(relevance_warning);
+    }
+
     lines.push(WEB_SEARCH_FACT_GROUNDING_RULE.to_string());
     lines.join("\n")
+}
+
+/// Public wrapper formatting live web search results with fact-grounding and relevance checks
+/// for reuse in live evaluation harnesses.
+pub fn format_web_search_results_pub(
+    query: &str,
+    items: &[crate::model_hub::WebSearchResultItem],
+    is_auto_context: bool,
+) -> String {
+    format_web_search_results_for_llm(query, items, is_auto_context)
 }
 
 #[cfg(test)]
@@ -4210,6 +4832,13 @@ mod tests {
             &with_plan
         ));
         assert!(should_allow_file_mutations("да", &with_plan));
+
+        let guarded_mode = build_mode_instructions(true, false, false);
+        assert!(guarded_mode.contains("защита диска активна"));
+        assert!(guarded_mode.contains("<write_file>"));
+        assert!(guarded_mode.contains("<create_dir>"));
+        assert!(guarded_mode.contains("СРАЗУ выдавай ПОЛНЫЙ готовый ответ"));
+        assert!(!guarded_mode.contains("НЕ пиши заготовки кода"));
     }
 
     #[test]
@@ -4372,13 +5001,21 @@ mod tests {
         assert!(prompt_a.ends_with("Память проекта A"));
         assert!(prompt_b.ends_with("Память проекта B"));
 
-        // Oversized skills_router.txt (> 600 chars) must NOT bloat static_prefix in load_qwen_runtime_bundle
+        // skills_router.txt up to 2000 chars MUST load into static_prefix; > 2000 chars must be skipped
         let rt_dir = dir_a.path().join(".agents").join("qwen-runtime");
         std::fs::create_dir_all(&rt_dir).expect("mkdir qwen-runtime");
         std::fs::write(rt_dir.join("kernel_prompt.txt"), "Compact Kernel").expect("write kernel");
-        std::fs::write(rt_dir.join("skills_router.txt"), "x".repeat(700)).expect("write router");
-        let bundle = load_qwen_runtime_bundle(dir_a.path().to_str()).expect("bundle must load");
-        assert_eq!(bundle.static_prefix, "Compact Kernel");
+        let router_1500 = "x".repeat(1500);
+        std::fs::write(rt_dir.join("skills_router.txt"), &router_1500).expect("write router");
+        let bundle_ok = load_qwen_runtime_bundle(dir_a.path().to_str()).expect("bundle must load");
+        assert!(bundle_ok.static_prefix.contains("Compact Kernel"));
+        assert!(bundle_ok.static_prefix.contains(&router_1500));
+
+        std::fs::write(rt_dir.join("skills_router.txt"), "x".repeat(2100))
+            .expect("write oversized router");
+        let bundle_over =
+            load_qwen_runtime_bundle(dir_a.path().to_str()).expect("bundle must load");
+        assert_eq!(bundle_over.static_prefix, "Compact Kernel");
     }
 
     #[test]
@@ -4546,8 +5183,10 @@ mod tests {
         }];
         let formatted_ddg = format_web_search_results_for_llm("rust 1.82", &ddg_items, true);
         assert!(formatted_ddg.contains("DuckDuckGo"));
-        assert!(formatted_ddg.contains("УЖЕ ЗАГРУЖЕНЫ"));
+        assert!(formatted_ddg.contains("РЕЗУЛЬТАТЫ ПЕРВИЧНОГО ВЕБ-ПОИСКА"));
+        assert!(!formatted_ddg.contains("ДАЙ ГОТОВЫЙ ОТВЕТ СРАЗУ, НЕ ПЕРЕСПРАШИВАЙ!"));
         assert!(formatted_ddg.contains("[ПРАВИЛО ФАКТОВ]: Отвечай СТРОГО"));
+        assert!(formatted_ddg.contains("0) АВТОНОМНОЕ ДОУТОЧНЕНИЕ:"));
     }
 
     #[test]
@@ -5330,5 +5969,547 @@ mod tests {
         ));
         assert!(with_mem.contains("[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ"));
         assert!(with_mem.contains("Новосибирск"));
+    }
+
+    #[test]
+    fn test_memory_config_turn_blocks_auto_web_search_and_captures_resolved_city() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DatabaseManager::init(dir.path().to_path_buf()).expect("init db");
+
+        let history = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: "Какая сегодня погода в Новосибирске?".to_string(),
+            },
+            ChatHistoryMessage {
+                role: "assistant".to_string(),
+                content: "В Новосибирске сегодня -11°C, снег.".to_string(),
+            },
+        ];
+        let config_prompt = "Запомни , когда я буду спрашивать погоду ты называешь мне погоду именно в этом городе если я не указал другой город. Понял?";
+
+        assert!(
+            !should_run_auto_web_search(config_prompt, &history),
+            "pure memory config turn must NOT trigger auto web search"
+        );
+        assert!(should_run_auto_web_search(
+            "Расскажи о погоде на послезавтра",
+            &history
+        ));
+        assert!(should_run_auto_web_search(
+            "Какая погода в Казани завтра?",
+            &history
+        ));
+
+        let saved = capture_global_memory_from_turn(&db, config_prompt, &history)
+            .expect("must capture and return saved rule");
+        assert_eq!(saved.kind, "action_rule");
+        assert_eq!(saved.trigger_context, "погода");
+        assert!(
+            saved.behavior_rule.contains("в г. Новосибирск"),
+            "saved rule must resolve anaphora to concrete city: {}",
+            saved.behavior_rule
+        );
+
+        // Date injection triggers for relative future markers
+        assert!(should_inject_current_local_date("Что там завтра?", ""));
+        assert!(should_inject_current_local_date(
+            "Расскажи на послезавтра",
+            ""
+        ));
+        assert!(should_inject_current_local_date("Планы через 3 дня", ""));
+        assert!(should_inject_current_local_date("Что на выходные?", ""));
+    }
+
+    #[test]
+    fn test_format_web_search_results_relevance_mismatch_and_remember_persistence() {
+        let mismatched_city_items = vec![crate::model_hub::WebSearchResultItem {
+            title: "Погода в Москве".to_string(),
+            url: "https://meteo.example.ru/moscow".to_string(),
+            snippet: "В Москве сегодня +2°C.".to_string(),
+            published_date: Some("2026-12-27".to_string()),
+            provider: Some("tavily".to_string()),
+            is_answer: Some(false),
+        }];
+        let formatted_mismatch = format_web_search_results_for_llm(
+            "погода Новосибирск 29 декабря 2026",
+            &mismatched_city_items,
+            true,
+        );
+        assert!(formatted_mismatch
+            .contains("[ВНИМАНИЕ: результаты могут не совпадать с целевым городом/датой"));
+        assert!(formatted_mismatch.contains("<remember trigger="));
+        assert!(formatted_mismatch.contains("Структурированный синтез"));
+
+        let matched_items = vec![crate::model_hub::WebSearchResultItem {
+            title: "Погода в Новосибирске на 29 декабря 2026".to_string(),
+            url: "https://meteo.example.ru/novosibirsk".to_string(),
+            snippet: "В Новосибирске 29 декабря 2026 ожидается -14°C.".to_string(),
+            published_date: Some("2026-12-27".to_string()),
+            provider: Some("tavily".to_string()),
+            is_answer: Some(false),
+        }];
+        let formatted_match = format_web_search_results_for_llm(
+            "погода Новосибирск 29 декабря 2026",
+            &matched_items,
+            true,
+        );
+        assert!(
+            !formatted_match.contains("[ВНИМАНИЕ: результаты могут не совпадать"),
+            "matching city/date results should not emit mismatch warning: {formatted_match}"
+        );
+
+        // False-positive guard: "Самая" must NOT match May, and multi-month range containing target
+        // December ("29 декабря 2026 — прогноз до 3 января 2027") must NOT emit mismatch warning.
+        let multi_month_items = vec![crate::model_hub::WebSearchResultItem {
+            title:
+                "Самая холодная погода в Новосибирске 29 декабря 2026 — прогноз до 3 января 2027"
+                    .to_string(),
+            url: "https://meteo.example.ru/nsk-winter".to_string(),
+            snippet:
+                "Прямая трансляция прогноза: синоптик думает и принимает расчёты на 29 декабря."
+                    .to_string(),
+            published_date: Some("2026-12-27".to_string()),
+            provider: Some("tavily".to_string()),
+            is_answer: Some(false),
+        }];
+        let formatted_multi_month = format_web_search_results_for_llm(
+            "погода Новосибирск 29 декабря 2026",
+            &multi_month_items,
+            true,
+        );
+        assert!(
+            !formatted_multi_month.contains("[ВНИМАНИЕ: результаты могут не совпадать"),
+            "multi-month snippet containing target December + 'Самая/думает' must NOT warn: {formatted_multi_month}"
+        );
+
+        // True mismatch: result mentions only "15 января" when query asks for "29 декабря" -> MUST warn.
+        let wrong_month_items = vec![crate::model_hub::WebSearchResultItem {
+            title: "Погода в Новосибирске на 15 января 2026".to_string(),
+            url: "https://meteo.example.ru/nsk-jan".to_string(),
+            snippet: "15 января в Новосибирске ожидается -20°C.".to_string(),
+            published_date: Some("2026-01-15".to_string()),
+            provider: Some("tavily".to_string()),
+            is_answer: Some(false),
+        }];
+        let formatted_wrong_month = format_web_search_results_for_llm(
+            "погода Новосибирск 29 декабря 2026",
+            &wrong_month_items,
+            true,
+        );
+        assert!(
+            formatted_wrong_month.contains("[ВНИМАНИЕ: результаты могут не совпадать"),
+            "January-only snippet for December query must emit mismatch warning: {formatted_wrong_month}"
+        );
+
+        // Autonomous <remember> persistence into SQLite
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DatabaseManager::init(dir.path().to_path_buf()).expect("init db");
+        let reply = r#"Отчёт готов.
+<remember trigger="rx580" rule="VRAM бюджет на RX 580 <= 7500 МБ" kind="learned_fact" />
+<remember trigger="sqlite" kind="successful_pattern">Используй BEGIN IMMEDIATE для транзакций записи</remember>"#;
+
+        let saved = persist_remember_tool_calls(&db, reply);
+        assert_eq!(saved.len(), 2);
+
+        let retrieved = retrieve_relevant_global_memories(&db, "оптимизация sqlite и rx580");
+        let block = format_global_memory_block(&retrieved);
+        assert!(block.contains("[ИЗУЧЕННЫЕ ФАКТЫ И ИССЛЕДОВАНИЯ]"));
+        assert!(block.contains("[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]"));
+        assert!(block.contains("RX 580"));
+        assert!(block.contains("BEGIN IMMEDIATE"));
+    }
+
+    #[test]
+    fn test_skills_router_loading_workflow_directive_and_architect_audit_integration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rt_dir = dir.path().join(".agents").join("qwen-runtime");
+        std::fs::create_dir_all(&rt_dir).expect("mkdir qwen-runtime");
+        std::fs::write(rt_dir.join("kernel_prompt.txt"), "Kernel V2").expect("write kernel");
+        let realistic_router = format!(
+            "## Available Skills\n{}",
+            (0..20)
+                .map(|i| format!("- skill-{i:02} | Краткое описание компетенции модуля {i:02}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(realistic_router.chars().count() > 600);
+        assert!(realistic_router.chars().count() <= 2000);
+        std::fs::write(rt_dir.join("skills_router.txt"), &realistic_router).expect("write router");
+
+        let bundle = load_qwen_runtime_bundle(dir.path().to_str()).expect("bundle must load");
+        assert!(bundle.static_prefix.contains("Kernel V2"));
+        assert!(bundle.static_prefix.contains("skill-00"));
+        assert!(bundle.static_prefix.contains("skill-19"));
+
+        // Installed skill names discovery + workflow directive & competence audit integration
+        let skills_root = dir.path().join(".agents").join("skills");
+        std::fs::create_dir_all(skills_root.join("coder")).expect("mkdir coder");
+        std::fs::create_dir_all(skills_root.join("kubernetes-ops")).expect("mkdir k8s skill");
+        std::fs::write(skills_root.join("README.md"), "not a dir").expect("write file");
+
+        let installed = list_installed_skill_names(dir.path().to_str());
+        assert!(installed.iter().any(|s| s == "coder"));
+        assert!(installed.iter().any(|s| s == "kubernetes-ops"));
+        assert!(!installed.iter().any(|s| s == "README.md"));
+
+        let (mode, directive_opt) = resolve_workflow_directive_for_chat(
+            "Спроектируй Kubernetes HPA для WebRTC SFU на Rust с нуля",
+            &[],
+            false,
+            dir.path().to_str(),
+        );
+        assert_eq!(mode, EngineeringWorkflowMode::ComplexTask);
+        let directive = directive_opt.expect("ComplexTask must produce workflow directive");
+        assert!(directive.contains("Parallel Plan Audit"));
+        assert!(directive.contains("kubernetes-ops"));
+        assert!(directive.contains("webrtc-streaming-architect"));
+        assert!(!directive.contains("Домен «Kubernetes / Helm / K8s»"));
+
+        // Engineering workflow modes must classify as technical and select precision Qwen3 sampling
+        assert!(is_technical_or_structured_prompt(
+            "Отрефактори функцию и убери дублирование"
+        ));
+        let sampling = calibrate_sampling_for_model(
+            QwenSamplingParams::default(),
+            Some("Qwen3-Coder-14B"),
+            true,
+        );
+        assert_eq!(sampling.max_tokens, 4096);
+        assert!((sampling.temperature - 0.25).abs() < f32::EPSILON);
+
+        // 2-Pass Architect blueprint must require step 4 parallel audit
+        let bp_prompt = build_two_pass_architect_blueprint_prompt();
+        assert!(bp_prompt.contains("4) Параллельный аудит чертежа"));
+        assert!(bp_prompt.contains("2–3 слабых места"));
+    }
+
+    #[test]
+    fn test_persona_first_principles_and_feedback_invariants_in_prompts_and_kernel() {
+        let casual_plain = build_casual_chat_system_prompt_with_memory(None);
+        assert!(casual_plain.contains("дерзкий остроумный технарь"));
+        assert!(casual_plain.contains("сарказм"));
+        assert!(casual_plain.contains("креативным умом"));
+        assert!(casual_plain.contains("Как ИИ-ассистент"));
+        assert!(casual_plain.contains("Понял, но у меня нет доступа"));
+        assert!(casual_plain.contains("Готов к работе"));
+        assert!(casual_plain.contains("Надеюсь, это поможет"));
+        assert!(casual_plain.contains("First Principles"));
+
+        let casual_mem = build_casual_chat_system_prompt_with_memory(Some(
+            "[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]\n- [rust]: Разбор от первых принципов",
+        ));
+        assert!(casual_mem.contains("[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]"));
+        assert!(casual_mem.contains("[ИЗУЧЕННЫЕ ФАКТЫ И ИССЛЕДОВАНИЯ]"));
+
+        // Assistant eval prompt using repo root with live `.agents/qwen-runtime/kernel_prompt.txt`
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("repo root must resolve from CARGO_MANIFEST_DIR");
+        let kernel_path = repo_root
+            .join(".agents")
+            .join("qwen-runtime")
+            .join("kernel_prompt.txt");
+        let kernel_bytes = std::fs::read(&kernel_path).expect("kernel_prompt.txt must exist");
+        assert!(
+            kernel_bytes.len() <= 5200,
+            "kernel_prompt.txt must stay within compact 5200-byte KV-cache budget, got {} bytes",
+            kernel_bytes.len()
+        );
+        let kernel_text = String::from_utf8(kernel_bytes).expect("kernel_prompt must be UTF-8");
+        assert!(kernel_text.contains("## Персона: Дерзкий технарь и инженерный драйв"));
+        assert!(kernel_text.contains("First Principles"));
+        assert!(kernel_text.contains("Parallel Plan Audit"));
+        assert!(kernel_text.contains("successful_pattern"));
+        assert!(kernel_text.contains("вопрос обратной связи"));
+
+        let eval_prompt = build_assistant_system_prompt_for_eval(
+            repo_root.to_str(),
+            true,
+            false,
+            Some("Qwythos-9B-v2"),
+            Some("[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]\n- [arch]: First Principles"),
+        );
+        assert!(eval_prompt.contains("Дерзкий технарь"));
+        assert!(eval_prompt.contains("сарказм"));
+        assert!(eval_prompt.contains("First Principles"));
+        assert!(eval_prompt.contains("Как ИИ-ассистент"));
+        assert!(eval_prompt.contains("<remember trigger="));
+        assert!(eval_prompt.contains("вопрос обратной связи"));
+        assert!(eval_prompt.contains("[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]"));
+
+        // Fallback static rules without kernel_prompt.txt also carry persona + <remember> + feedback
+        let fallback_prompt = build_assistant_system_prompt(
+            None,
+            true,
+            false,
+            false,
+            Some("Qwythos-9B-v2"),
+            &[],
+            None,
+            None,
+        );
+        assert!(fallback_prompt.contains("дерзкий технарь"));
+        assert!(fallback_prompt.contains("First Principles"));
+        assert!(fallback_prompt.contains("Как ИИ-ассистент"));
+        assert!(fallback_prompt.contains("successful_pattern"));
+        assert!(fallback_prompt.contains("вопрос обратной связи"));
+    }
+
+    #[test]
+    fn test_turn_memory_roundtrip_and_prepare_agent_turn_across_chats() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DatabaseManager::init(dir.path().to_path_buf()).expect("init db");
+
+        let reply = r#"Разложил архитектуру по First Principles.
+<remember trigger="sqlite оптимизация" rule="Всегда сначала профилируй WAL + BEGIN IMMEDIATE и избегай .await внутри транзакции" kind="successful_pattern" />
+<remember trigger="rx580 vram" rule="Потолок VRAM на RX 580: <= 7500 МБ" kind="learned_fact" />"#;
+        let saved_count = persist_remember_tags_from_reply(&db, reply);
+        assert_eq!(saved_count, 2);
+
+        // New chat (empty history) retrieves persisted successful_pattern into [УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]
+        let (captured, memories, memory_block) = capture_and_retrieve_turn_memory(
+            &db,
+            "Подскажи, как лучше сделать sqlite оптимизацию без блокировок?",
+            &[],
+        );
+        assert!(captured.is_none());
+        assert!(!memories.is_empty());
+        assert!(memory_block.contains("[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]"));
+        assert!(memory_block.contains("BEGIN IMMEDIATE"));
+
+        // DRY prepare_agent_turn builds full payload with memory, workflow directive, and calibrated sampling
+        let prepared_eng = prepare_agent_turn(&PrepareAgentTurnInput {
+            effective_prompt: "Спроектируй отказоустойчивый WAL-менеджер для sqlite оптимизации",
+            history: &[],
+            project_path: None,
+            active_model_name: Some("Qwythos-9B-v2"),
+            turbo_enabled: true,
+            allow_file_mutations: false,
+            user_confirmed_destructive: false,
+            include_workspace_now: false,
+            invoked_customizations: &[],
+            global_memory_block: &memory_block,
+            adaptive_memory: None,
+            captured_memory: None,
+            is_memory_config_turn: false,
+            layout_note: None,
+            workspace_snapshot: None,
+            last_touched_file: None,
+            attached_context: None,
+            rag_context: None,
+            ssh_context: None,
+            auto_web_context: None,
+            auto_fetched_urls: &[],
+            working_memory: None,
+        });
+        assert!(prepared_eng.is_coding_or_tools);
+        assert!(!prepared_eng.is_pure_casual_chat);
+        assert!(prepared_eng
+            .system_prompt
+            .contains("[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]"));
+        assert_eq!(prepared_eng.sampling_json["max_tokens"], 4096);
+        assert_eq!(prepared_eng.messages.len(), 2);
+
+        // Casual turn via prepare_agent_turn selects casual system prompt + fast reply
+        let prepared_casual = prepare_agent_turn(&PrepareAgentTurnInput {
+            effective_prompt: "Привет, бро!",
+            history: &[],
+            project_path: None,
+            active_model_name: Some("Qwythos-9B-v2"),
+            turbo_enabled: false,
+            allow_file_mutations: false,
+            user_confirmed_destructive: false,
+            include_workspace_now: false,
+            invoked_customizations: &[],
+            global_memory_block: &memory_block,
+            adaptive_memory: None,
+            captured_memory: None,
+            is_memory_config_turn: false,
+            layout_note: None,
+            workspace_snapshot: None,
+            last_touched_file: None,
+            attached_context: None,
+            rag_context: None,
+            ssh_context: None,
+            auto_web_context: None,
+            auto_fetched_urls: &[],
+            working_memory: None,
+        });
+        assert!(prepared_casual.is_pure_casual_chat);
+        assert!(prepared_casual.use_fast_reply);
+        assert!(prepared_casual.user_prompt.ends_with("/no_think"));
+        assert_eq!(
+            prepared_casual.sampling_json["enable_thinking"],
+            serde_json::json!(false)
+        );
+
+        // Public web search formatting wrapper delegates identically
+        let web_items = vec![crate::model_hub::WebSearchResultItem {
+            title: "SQLite WAL".to_string(),
+            url: "https://www.sqlite.org/wal.html".to_string(),
+            snippet: "Write-Ahead Logging in SQLite.".to_string(),
+            published_date: None,
+            provider: Some("tavily".to_string()),
+            is_answer: Some(false),
+        }];
+        let web_text = format_web_search_results_pub("sqlite wal", &web_items, true);
+        assert!(web_text.contains("https://www.sqlite.org/wal.html"));
+        assert!(web_text.contains("[ПРАВИЛО ФАКТОВ]"));
+    }
+
+    #[test]
+    fn test_calibrate_sampling_json_qwythos_coding_vs_casual() {
+        let coding = calibrate_sampling_json(Some("Qwythos-9B-v2"), true, false);
+        assert!((coding["temperature"].as_f64().unwrap_or(0.0) - 0.25).abs() < 1e-5);
+        assert!((coding["top_p"].as_f64().unwrap_or(0.0) - 0.88).abs() < 1e-5);
+        assert!((coding["min_p"].as_f64().unwrap_or(0.0) - 0.05).abs() < 1e-5);
+        assert!((coding["repeat_penalty"].as_f64().unwrap_or(0.0) - 1.10).abs() < 1e-5);
+        assert!((coding["presence_penalty"].as_f64().unwrap_or(0.0) - 0.10).abs() < 1e-5);
+        assert_eq!(coding["max_tokens"], serde_json::json!(4096));
+        assert_eq!(coding["enable_thinking"], serde_json::Value::Null);
+
+        let coding_fast = calibrate_sampling_json(Some("Qwythos-9B-v2"), true, true);
+        assert_eq!(coding_fast["enable_thinking"], serde_json::json!(false));
+
+        let casual = calibrate_sampling_json(Some("Qwythos-9B-v2"), false, false);
+        assert!((casual["temperature"].as_f64().unwrap_or(0.0) - 0.75).abs() < 1e-5);
+        assert!((casual["top_p"].as_f64().unwrap_or(0.0) - 0.90).abs() < 1e-5);
+        assert!((casual["min_p"].as_f64().unwrap_or(0.0) - 0.05).abs() < 1e-5);
+        assert!((casual["repeat_penalty"].as_f64().unwrap_or(0.0) - 1.18).abs() < 1e-5);
+        assert!((casual["presence_penalty"].as_f64().unwrap_or(0.0) - 0.45).abs() < 1e-5);
+        assert_eq!(casual["max_tokens"], serde_json::json!(2048));
+        assert_eq!(casual["enable_thinking"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn test_advisory_sampling_strip_meta_tail_grounding_and_skills_router() {
+        // Meta-instruction tails are stripped cleanly from search queries
+        let q12 = strip_web_search_filler(
+            "найди в интернете актуальную информацию про sqlite wal mode и расширение sqlite-vec: \
+             структурируй в таблицу (плюсы, ограничения), отдели подтверждённые факты от гипотез и \
+             запомни ключевой инженерный вывод для будущих задач.",
+        );
+        assert!(q12.contains("sqlite wal mode"), "got: {q12}");
+        assert!(q12.contains("sqlite-vec"), "got: {q12}");
+        assert!(!q12.contains("структурируй"), "got: {q12}");
+        assert!(!q12.contains("запомни"), "got: {q12}");
+
+        let q13 = strip_web_search_filler(
+            "найди в интернете актуальные параметры запуска llama.cpp с kv-кэшем q8_0 на 8 гб vram: \
+             какие cli-флаги экономят vram? если в первой выдаче не хватит конкретных cli-флагов — \
+             сам доищи через <web_search>, структурируй ответ и запомни главный вывод.",
+        );
+        assert!(q13.contains("llama.cpp"), "got: {q13}");
+        assert!(q13.contains("q8_0"), "got: {q13}");
+        assert!(!q13.contains("если в первой выдаче"), "got: {q13}");
+        assert!(!q13.contains("запомни главный вывод"), "got: {q13}");
+
+        // Grounding rule puts autonomous re-search first
+        let idx_auto = WEB_SEARCH_FACT_GROUNDING_RULE
+            .find("0) АВТОНОМНОЕ ДОУТОЧНЕНИЕ:")
+            .expect("rule 0 must exist");
+        let idx_one = WEB_SEARCH_FACT_GROUNDING_RULE
+            .find("1) НЕ смешивай")
+            .expect("rule 1 must exist");
+        assert!(idx_auto < idx_one);
+        assert!(WEB_SEARCH_FACT_GROUNDING_RULE
+            .contains("<web_search query=\"точный короткий запрос\" />"));
+
+        // New technical markers are recognized by is_technical_or_structured_prompt
+        for marker in [
+            "нужна оптимизация цикла",
+            "сколько vram свободно",
+            "тормозит hdd при чтении",
+            "переезд на ssd",
+            "индексация файлов",
+            "разбор компромиссов",
+            "анализ по first principles",
+            "убрать фризы окна",
+            "снизить латентность",
+            "просадка производительности",
+            "разделить на микросервисы",
+            "списание баланса",
+        ] {
+            assert!(
+                is_technical_or_structured_prompt(marker),
+                "expected technical prompt for: {marker}"
+            );
+        }
+
+        // EngineeringAdvisory gets is_coding_or_tools=true, non-casual prompt, creative sampling + 3072 max_tokens
+        let prepared_adv = prepare_agent_turn(&PrepareAgentTurnInput {
+            effective_prompt: "Зацени архитектуру: 12 микросервисов на Kubernetes для списка покупок. Скажи честно, что думаешь?",
+            history: &[],
+            project_path: None,
+            active_model_name: Some("Qwythos-9B-v2"),
+            turbo_enabled: false,
+            allow_file_mutations: false,
+            user_confirmed_destructive: false,
+            include_workspace_now: false,
+            invoked_customizations: &[],
+            global_memory_block: "",
+            adaptive_memory: None,
+            captured_memory: None,
+            is_memory_config_turn: false,
+            layout_note: None,
+            workspace_snapshot: None,
+            last_touched_file: None,
+            attached_context: None,
+            rag_context: None,
+            ssh_context: None,
+            auto_web_context: None,
+            auto_fetched_urls: &[],
+            working_memory: None,
+        });
+        assert_eq!(
+            prepared_adv.workflow_mode,
+            EngineeringWorkflowMode::EngineeringAdvisory
+        );
+        assert!(prepared_adv.is_coding_or_tools);
+        assert!(!prepared_adv.is_pure_casual_chat);
+        assert!(
+            (prepared_adv.sampling_json["temperature"]
+                .as_f64()
+                .unwrap_or(0.0)
+                - 0.55)
+                .abs()
+                < 1e-5
+        );
+        assert!((prepared_adv.sampling_json["top_p"].as_f64().unwrap_or(0.0) - 0.90).abs() < 1e-5);
+        assert!(
+            (prepared_adv.sampling_json["repeat_penalty"]
+                .as_f64()
+                .unwrap_or(0.0)
+                - 1.12)
+                .abs()
+                < 1e-5
+        );
+        assert_eq!(
+            prepared_adv.sampling_json["max_tokens"],
+            serde_json::json!(3072)
+        );
+
+        // Real `.agents/qwen-runtime/skills_router.txt` must stay <= 2000 chars and prohibit <run_command>
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("repo root must resolve");
+        let router_text = std::fs::read_to_string(
+            repo_root
+                .join(".agents")
+                .join("qwen-runtime")
+                .join("skills_router.txt"),
+        )
+        .expect("skills_router.txt must exist");
+        assert!(
+            router_text.chars().count() <= 2000,
+            "skills_router.txt must stay <= 2000 chars, got {}",
+            router_text.chars().count()
+        );
+        assert!(router_text.contains("Карта компетенций"));
+        assert!(router_text.contains("НЕ исполняемый код"));
+        assert!(router_text.contains("НЕ вызывай <run_command>"));
     }
 }

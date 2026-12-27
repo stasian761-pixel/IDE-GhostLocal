@@ -70,6 +70,14 @@ export function sanitizeToolTagsForDisplay(raw: string): string {
     /<create_skill\s+[^>]*name=["']([^"']+)["'][^>]*>[\s\S]*?(?:<\/create_skill>|(?=\n---\n\*\*Выполненные действия в проекте)|$)/gi,
     (_m, n: string) => (hasBackendSummary ? '' : `\n\n✨ *Создаю скилл \`/${n}\`...*\n`),
   );
+  // 5b. Autonomous memory tags `<remember .../>` (strip self-closing first!) and `<remember ...>...</remember>`
+  // Attribute-safe group handles `>` inside quoted attribute values (e.g. `rule="Code -> Test -> Docs"`).
+  out = out.replace(/<remember\s+(?:"[^"]*"|'[^']*'|[^>"'])*?\/>/gi, '');
+  out = out.replace(
+    /<remember\s+(?:"[^"]*"|'[^']*'|[^>"'/]|\/+[^>"'/])*>[\s\S]*?<\/remember>/gi,
+    '',
+  );
+  out = out.replace(/<remember\s+(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '');
   // 6. Other internal tool tags
   out = out.replace(
     /<(?:create_dir|delete_file|delete_dir|remove_file|remove_dir|move_file|rename_file|read_file|read_file_lines|grep_search|list_dir|ssh_exec|web_search|web_fetch|run_command)\s+[^>]*\/?>/gi,

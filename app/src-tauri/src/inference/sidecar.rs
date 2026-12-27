@@ -144,6 +144,7 @@ impl Default for LlamaServerConfig {
 pub struct LlamaServerCapabilities {
     pub supports_cache_ram: bool,
     pub supports_reasoning_format: bool,
+    pub supports_reasoning_budget: bool,
     pub supports_no_reasoning_preserve: bool,
     pub supports_spec_type: bool,
 }
@@ -153,6 +154,7 @@ pub fn parse_capabilities_from_help(help_text: &str) -> LlamaServerCapabilities 
     LlamaServerCapabilities {
         supports_cache_ram: help_text.contains("--cache-ram"),
         supports_reasoning_format: help_text.contains("--reasoning-format"),
+        supports_reasoning_budget: help_text.contains("--reasoning-budget"),
         supports_no_reasoning_preserve: help_text.contains("--no-reasoning-preserve"),
         supports_spec_type: help_text.contains("--spec-type"),
     }
@@ -246,6 +248,10 @@ impl LlamaServerConfig {
         if caps.supports_reasoning_format {
             args.push("--reasoning-format".to_string());
             args.push("deepseek".to_string());
+        }
+        if caps.supports_reasoning_budget {
+            args.push("--reasoning-budget".to_string());
+            args.push("384".to_string());
         }
         if caps.supports_no_reasoning_preserve {
             args.push("--no-reasoning-preserve".to_string());
@@ -799,10 +805,11 @@ mod tests {
 
     #[test]
     fn test_parse_capabilities_from_help_detects_all_flags() {
-        let help = "  --cache-ram N\n  --reasoning-format FORMAT\n  --no-reasoning-preserve\n  --spec-type TYPE\n";
+        let help = "  --cache-ram N\n  --reasoning-format FORMAT\n  --reasoning-budget N\n  --no-reasoning-preserve\n  --spec-type TYPE\n";
         let caps = parse_capabilities_from_help(help);
         assert!(caps.supports_cache_ram);
         assert!(caps.supports_reasoning_format);
+        assert!(caps.supports_reasoning_budget);
         assert!(caps.supports_no_reasoning_preserve);
         assert!(caps.supports_spec_type);
 
@@ -810,6 +817,7 @@ mod tests {
         let old_caps = parse_capabilities_from_help(old_help);
         assert!(!old_caps.supports_cache_ram);
         assert!(!old_caps.supports_reasoning_format);
+        assert!(!old_caps.supports_reasoning_budget);
         assert!(!old_caps.supports_no_reasoning_preserve);
         assert!(!old_caps.supports_spec_type);
     }
@@ -820,6 +828,7 @@ mod tests {
         let caps = LlamaServerCapabilities {
             supports_cache_ram: true,
             supports_reasoning_format: true,
+            supports_reasoning_budget: true,
             supports_no_reasoning_preserve: true,
             supports_spec_type: true,
         };
@@ -828,6 +837,7 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|w| w == ["--reasoning-format", "deepseek"]));
+        assert!(args.windows(2).any(|w| w == ["--reasoning-budget", "384"]));
         assert!(args.iter().any(|a| a == "--no-reasoning-preserve"));
         assert!(args
             .windows(2)

@@ -1,29 +1,30 @@
-## Available Skills (load via read_skill when triggered)
-- air-gapped-shield | >- | profiles/air-gapped-shield.qwen.md
-- code-quality | >- | profiles/code-quality.qwen.md
-- coder | >- | profiles/coder.qwen.md
-- context7 | >- | profiles/context7.qwen.md
-- dap-debugger | >- | profiles/dap-debugger.qwen.md
-- database-transaction | >- | profiles/database-transaction.qwen.md
-- dead-code-detector | > | profiles/dead-code-detector.qwen.md
-- deploy-qwen-sync | Единая slash-команда (/deploy-qwen-sync) для мгновенного внедрения под ключ скилла qwen-agent-sync и сборки runtime-б... | profiles/deploy-qwen-sync.qwen.md
-- design-system | >- | profiles/design-system.qwen.md
-- dev-doc-guide | >- | profiles/dev-doc-guide.qwen.md
-- doc-updater | >- | profiles/doc-updater.qwen.md
-- generate-feature | >- | profiles/generate-feature.qwen.md
-- git2-engine | >- | profiles/git2-engine.qwen.md
-- hardware-budget-sidecar | >- | profiles/hardware-budget-sidecar.qwen.md
-- hypothesis | >- | profiles/hypothesis.qwen.md
-- monaco-xterm-expert | >- | profiles/monaco-xterm-expert.qwen.md
-- mutation-testing | > | profiles/mutation-testing.qwen.md
-- orchestrator | > | profiles/orchestrator.qwen.md
-- perf-profiler | > | profiles/perf-profiler.qwen.md
-- qwen-agent-sync | Проектирование, компиляция и синхронизация агентского поведения Antigravity и навыков (/skill-creator) для локальной... | profiles/qwen-agent-sync.qwen.md
-- reviewer | >- | profiles/reviewer.qwen.md
-- skill-creator | Create new skills, modify and improve existing skills, and measure skill performance. Use when users invoke commands... | profiles/skill-creator.qwen.md
-- tauri-audit | Статический аудит конфигурации, безопасности, прав capabilities, CSP и параметров сборки десктопного приложения Tauri... | profiles/tauri-audit.qwen.md
-- tauri-packager | >- | profiles/tauri-packager.qwen.md
-- test-writer | >- | profiles/test-writer.qwen.md
-- tree-sitter-rag | >- | profiles/tree-sitter-rag.qwen.md
-- vpn-cf-audit | >- | profiles/vpn-cf-audit.qwen.md
-- win32-sidecar-supervisor | >- | profiles/win32-sidecar-supervisor.qwen.md
+## Карта компетенций (Markdown-методички в .agents/skills/ — НЕ исполняемый код; применяй знания напрямую, НЕ вызывай <run_command>)
+- air-gapped-shield | Offline-First, 127.0.0.1, без телеметрии
+- code-quality | Стандарты TS/Rust, Biome, Clippy
+- coder | Код TS/React/Rust и unit-тесты
+- context7 | Актуальные доки библиотек и API
+- dap-debugger | Отладка DAP, брейкпоинты, стек
+- database-transaction | SQLite WAL, 36 таблиц, sqlite-vec
+- dead-code-detector | Мёртвый код, knip, cargo clippy
+- deploy-qwen-sync | Внедрение и сборка qwen-runtime
+- design-system | UI OKLCH, Bright & Balanced Dark
+- dev-doc-guide | Аудит NFR, БД, экранов до кода
+- doc-updater | Синхронизация docs с кодом и БД
+- generate-feature | Спецификации фич по ВКП и ТРИЗ
+- git2-engine | libgit2, hunk staging, revwalk, merge
+- hardware-budget-sidecar | VRAM RX 580, AVX2, llama-server
+- hypothesis | Аудит гипотез по ВКП и ТРИЗ
+- monaco-xterm-expert | Жизненный цикл Monaco, xterm WebGL
+- mutation-testing | Мутационные тесты, Zero Fake Tests
+- orchestrator | Конвейер Кодер → Ревьюер, Road Map
+- perf-profiler | Профилирование 60 FPS, IPC, VRAM
+- qa-devtools-screenshot | Триаж скриншотов DevTools и ошибок
+- qwen-agent-sync | Синхронизация скиллов под Qwen
+- reviewer | Код-ревью, безопасность, DRY, тесты
+- skill-creator | Создание и аудит новых скиллов
+- tauri-audit | Аудит Tauri v2, CSP, capabilities
+- tauri-packager | Релиз NSIS, сайдкары, Gate C3
+- test-writer | Unit-тесты Vitest, RTL и Cargo
+- tree-sitter-rag | AST tree-sitter, nomic-embed, RAG
+- vpn-cf-audit | Диагностика VPS, Happ, Cloudflare
+- win32-sidecar-supervisor | Win32 JobObject, супервизия, MoveFileExW

@@ -1,5 +1,6 @@
 pub mod agent_cognition;
 pub mod agent_tools;
+pub mod agent_workflows;
 pub mod ai_commit;
 pub mod app_lifecycle;
 pub mod benchmark;

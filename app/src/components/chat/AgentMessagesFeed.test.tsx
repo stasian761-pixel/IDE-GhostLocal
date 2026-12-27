@@ -232,6 +232,23 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     expect(cleanedEdit).not.toContain('<edit_file');
     expect(cleanedEdit).not.toContain('<<<SEARCH');
     expect(cleanedEdit).toContain('app.ts');
+
+    const rememberRaw = [
+      'Запомнил ключевые параметры.',
+      '<remember trigger="rx580" rule="VRAM <= 7500 MB" kind="learned_fact" />',
+      '<remember trigger="цикл" rule="Code -> Test -> Docs" kind="successful_pattern" />',
+      'Видимый текст между тегами сохраняется.',
+      '<remember trigger="plan -> review" kind="successful_pattern">Используй BEGIN IMMEDIATE</remember>',
+      'Готов к следующему шагу.',
+    ].join('\n');
+    const cleanedRemember = sanitizeToolTagsForDisplay(rememberRaw);
+    expect(cleanedRemember).not.toContain('<remember');
+    expect(cleanedRemember).not.toContain('</remember>');
+    expect(cleanedRemember).not.toContain('Code -> Test -> Docs');
+    expect(cleanedRemember).not.toContain('BEGIN IMMEDIATE');
+    expect(cleanedRemember).toContain('Запомнил ключевые параметры.');
+    expect(cleanedRemember).toContain('Видимый текст между тегами сохраняется.');
+    expect(cleanedRemember).toContain('Готов к следующему шагу.');
   });
 
   it('collapses orphan </think> prefix thoughts into Размышления агента spoiler', () => {
