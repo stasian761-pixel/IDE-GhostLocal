@@ -40,8 +40,9 @@ pub use sha256_verifier::{
     compute_file_sha256_streaming, verify_sha256_matches, HashProgressPayload, Sha256VerifyResult,
 };
 pub use web_gateway::{
-    extract_title_and_text, fetch_url_readonly, get_audit_log, parse_duckduckgo_html,
-    parse_tavily_search_response, record_network_audit, search_web_readonly, search_web_tavily,
-    validate_resolved_addrs, NetworkAuditEntry, NetworkConsentRequest, NetworkConsentResponse,
-    WebPageReadResult, WebSearchResultItem, DUCKDUCKGO_HOST, TAVILY_HOST,
+    classify_tavily_http_error, extract_title_and_text, fetch_url_readonly, get_audit_log,
+    parse_duckduckgo_html, parse_tavily_search_response, record_network_audit, search_web_readonly,
+    search_web_tavily, validate_resolved_addrs, NetworkAuditEntry, NetworkConsentRequest,
+    NetworkConsentResponse, TavilyHttpErrorContext, TavilyHttpErrorInfo, WebPageReadResult,
+    WebSearchResultItem, DUCKDUCKGO_HOST, TAVILY_HOST,
 };
