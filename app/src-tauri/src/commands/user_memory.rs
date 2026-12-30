@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use chrono::{Datelike, Days, NaiveDate};
 use regex::Regex;
@@ -603,6 +603,46 @@ fn resolve_city_anaphora_in_rule(rule: &str, history: &[ChatHistoryMessage]) -> 
     rule.to_string()
 }
 
+const GENERAL_STYLE_INSTRUCTION_MARKERS: &[&str] = &[
+    "всегда отвечай",
+    "всегда пиши",
+    "отвечай кратко",
+    "отвечай коротко",
+    "пиши кратко",
+    "пиши коротко",
+    "обращайся ко мне",
+    "отвечай без",
+    "пиши без",
+    "отвечай на ",
+    "говори со мной",
+    "общайся со мной",
+];
+
+fn is_general_style_instruction(lower: &str) -> bool {
+    const NARROW_DOMAIN_HINTS: &[&str] = &[
+        "погод",
+        "прогноз",
+        "город",
+        "стек",
+        "sqlite",
+        "rust",
+        "react",
+        "python",
+        "docker",
+        "git",
+        "vram",
+        "rx 580",
+        "rx580",
+        "llama",
+    ];
+    if NARROW_DOMAIN_HINTS.iter().any(|hint| lower.contains(hint)) {
+        return false;
+    }
+    GENERAL_STYLE_INSTRUCTION_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
 /// Infers a compact trigger context string from the user's instruction.
 fn infer_trigger_context(lower: &str, cleaned_rule: &str) -> String {
     let has_weather = lower.contains("погод") || lower.contains("прогноз");
@@ -627,6 +667,9 @@ fn infer_trigger_context(lower: &str, cleaned_rule: &str) -> String {
     }
     if lower.contains("мой стек") {
         return "стек пользователя".to_string();
+    }
+    if is_general_style_instruction(lower) {
+        return "стиль общения".to_string();
     }
 
     let kws = extract_keywords(cleaned_rule);
@@ -1137,12 +1180,242 @@ pub fn soft_delete_user_memory(db: &DatabaseManager, id: &str) -> Result<bool, S
     Ok(affected > 0)
 }
 
-/// Computes relevance score of a memory entry against the current user prompt.
-fn score_memory_relevance(
+const EPHEMERAL_API_ERROR_MARKERS: &[&str] = &[
+    "tavily key is missing",
+    "no_tavily_key",
+    "no tavily key",
+    "missing tavily key",
+    "tavily-ключа нет",
+    "ключа tavily нет",
+    "нет ключа tavily",
+    "api-ключа нет",
+    "api ключа нет",
+    "api key missing",
+    "missing api key",
+    "api key is missing",
+    "no api key",
+    "без ключа tavily",
+    "отсутствует ключ tavily",
+    "отсутствует api-ключ",
+    "отсутствует api ключ",
+];
+
+const MEMORY_RECALL_META_MARKERS: &[&str] = &[
+    "что ты запомнил",
+    "ты запомнил",
+    "напомни",
+    "что я просил",
+    "я тебя просил",
+    "в каком городе я просил",
+    "какие правила",
+    "что у тебя в памяти",
+    "мои правила",
+    "что ты помнишь",
+    "ты помнишь",
+    "удачные инженерные паттерны",
+    "удачные паттерны",
+    "наши паттерны",
+];
+
+const UNIVERSAL_ACTION_RULE_PREFIXES: &[&str] = &[
+    "общени",
+    "общее",
+    "общий",
+    "общие",
+    "стил",
+    "формат",
+    "ссыл",
+    "язык",
+    "всегда",
+    "ответ",
+    "поведен",
+    "глобальн",
+];
+
+static SPECIFIC_DATE_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    const DATE_PATTERNS: &[&str] = &[
+        r"(?:^|[^0-9])(?:(?:0[1-9]|[12][0-9]|3[01])\.(?:0[1-9]|1[0-2])(?:\.(?:19|20)?\d{2})?|[1-9]\.(?:0[1-9]|1[0-2])\.(?:19|20)\d{2})(?:$|[^0-9])",
+        r"(?:^|[^0-9])\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:$|[^0-9])",
+        r"(?:^|[^a-zа-яё0-9])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)[\s_-]+(?:0?[1-9]|[12][0-9]|3[01])(?:$|[^0-9])",
+        r"(?:^|[^0-9])(?:0?[1-9]|[12][0-9]|3[01])[\s_-]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)(?:$|[^a-z])",
+        r"(?:^|[^0-9])(?:0?[1-9]|[12][0-9]|3[01])\s+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)",
+    ];
+    DATE_PATTERNS
+        .iter()
+        .filter_map(|pat| Regex::new(pat).ok())
+        .collect()
+});
+
+fn is_identifier_blob(text: &str) -> bool {
+    !text.chars().any(char::is_whitespace) && (text.contains('_') || text.contains('-'))
+}
+
+fn count_meaningful_words(text: &str) -> usize {
+    text.split_whitespace()
+        .filter(|tok| tok.chars().filter(|c| c.is_alphanumeric()).count() >= 2)
+        .count()
+}
+
+fn has_specific_calendar_date(lower: &str) -> bool {
+    SPECIFIC_DATE_REGEXES.iter().any(|re| re.is_match(lower))
+}
+
+fn is_ephemeral_dated_weather_fact(kind: &str, combined_lower: &str) -> bool {
+    if kind.trim() != "learned_fact" {
+        return false;
+    }
+    const WEATHER_MARKERS: &[&str] =
+        &["погод", "прогноз", "weather", "forecast", "осадк", "синопт"];
+    WEATHER_MARKERS.iter().any(|m| combined_lower.contains(m))
+        && has_specific_calendar_date(combined_lower)
+}
+
+/// Rejects low-quality autonomous `<remember>` entries generated by LLMs:
+/// - snake_case/kebab-case identifier blobs without whitespace, rules < 8 chars or < 2 meaningful words;
+/// - ephemeral API / Tavily key error notes that must never persist globally;
+/// - ephemeral single-day dated weather forecasts stored as permanent `learned_fact`.
+pub fn is_low_quality_autonomous_memory(
+    kind: &str,
+    trigger_context: &str,
+    behavior_rule: &str,
+) -> bool {
+    let rule = behavior_rule.trim();
+    if rule.chars().count() < 8 || is_identifier_blob(rule) || count_meaningful_words(rule) < 2 {
+        return true;
+    }
+
+    let combined_lower = format!("{} {}", trigger_context.trim(), rule).to_lowercase();
+    if EPHEMERAL_API_ERROR_MARKERS
+        .iter()
+        .any(|marker| contains_phrase_bounded(&combined_lower, marker))
+    {
+        return true;
+    }
+
+    is_ephemeral_dated_weather_fact(kind, &combined_lower)
+}
+
+/// Returns `true` when the prompt explicitly asks to recall remembered rules, facts, or patterns.
+pub fn is_memory_recall_meta_prompt(prompt: &str) -> bool {
+    let lower = prompt.trim().to_lowercase();
+    !lower.is_empty()
+        && MEMORY_RECALL_META_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
+}
+
+fn is_universal_action_rule(memory: &UserBehavioralMemoryDto) -> bool {
+    let trigger_lower = memory.trigger_context.trim().to_lowercase();
+    if trigger_lower.is_empty() {
+        return true;
+    }
+    trigger_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| {
+            tok == "тон"
+                || tok.starts_with("тональн")
+                || UNIVERSAL_ACTION_RULE_PREFIXES
+                    .iter()
+                    .any(|prefix| tok.starts_with(prefix))
+        })
+}
+
+fn is_casual_greeting_prompt(lower: &str) -> bool {
+    const GREETING_WORDS: &[&str] = &[
+        "привет",
+        "прив",
+        "здарова",
+        "здорова",
+        "хай",
+        "йоу",
+        "салют",
+        "ку",
+        "хелло",
+        "hello",
+        "hi",
+    ];
+    let first_word = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| !w.is_empty())
+        .unwrap_or("");
+    GREETING_WORDS.contains(&first_word)
+        || lower.starts_with("доброе утро")
+        || lower.starts_with("добрый день")
+        || lower.starts_with("добрый вечер")
+}
+
+fn is_elliptical_followup_prompt(prompt: &str) -> bool {
+    let lower = prompt.trim().to_lowercase();
+    if lower.is_empty() || is_casual_greeting_prompt(&lower) {
+        return false;
+    }
+    const FOLLOWUP_MARKERS: &[&str] = &[
+        "завтра",
+        "послезавтра",
+        "выходн",
+        "через ",
+        "в нём",
+        "в нем",
+        "этом городе",
+        "про него",
+        "про неё",
+        "про них",
+    ];
+    if lower.starts_with("а ")
+        || FOLLOWUP_MARKERS.iter().any(|m| lower.contains(m))
+        || contains_phrase_bounded(&lower, "там")
+        || contains_phrase_bounded(&lower, "туда")
+    {
+        return true;
+    }
+    lower.split_whitespace().count() <= 5 && extract_keywords(&lower).len() <= 2
+}
+
+fn collect_prompt_stems_with_history(
+    current_prompt: &str,
+    history: &[ChatHistoryMessage],
+) -> BTreeSet<String> {
+    let mut stems: BTreeSet<String> = extract_keywords(current_prompt)
+        .into_iter()
+        .map(|w| word_stem(&w))
+        .collect();
+    if !history.is_empty() && is_elliptical_followup_prompt(current_prompt) {
+        if let Some(last_user) = history.iter().rev().find(|m| m.role == "user") {
+            for kw in extract_keywords(&last_user.content) {
+                stems.insert(word_stem(&kw));
+            }
+        }
+    }
+    stems
+}
+
+fn should_include_memory(
+    memory: &UserBehavioralMemoryDto,
+    overlap: usize,
+    is_meta_recall: bool,
+) -> bool {
+    match memory.kind.as_str() {
+        "learned_fact" | "successful_pattern" => {
+            if is_low_quality_autonomous_memory(
+                &memory.kind,
+                &memory.trigger_context,
+                &memory.behavior_rule,
+            ) {
+                return false;
+            }
+            overlap >= 1 || is_meta_recall
+        }
+        "positive_experience" => overlap >= 1 || is_meta_recall,
+        _ => overlap >= 1 || is_meta_recall || is_universal_action_rule(memory),
+    }
+}
+
+/// Counts distinct overlapping keyword stems between a memory entry and the current prompt.
+fn count_memory_stem_overlap(
     memory: &UserBehavioralMemoryDto,
     prompt_stems: &BTreeSet<String>,
-    recency_rank: usize,
-) -> f64 {
+) -> usize {
     let mem_keywords = if memory.keywords.is_empty() {
         extract_keywords(&format!(
             "{} {}",
@@ -1152,14 +1425,22 @@ fn score_memory_relevance(
         memory.keywords.clone()
     };
 
-    let mut overlap = 0usize;
+    let mut matched_stems = BTreeSet::new();
     for kw in &mem_keywords {
         let stem = word_stem(kw);
         if prompt_stems.contains(&stem) {
-            overlap += 1;
+            matched_stems.insert(stem);
         }
     }
+    matched_stems.len()
+}
 
+/// Computes relevance tie-breaker score from precomputed stem overlap, confidence, and recency.
+fn score_memory_relevance(
+    memory: &UserBehavioralMemoryDto,
+    overlap: usize,
+    recency_rank: usize,
+) -> f64 {
     let recency_bonus = 1.0 / ((recency_rank as f64) + 1.0);
     (overlap as f64) * 3.0 + memory.confidence_score + recency_bonus
 }
@@ -1172,12 +1453,13 @@ fn take_top_scored(
     items.into_iter().take(limit).map(|(_, m)| m)
 }
 
-/// Retrieves the most relevant active global memories across all chats and projects.
-/// Returns up to 6 `action_rule`, 4 `learned_fact`, 4 `successful_pattern`,
-/// and 3 `positive_experience` entries.
-pub fn retrieve_relevant_global_memories(
+/// Retrieves the most relevant active global memories across all chats and projects,
+/// optionally augmenting overlap stems from the immediately preceding user turn when
+/// `current_prompt` is a short elliptical follow-up (never for greetings or empty history).
+pub fn retrieve_relevant_global_memories_with_history(
     db: &DatabaseManager,
     current_prompt: &str,
+    history: &[ChatHistoryMessage],
 ) -> Vec<UserBehavioralMemoryDto> {
     let Ok(all) = list_active_user_memories(db) else {
         return Vec::new();
@@ -1186,16 +1468,18 @@ pub fn retrieve_relevant_global_memories(
         return Vec::new();
     }
 
-    let prompt_stems: BTreeSet<String> = extract_keywords(current_prompt)
-        .into_iter()
-        .map(|w| word_stem(&w))
-        .collect();
+    let prompt_stems = collect_prompt_stems_with_history(current_prompt, history);
+    let is_meta_recall = is_memory_recall_meta_prompt(current_prompt);
 
     let (mut rules, mut facts, mut patterns, mut experiences) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
     for (idx, item) in all.into_iter().enumerate() {
-        let score = score_memory_relevance(&item, &prompt_stems, idx);
+        let overlap = count_memory_stem_overlap(&item, &prompt_stems);
+        if !should_include_memory(&item, overlap, is_meta_recall) {
+            continue;
+        }
+        let score = score_memory_relevance(&item, overlap, idx);
         match item.kind.as_str() {
             "positive_experience" => experiences.push((score, item)),
             "learned_fact" => facts.push((score, item)),
@@ -1212,6 +1496,16 @@ pub fn retrieve_relevant_global_memories(
     selected.extend(take_top_scored(patterns, MAX_SUCCESSFUL_PATTERNS));
     selected.extend(take_top_scored(experiences, MAX_POSITIVE_EXPERIENCES));
     selected
+}
+
+/// Retrieves the most relevant active global memories across all chats and projects.
+/// Enforces a strict relevance gate (`overlap >= 1` or meta-recall prompt, plus universal
+/// style/format `action_rule`s) and filters out low-quality autonomous memories on read.
+pub fn retrieve_relevant_global_memories(
+    db: &DatabaseManager,
+    current_prompt: &str,
+) -> Vec<UserBehavioralMemoryDto> {
+    retrieve_relevant_global_memories_with_history(db, current_prompt, &[])
 }
 
 fn append_memory_section(
@@ -2239,5 +2533,323 @@ mod tests {
         let formatted = format_global_memory_block(&recalled);
         assert!(formatted.contains("--cache-type-k q8_0"));
         assert!(formatted.contains("-fa auto"));
+    }
+
+    #[test]
+    fn low_quality_autonomous_memory_filter_rejects_noise_and_keeps_valid_rules() {
+        // Snake/kebab identifier blobs & short rules
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "novosibirsk weather dec 31",
+            "synthesize_weather_forecast_conflict_resolution"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "no_tavily_key_forecast",
+            "no_tavily_key_forecast"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "successful_pattern",
+            "short",
+            "ok now"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "one word",
+            "a b c d e f"
+        ));
+
+        // Ephemeral API / Tavily key errors
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "no_tavily_key_forecast",
+            "When Tavily key is missing, do not hallucinate forecasts; either return historical normals"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "веб-поиск",
+            "Если tavily-ключа нет, используй кэш"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "web",
+            "When api key missing fallback to static answer"
+        ));
+
+        // Ephemeral single-day dated weather note in learned_fact
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "novosibirsk weather dec 31",
+            "In Novosibirsk on Dec 31 temperature is -15C with light snow"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "погода 31 декабря",
+            "В Новосибирске 31 декабря ожидается -12 градусов"
+        ));
+
+        // Valid technical facts, patterns, and weather action rules must pass
+        assert!(!is_low_quality_autonomous_memory(
+            "learned_fact",
+            "rx580 vram",
+            "Потолок VRAM на RX 580: <= 7500 МБ"
+        ));
+        assert!(!is_low_quality_autonomous_memory(
+            "successful_pattern",
+            "sqlite",
+            "Используй BEGIN IMMEDIATE для транзакций записи"
+        ));
+        assert!(!is_low_quality_autonomous_memory(
+            "action_rule",
+            "погода",
+            "Когда спрашиваю про погоду — показывай погоду в г. Новосибирск"
+        ));
+    }
+
+    #[test]
+    fn casual_greeting_isolates_memories_and_heals_legacy_garbage_on_read() {
+        let (_dir, db) = create_test_db();
+
+        // Seed exact 4 entries from real app_state.db + global style rule + narrow topic rule + valid fact/pattern/experience
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "погода".to_string(),
+                behavior_rule: "погода в Новосибирске. Добро?".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save weather rule 1");
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "погода".to_string(),
+                behavior_rule: "когда я буду спрашивать погоду, называй погоду в г. Новосибирск"
+                    .to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save weather rule 2");
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "learned_fact".to_string(),
+                trigger_context: "novosibirsk weather dec 31".to_string(),
+                behavior_rule: "synthesize_weather_forecast_conflict_resolution".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save garbage fact 1");
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "learned_fact".to_string(),
+                trigger_context: "no_tavily_key_forecast".to_string(),
+                behavior_rule: "When Tavily key is missing, do not hallucinate forecasts; either return historical normals".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save garbage fact 2");
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "стиль".to_string(),
+                behavior_rule: "отвечай кратко и без ссылок".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save global style rule");
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "питон".to_string(),
+                behavior_rule: "Используй uv для Python-проектов".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save python rule");
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "learned_fact".to_string(),
+                trigger_context: "rx580 vram".to_string(),
+                behavior_rule: "Потолок VRAM на RX 580: <= 7500 МБ".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save valid fact");
+        save_positive_experience(&db, "Погода сегодня?", "В Новосибирске -12°C, ясно.")
+            .expect("save positive experience");
+
+        // 1. Casual greeting: MUST return ONLY the universal style rule
+        let greeting_memories = retrieve_relevant_global_memories(&db, "Привет, бро! Калай?");
+        assert_eq!(greeting_memories.len(), 1, "got: {greeting_memories:?}");
+        assert_eq!(greeting_memories[0].trigger_context, "стиль");
+        let greeting_block = format_global_memory_block(&greeting_memories);
+        let lower_block = greeting_block.to_lowercase();
+        assert!(!lower_block.contains("novosibirsk"));
+        assert!(!lower_block.contains("dec 31"));
+        assert!(!lower_block.contains("tavily"));
+        assert!(!lower_block.contains("погода"));
+        assert!(!lower_block.contains("новосибирск"));
+        assert!(!lower_block.contains("питон"));
+        assert!(greeting_block.contains("отвечай кратко и без ссылок"));
+
+        // 2. Weather query: retrieves weather action_rules + style rule, filters out garbage learned_facts
+        let weather_memories =
+            retrieve_relevant_global_memories(&db, "Какая погода на послезавтра?");
+        let weather_block = format_global_memory_block(&weather_memories);
+        assert!(weather_block.contains("Новосибирск"));
+        assert!(weather_block.contains("отвечай кратко и без ссылок"));
+        assert!(!weather_block.contains("synthesize_weather_forecast_conflict_resolution"));
+        assert!(!weather_block.to_lowercase().contains("tavily"));
+        assert!(weather_memories.iter().all(|m| m.kind != "learned_fact"));
+
+        // 3. Meta recall query: recalls legitimate rules & valid facts, still filters garbage
+        let recall_memories = retrieve_relevant_global_memories(&db, "Что ты запомнил?");
+        let recall_block = format_global_memory_block(&recall_memories);
+        assert!(recall_block.contains("Новосибирск"));
+        assert!(recall_block.contains("RX 580"));
+        assert!(!recall_block.contains("synthesize_weather_forecast_conflict_resolution"));
+        assert!(!recall_block.to_lowercase().contains("tavily"));
+    }
+
+    #[test]
+    fn reviewer_regressions_technical_facts_redis_keys_style_roundtrip_and_followup() {
+        // BLOCKER-1: technical temperature / decimal floats must NOT be mistaken for weather dates
+        assert!(!is_low_quality_autonomous_memory(
+            "learned_fact",
+            "qwen3 sampling",
+            "Для Qwen3-Coder используй temperature 0.25 и repeat_penalty 1.12"
+        ));
+        assert!(!is_low_quality_autonomous_memory(
+            "learned_fact",
+            "rx580 thermal",
+            "При температуре RX 580 выше 75.5C снижай частоты"
+        ));
+        assert!(!has_specific_calendar_date("temperature 0.25 penalty 1.12"));
+        assert!(!has_specific_calendar_date("gpu 75.5c python 3.11"));
+        assert!(has_specific_calendar_date("погода 31.12.2026"));
+        assert!(has_specific_calendar_date("погода 31.12"));
+        assert!(has_specific_calendar_date("погода 1.12.2026"));
+        assert!(has_specific_calendar_date("forecast 2026-12-31"));
+
+        // BLOCKER-2: Redis / HashMap "ключа нет" must pass, while explicit API key errors are blocked
+        assert!(!is_low_quality_autonomous_memory(
+            "learned_fact",
+            "redis cache",
+            "Если ключа нет в кэше Redis, читай из SQLite"
+        ));
+        assert!(!is_low_quality_autonomous_memory(
+            "successful_pattern",
+            "rust hashmap",
+            "Когда ключа нет в HashMap, используй entry().or_insert()"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "web search",
+            "Если api-ключа нет, верни исторические нормы"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "web search",
+            "Если api ключа нет, не галлюцинируй прогноз"
+        ));
+
+        // MAJOR-1: auto-captured general style instruction gets universal trigger and recalls on greeting
+        let (_dir, db) = create_test_db();
+        let (kind, trigger, rule) =
+            extract_memory_instruction_with_history("Всегда отвечай кратко и по делу", &[])
+                .expect("should extract style rule");
+        assert_eq!(kind, "action_rule");
+        assert_eq!(trigger, "стиль общения");
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind,
+                trigger_context: trigger,
+                behavior_rule: rule,
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save auto-captured style rule");
+
+        // MINOR-1: "тонна" / "тоннель" must NOT match universal "тон", while "тональность" MUST
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "тоннель ssh".to_string(),
+                behavior_rule: "Используй локальный портфорвардинг SSH".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save tunnel rule");
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "тонна груза".to_string(),
+                behavior_rule: "Считай вес в килограммах".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save ton rule");
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "погода".to_string(),
+                behavior_rule: "Когда спрашиваю про погоду — показывай в г. Новосибирск"
+                    .to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save weather rule");
+
+        let on_greeting = retrieve_relevant_global_memories(&db, "Привет, бро! Калай?");
+        assert_eq!(on_greeting.len(), 1, "got: {on_greeting:?}");
+        assert!(on_greeting[0].behavior_rule.contains("кратко и по делу"));
+
+        // BLOCKER-3: 2-turn elliptical follow-up ("Какая погода сегодня?" -> "А на послезавтра?")
+        let history = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: "Какая погода сегодня?".to_string(),
+            },
+            ChatHistoryMessage {
+                role: "assistant".to_string(),
+                content: "В Новосибирске сегодня -12°C.".to_string(),
+            },
+        ];
+        let followup =
+            retrieve_relevant_global_memories_with_history(&db, "А на послезавтра?", &history);
+        assert!(
+            followup
+                .iter()
+                .any(|m| m.behavior_rule.contains("Новосибирск")),
+            "follow-up must retrieve weather rule from history context: {followup:?}"
+        );
+        let greeting_with_hist =
+            retrieve_relevant_global_memories_with_history(&db, "Привет, бро! Калай?", &history);
+        assert_eq!(greeting_with_hist.len(), 1);
+        assert!(!greeting_with_hist
+            .iter()
+            .any(|m| m.behavior_rule.contains("Новосибирск")));
     }
 }

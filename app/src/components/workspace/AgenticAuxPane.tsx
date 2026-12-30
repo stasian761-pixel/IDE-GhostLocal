@@ -4,6 +4,7 @@ import {
   FileCode2,
   GitPullRequest,
   History,
+  PanelRightClose,
   Puzzle,
   RotateCcw,
   ShieldCheck,
@@ -25,12 +26,14 @@ export interface AgenticAuxPaneProps {
   activeDrawer: AuxDrawerTab;
   onSelectDrawer: (tab: AuxDrawerTab) => void;
   onTriggerSafeUndo: () => void;
+  onCollapse?: () => void;
 }
 
 export const AgenticAuxPane: React.FC<AgenticAuxPaneProps> = ({
   activeDrawer,
   onSelectDrawer,
   onTriggerSafeUndo,
+  onCollapse,
 }) => {
   const gitDirtyCount = useGitStore((state) => state.dirtyCount);
   const reviewDiffStats = useGitStore((state) => state.reviewDiffStats);
@@ -57,8 +60,22 @@ export const AgenticAuxPane: React.FC<AgenticAuxPaneProps> = ({
       aria-label="Обзор рабочего пространства (Auxiliary Pane)"
       className="pointer-events-auto w-48 shrink-0 rounded-xl border border-[var(--border)] bg-[var(--card)]/92 p-1.5 shadow-lg backdrop-blur-md text-xs select-none"
     >
-      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]/80">
-        Обзор
+      <div className="flex items-center justify-between px-2 py-1">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]/80">
+          Обзор
+        </span>
+        {onCollapse && (
+          <button
+            type="button"
+            onClick={onCollapse}
+            aria-label="Свернуть панель Обзор"
+            title="Свернуть панель Обзор"
+            data-testid="collapse-aux-overview-btn"
+            className="rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] transition-colors cursor-pointer"
+          >
+            <PanelRightClose className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
 
       <div className="space-y-0.5">

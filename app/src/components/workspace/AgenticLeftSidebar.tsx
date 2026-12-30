@@ -25,6 +25,7 @@ import { useWelcomeStore } from '../../stores/welcomeStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 
 export interface AgenticLeftSidebarProps {
+  width?: number;
   onOpenCustomizations: () => void;
   onOpenAdaptiveMemory: () => void;
   onOpenAutoTuner: () => void;
@@ -42,6 +43,7 @@ function formatCompactAge(ts: number): string {
 }
 
 export const AgenticLeftSidebar: React.FC<AgenticLeftSidebarProps> = ({
+  width = 240,
   onOpenCustomizations,
   onOpenAdaptiveMemory,
   onOpenAutoTuner,
@@ -136,7 +138,8 @@ export const AgenticLeftSidebar: React.FC<AgenticLeftSidebarProps> = ({
   return (
     <aside
       aria-label="Навигация и чаты Antigravity"
-      className="flex h-full w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--card)]/75 text-[var(--foreground)] select-none"
+      style={{ width: `${width}px` }}
+      className="flex h-full min-w-[180px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--card)]/75 text-[var(--foreground)] select-none"
     >
       {/* + New Conversation button (Antigravity 2.0 top CTA) */}
       <div className="p-2.5 pb-2">

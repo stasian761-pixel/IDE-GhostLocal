@@ -1,5 +1,5 @@
 import { type UnlistenFn, listen } from '@tauri-apps/api/event';
-import { Command, PanelLeft, PanelLeftClose, PanelLeftOpen, Play, Search, X } from 'lucide-react';
+import { Command, PanelLeft, PanelRightClose, PanelRightOpen, Play, Search } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EditorTab } from '../../core/ipc/types';
@@ -18,7 +18,6 @@ import { useTimelineStore } from '../../stores/timelineStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { AgentMessagesFeed } from '../chat/AgentMessagesFeed';
 import { ChatInputArea } from '../chat/ChatInputArea';
-import { SideQuestionPane } from '../chat/SideQuestionPane';
 import { SubagentStatusBadge } from '../chat/SubagentStatusBadge';
 import { CheckpointHistoryModal } from '../checkpoints/CheckpointHistoryModal';
 import { PostRollbackLearnModal } from '../checkpoints/PostRollbackLearnModal';
@@ -27,13 +26,10 @@ import { RollbackOverlayModal } from '../checkpoints/RollbackOverlayModal';
 import { UnsavedChangesConflictDialog } from '../checkpoints/UnsavedChangesConflictDialog';
 import { CustomizationsModal } from '../customizations/CustomizationsModal';
 import { AiCrashAnalyzerModal } from '../debugger/AiCrashAnalyzerModal';
-import { DebugSidebarPanel } from '../debugger/DebugSidebarPanel';
 import { FloatingDebugToolbar } from '../debugger/FloatingDebugToolbar';
-import { SplitDiffContainer } from '../diff/SplitDiffContainer';
 import { AddRemoteModal } from '../git/AddRemoteModal';
 import { GitRepositoryVisualizerModal } from '../git/GitRepositoryVisualizerModal';
 import { RemoteSyncConsentModal } from '../git/RemoteSyncConsentModal';
-import { ReviewChangesPanel } from '../git/ReviewChangesPanel';
 import { SecretShieldAlertModal } from '../git/SecretShieldAlertModal';
 import { ThreeWayMergeModal } from '../git/ThreeWayMergeModal';
 import { LearnedRulesModal } from '../knowledge/LearnedRulesModal';
@@ -44,12 +40,48 @@ import { SshServersModal } from '../settings/SshServersModal';
 import { BottomPanelContainer } from '../terminal/BottomPanelContainer';
 import { AgenticAuxPane, type AuxDrawerTab } from '../workspace/AgenticAuxPane';
 import { AgenticLeftSidebar } from '../workspace/AgenticLeftSidebar';
+import { AuxWorkspaceDrawer } from '../workspace/AuxWorkspaceDrawer';
 import { DirtyFileCloseDialog } from '../workspace/DirtyFileCloseDialog';
-import { EditorTabsBar } from '../workspace/EditorTabsBar';
-import { FileTreeExplorer } from '../workspace/FileTreeExplorer';
-import { MonacoEditorPane } from '../workspace/MonacoEditorPane';
+import { ResizeSeparator } from '../workspace/ResizeSeparator';
 import { getLanguageFromPath } from '../workspace/monacoConfig';
 import { AdaptiveMemoryModal } from './AdaptiveMemoryModal';
+
+const OVERVIEW_COLLAPSED_STORAGE_KEY = 'localghost.ui.overviewCollapsed';
+
+function readOverviewCollapsed(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  try {
+    return window.localStorage.getItem(OVERVIEW_COLLAPSED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function writeOverviewCollapsed(collapsed: boolean): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(OVERVIEW_COLLAPSED_STORAGE_KEY, String(collapsed));
+  } catch {
+    // Ignore storage quota or private mode restrictions
+  }
+}
+
+function getOverviewToggleLabel(
+  effectiveAuxDrawer: AuxDrawerTab,
+  isOverviewCollapsed: boolean,
+): string {
+  if (effectiveAuxDrawer) {
+    return 'Закрыть правую панель';
+  }
+  if (isOverviewCollapsed) {
+    return 'Показать панель Обзор';
+  }
+  return 'Свернуть панель Обзор';
+}
 
 export const MainWorkspace: React.FC = () => {
   const activeProjectId = useAppStore((state) => state.activeProjectId);
@@ -89,14 +121,45 @@ export const MainWorkspace: React.FC = () => {
   const [closingDirtyTab, setClosingDirtyTab] = useState<EditorTab | null>(null);
   const [activeAuxDrawer, setActiveAuxDrawer] = useState<AuxDrawerTab>(null);
   const [isFileTreeCollapsed, setIsFileTreeCollapsed] = useState(false);
+  const [isOverviewCollapsed, setIsOverviewCollapsed] = useState<boolean>(readOverviewCollapsed);
   const workspaceBodyRef = useRef<HTMLDivElement>(null);
 
-  const getMaxAuxDrawerWidth = useCallback(() => {
-    const containerWidth =
-      workspaceBodyRef.current?.clientWidth ||
-      (typeof window !== 'undefined' ? window.innerWidth : 1280);
-    return Math.max(320, Math.floor(containerWidth * 0.82));
+  const updateOverviewCollapsed = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setIsOverviewCollapsed((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      writeOverviewCollapsed(resolved);
+      return resolved;
+    });
   }, []);
+
+  const getWorkspaceWidth = useCallback(() => {
+    return (
+      workspaceBodyRef.current?.clientWidth ||
+      (typeof window !== 'undefined' ? window.innerWidth : 1280)
+    );
+  }, []);
+
+  const getMaxAuxDrawerWidth = useCallback(() => {
+    return Math.max(320, Math.floor(getWorkspaceWidth() * 0.8));
+  }, [getWorkspaceWidth]);
+
+  const getDefaultAuxDrawerWidth = useCallback(() => {
+    return Math.max(320, Math.floor(getWorkspaceWidth() * 0.5));
+  }, [getWorkspaceWidth]);
+
+  const getMaxChatWidth = useCallback(() => {
+    const overviewReserve = !isOverviewCollapsed ? 224 : 24;
+    return Math.max(480, getWorkspaceWidth() - overviewReserve);
+  }, [getWorkspaceWidth, isOverviewCollapsed]);
+
+  const leftSidebarResize = useHorizontalResize({
+    initialWidth: 240,
+    minWidth: 180,
+    maxWidth: 420,
+    direction: 'right',
+    keyboardStep: 16,
+    storageKey: 'localghost.ui.leftSidebarWidth',
+  });
 
   const auxDrawerResize = useHorizontalResize({
     initialWidth: 560,
@@ -104,6 +167,18 @@ export const MainWorkspace: React.FC = () => {
     maxWidth: getMaxAuxDrawerWidth,
     direction: 'left',
     keyboardStep: 24,
+    storageKey: 'localghost.ui.auxDrawerWidth',
+    defaultResetWidth: getDefaultAuxDrawerWidth,
+  });
+
+  const chatWidthResize = useHorizontalResize({
+    initialWidth: 1040,
+    minWidth: 480,
+    maxWidth: getMaxChatWidth,
+    direction: 'right',
+    keyboardStep: 32,
+    storageKey: 'localghost.ui.chatColumnWidth',
+    defaultResetWidth: getMaxChatWidth,
   });
 
   const fileTreeResize = useHorizontalResize({
@@ -163,12 +238,20 @@ export const MainWorkspace: React.FC = () => {
         const name = p.split(/[/\\]/).pop() || '';
         return name.includes('.') || !p.endsWith('/');
       });
+      let openedAnyFile = false;
       for (const filePath of filePaths.slice(0, 3)) {
         try {
           await useWorkspaceStore.getState().openFile(filePath);
+          const nextState = useWorkspaceStore.getState();
+          if (nextState.error === null && nextState.openTabs.length > 0) {
+            openedAnyFile = true;
+          }
         } catch {
           // Skip directories or unreadable paths silently
         }
+      }
+      if (active && openedAnyFile) {
+        setActiveAuxDrawer((prev) => prev ?? 'files');
       }
     })
       .then((fn) => {
@@ -382,6 +465,43 @@ export const MainWorkspace: React.FC = () => {
   const activeSessionTitle = sessions.find((s) => s.id === currentSessionId)?.title || 'Новый чат';
 
   const effectiveAuxDrawer: AuxDrawerTab = isDiffOpen ? 'review' : activeAuxDrawer;
+  const isRightRegionVisible = Boolean(effectiveAuxDrawer) || !isOverviewCollapsed;
+  const overviewToggleLabel = getOverviewToggleLabel(effectiveAuxDrawer, isOverviewCollapsed);
+
+  const handleCloseAuxDrawer = () => {
+    if (isDiffOpen) {
+      useDiffViewerStore.getState().closeDiff();
+    }
+    setActiveAuxDrawer(null);
+  };
+
+  const handleToggleOverviewOrDrawer = () => {
+    if (effectiveAuxDrawer) {
+      handleCloseAuxDrawer();
+      return;
+    }
+    updateOverviewCollapsed((prev) => !prev);
+  };
+
+  const chatContent = (
+    <>
+      {pipelineStatus !== 'idle' && (
+        <div className="w-full px-4 pt-2">
+          <SubagentStatusBadge
+            status={pipelineStatus}
+            iteration={currentIteration}
+            testReport={activeTestReport}
+          />
+        </div>
+      )}
+      <div className="flex w-full flex-1 min-h-0 flex-col">
+        <AgentMessagesFeed messages={chatMessages} />
+        <div className="px-3 pb-3 pt-1">
+          <ChatInputArea />
+        </div>
+      </div>
+    </>
+  );
 
   return (
     <div className="flex h-full w-full flex-col bg-[var(--background)] text-[var(--foreground)]">
@@ -437,13 +557,27 @@ export const MainWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveAuxDrawer((prev) => (prev === 'files' ? null : 'files'))}
-            className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${
               effectiveAuxDrawer === 'files'
                 ? 'border-[var(--primary)]/50 bg-[var(--primary)]/15 text-[var(--primary)]'
                 : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--muted)]'
             }`}
           >
             Файлы / Код
+          </button>
+          <button
+            type="button"
+            data-testid="toggle-overview-btn"
+            onClick={handleToggleOverviewOrDrawer}
+            aria-label={overviewToggleLabel}
+            title={overviewToggleLabel}
+            className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] transition-colors cursor-pointer"
+          >
+            {isRightRegionVisible ? (
+              <PanelRightClose className="h-3.5 w-3.5" />
+            ) : (
+              <PanelRightOpen className="h-3.5 w-3.5" />
+            )}
           </button>
           <button
             type="button"
@@ -467,14 +601,29 @@ export const MainWorkspace: React.FC = () => {
 
       {/* Antigravity 2.0 Agentic Window Main Body */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left Navigation & Conversations Sidebar (Collapsible) */}
+        {/* Left Navigation & Conversations Sidebar (Collapsible & Resizable) */}
         {!sidebarCollapsed && (
-          <AgenticLeftSidebar
-            onOpenCustomizations={() => setIsCustomizationsOpen(true)}
-            onOpenAdaptiveMemory={() => setIsAdaptiveMemoryOpen(true)}
-            onOpenAutoTuner={() => setIsAutoTunerOpen(true)}
-            onOpenSshServers={() => setIsSshModalOpen(true)}
-          />
+          <>
+            <AgenticLeftSidebar
+              width={leftSidebarResize.width}
+              onOpenCustomizations={() => setIsCustomizationsOpen(true)}
+              onOpenAdaptiveMemory={() => setIsAdaptiveMemoryOpen(true)}
+              onOpenAutoTuner={() => setIsAutoTunerOpen(true)}
+              onOpenSshServers={() => setIsSshModalOpen(true)}
+            />
+            <ResizeSeparator
+              testId="left-sidebar-resize-handle"
+              ariaLabel="Изменить ширину левой боковой панели"
+              title="Потяните для изменения ширины боковой панели (двойной клик — сброс)"
+              valueNow={leftSidebarResize.width}
+              valueMin={180}
+              valueMax={420}
+              isDragging={leftSidebarResize.isDragging}
+              onMouseDown={leftSidebarResize.handleMouseDown}
+              onKeyDown={leftSidebarResize.handleKeyDown}
+              onDoubleClick={leftSidebarResize.resetWidth}
+            />
+          </>
         )}
 
         {/* Center + Optional Right Aux Drawer + Bottom Terminal */}
@@ -482,193 +631,77 @@ export const MainWorkspace: React.FC = () => {
           <div ref={workspaceBodyRef} className="relative flex flex-1 min-h-0 overflow-hidden">
             {/* Centerpiece: Antigravity Chat Canvas */}
             <div className="relative flex flex-1 min-w-0 flex-row overflow-hidden bg-[var(--background)]">
-              <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
-                {pipelineStatus !== 'idle' && (
-                  <div className="mx-auto w-full max-w-3xl px-4 pt-2">
-                    <SubagentStatusBadge
-                      status={pipelineStatus}
-                      iteration={currentIteration}
-                      testReport={activeTestReport}
+              {effectiveAuxDrawer ? (
+                <div
+                  data-testid="chat-column-container"
+                  className="flex flex-1 min-w-[320px] w-full flex-col overflow-hidden"
+                >
+                  {chatContent}
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-1 min-w-0 justify-center overflow-hidden">
+                    <div
+                      data-testid="chat-column-container"
+                      style={{ width: '100%', maxWidth: `${chatWidthResize.width}px` }}
+                      className="flex min-w-0 flex-1 flex-col overflow-hidden"
+                    >
+                      {chatContent}
+                    </div>
+                    <ResizeSeparator
+                      testId="chat-width-resize-handle"
+                      ariaLabel="Изменить ширину области чата"
+                      title="Потяните для изменения ширины чата (двойной клик — на всю ширину)"
+                      valueNow={chatWidthResize.width}
+                      valueMin={480}
+                      valueMax={getMaxChatWidth()}
+                      isDragging={chatWidthResize.isDragging}
+                      onMouseDown={chatWidthResize.handleMouseDown}
+                      onKeyDown={chatWidthResize.handleKeyDown}
+                      onDoubleClick={chatWidthResize.resetWidth}
+                      showGripIndicator
                     />
                   </div>
-                )}
 
-                <div className="mx-auto flex w-full max-w-3xl flex-1 min-h-0 flex-col">
-                  <AgentMessagesFeed messages={chatMessages} />
-                  <div className="px-3 pb-3 pt-1">
-                    <ChatInputArea />
-                  </div>
-                </div>
-              </div>
-
-              {/* Overview Auxiliary Pane (non-overlapping right flex slot) */}
-              {!effectiveAuxDrawer && (
-                <div
-                  data-testid="agentic-aux-pane-slot"
-                  className="hidden shrink-0 items-start py-3 pr-4 pl-2 lg:flex"
-                >
-                  <AgenticAuxPane
-                    activeDrawer={effectiveAuxDrawer}
-                    onSelectDrawer={setActiveAuxDrawer}
-                    onTriggerSafeUndo={triggerInstantRollback}
-                  />
-                </div>
+                  {/* Overview Auxiliary Pane (collapsible non-overlapping right flex slot) */}
+                  {!isOverviewCollapsed && (
+                    <div
+                      data-testid="agentic-aux-pane-slot"
+                      className="hidden shrink-0 items-start py-3 pr-4 pl-2 lg:flex"
+                    >
+                      <AgenticAuxPane
+                        activeDrawer={effectiveAuxDrawer}
+                        onSelectDrawer={setActiveAuxDrawer}
+                        onTriggerSafeUndo={triggerInstantRollback}
+                        onCollapse={() => updateOverviewCollapsed(true)}
+                      />
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
             {/* Expandable Auxiliary Workspace Drawer (Files+Monaco / Review+Diff / Debugger) */}
             {effectiveAuxDrawer && (
-              <>
-                <div
-                  role="separator"
-                  tabIndex={0}
-                  aria-orientation="vertical"
-                  aria-label="Изменить ширину панели Файлы и Код"
-                  aria-valuenow={auxDrawerResize.width}
-                  aria-valuemin={320}
-                  data-testid="aux-drawer-resize-handle"
-                  onMouseDown={auxDrawerResize.handleMouseDown}
-                  onKeyDown={auxDrawerResize.handleKeyDown}
-                  className={`w-1.5 shrink-0 cursor-col-resize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${
-                    auxDrawerResize.isDragging
-                      ? 'bg-[var(--primary)]/60'
-                      : 'bg-transparent hover:bg-[var(--primary)]/50'
-                  }`}
-                />
-                <div
-                  data-testid="aux-drawer-panel"
-                  style={{ width: `${auxDrawerResize.width}px` }}
-                  className="flex min-w-[320px] max-w-[82%] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--card)]/50"
-                >
-                  <div className="flex h-8 items-center justify-between border-b border-[var(--border)] bg-[var(--card)] px-3 text-xs">
-                    <div className="flex items-center gap-1.5">
-                      {(['files', 'review', 'debugger'] as const).map((tab) => (
-                        <button
-                          key={tab}
-                          type="button"
-                          onClick={() => setActiveAuxDrawer(tab)}
-                          className={`rounded px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
-                            effectiveAuxDrawer === tab
-                              ? 'bg-[var(--muted)] font-semibold text-[var(--foreground)]'
-                              : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-                          }`}
-                        >
-                          {tab === 'files'
-                            ? 'Файлы и Код'
-                            : tab === 'review'
-                              ? 'Ревью / Git'
-                              : 'Отладчик'}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      {effectiveAuxDrawer === 'files' && (
-                        <button
-                          type="button"
-                          onClick={() => setIsFileTreeCollapsed((prev) => !prev)}
-                          aria-label={
-                            isFileTreeCollapsed
-                              ? 'Показать дерево файлов'
-                              : 'Свернуть дерево файлов'
-                          }
-                          title={
-                            isFileTreeCollapsed
-                              ? 'Показать дерево файлов'
-                              : 'Свернуть дерево файлов'
-                          }
-                          data-testid="toggle-file-tree-btn"
-                          className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] cursor-pointer"
-                        >
-                          {isFileTreeCollapsed ? (
-                            <PanelLeftOpen className="h-3.5 w-3.5" />
-                          ) : (
-                            <PanelLeftClose className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isDiffOpen) {
-                            useDiffViewerStore.getState().closeDiff();
-                          }
-                          setActiveAuxDrawer(null);
-                        }}
-                        aria-label="Закрыть дополнительную панель"
-                        className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {effectiveAuxDrawer === 'files' && (
-                    <div className="flex flex-1 min-h-0 overflow-hidden">
-                      {!isFileTreeCollapsed && (
-                        <>
-                          <div
-                            data-testid="file-tree-panel"
-                            style={{ width: `${fileTreeResize.width}px` }}
-                            className="shrink-0 overflow-hidden"
-                          >
-                            <FileTreeExplorer />
-                          </div>
-                          <div
-                            role="separator"
-                            tabIndex={0}
-                            aria-orientation="vertical"
-                            aria-label="Изменить ширину дерева файлов"
-                            aria-valuenow={fileTreeResize.width}
-                            aria-valuemin={110}
-                            aria-valuemax={320}
-                            data-testid="file-tree-resize-handle"
-                            onMouseDown={fileTreeResize.handleMouseDown}
-                            onKeyDown={fileTreeResize.handleKeyDown}
-                            className={`w-1 shrink-0 cursor-col-resize border-r border-[var(--border)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${
-                              fileTreeResize.isDragging
-                                ? 'bg-[var(--primary)]/60'
-                                : 'bg-transparent hover:bg-[var(--primary)]/50'
-                            }`}
-                          />
-                        </>
-                      )}
-                      <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
-                        <EditorTabsBar
-                          tabs={openTabs}
-                          activeTabId={activeTabId}
-                          onSelectTab={setActiveTab}
-                          onCloseTab={handleCloseTabRequest}
-                          onCloseOtherTabs={closeOtherTabs}
-                          onCloseSavedTabs={closeSavedTabs}
-                        />
-                        <div className="relative flex-1 overflow-hidden">
-                          {activeTab?.tabType === 'side-question' ? (
-                            <SideQuestionPane
-                              tabId={activeTab.id}
-                              initialQuote={activeTab.initialQuote}
-                              onClose={() => handleCloseTabRequest(activeTab)}
-                            />
-                          ) : (
-                            <MonacoEditorPane />
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {effectiveAuxDrawer === 'review' && (
-                    <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
-                      {isDiffOpen ? <SplitDiffContainer /> : <ReviewChangesPanel />}
-                    </div>
-                  )}
-
-                  {effectiveAuxDrawer === 'debugger' && (
-                    <div className="flex flex-1 min-h-0 overflow-hidden">
-                      <DebugSidebarPanel projectId={activeProjectId || 'default'} />
-                    </div>
-                  )}
-                </div>
-              </>
+              <AuxWorkspaceDrawer
+                activeDrawer={effectiveAuxDrawer}
+                auxDrawerResize={auxDrawerResize}
+                auxDrawerMaxWidth={getMaxAuxDrawerWidth()}
+                fileTreeResize={fileTreeResize}
+                isFileTreeCollapsed={isFileTreeCollapsed}
+                isDiffOpen={isDiffOpen}
+                projectId={activeProjectId || 'default'}
+                openTabs={openTabs}
+                activeTabId={activeTabId}
+                activeTab={activeTab}
+                onSelectDrawer={setActiveAuxDrawer}
+                onToggleFileTree={() => setIsFileTreeCollapsed((prev) => !prev)}
+                onCloseDrawer={handleCloseAuxDrawer}
+                onSelectTab={setActiveTab}
+                onCloseTab={handleCloseTabRequest}
+                onCloseOtherTabs={closeOtherTabs}
+                onCloseSavedTabs={closeSavedTabs}
+              />
             )}
           </div>
 
