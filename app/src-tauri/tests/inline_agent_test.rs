@@ -105,55 +105,51 @@ fn test_resolve_single_context_file_security_and_traversal() {
 }
 
 #[test]
-fn test_generate_fallback_code_implementations() {
-    use localghost_core::commands::inline_agent::generate_fallback_code;
+fn test_parse_inline_sse_lines_preserves_split_chunks() {
+    use localghost_core::commands::inline_agent::parse_inline_sse_lines;
 
-    // 1. Multiply
-    let req_mul = InlinePromptRequest {
+    let mut buf = String::from(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"let \"}}]}\ndata:{\"choices\":[{\"del",
+    );
+    let (part1, done1) = parse_inline_sse_lines(&mut buf);
+    assert_eq!(part1, vec!["let ".to_string()]);
+    assert!(!done1);
+
+    buf.push_str("ta\":{\"content\":\"x = 1;\"}}]}\ndata: [DONE]\n");
+    let (part2, done2) = parse_inline_sse_lines(&mut buf);
+    assert_eq!(part2, vec!["x = 1;".to_string()]);
+    assert!(done2);
+}
+
+#[tokio::test]
+async fn test_send_inline_completion_request_reports_unreachable_server_honestly() {
+    use localghost_core::commands::inline_agent::{
+        build_inline_request_body, send_inline_completion_request,
+    };
+
+    let req = InlinePromptRequest {
         project_id: None,
         file_path: "calc.ts".to_string(),
         user_prompt: "напиши функцию умножения".to_string(),
-        selected_code: "".to_string(),
-        prefix_context: "".to_string(),
-        suffix_context: "".to_string(),
+        selected_code: String::new(),
+        prefix_context: String::new(),
+        suffix_context: String::new(),
         mentioned_files: vec![],
         max_tokens: None,
         temperature: None,
     };
-    let code_mul = generate_fallback_code(&req_mul).join("\n");
-    assert!(code_mul.contains("function multiply(a: number, b: number): number"));
-    assert!(code_mul.contains("return a * b;"));
+    let body = build_inline_request_body("prompt", &req);
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_millis(300))
+        .timeout(std::time::Duration::from_secs(1))
+        .build()
+        .expect("client");
 
-    // 2. Sum
-    let req_sum = InlinePromptRequest {
-        project_id: None,
-        file_path: "calc.ts".to_string(),
-        user_prompt: "функция сложения двух чисел".to_string(),
-        selected_code: "".to_string(),
-        prefix_context: "".to_string(),
-        suffix_context: "".to_string(),
-        mentioned_files: vec![],
-        max_tokens: None,
-        temperature: None,
-    };
-    let code_sum = generate_fallback_code(&req_sum).join("\n");
-    assert!(code_sum.contains("function sum(a: number, b: number): number"));
-    assert!(code_sum.contains("return a + b;"));
-
-    // 3. Calculator
-    let req_calc = InlinePromptRequest {
-        project_id: None,
-        file_path: "calc.ts".to_string(),
-        user_prompt: "создай класс калькулятор".to_string(),
-        selected_code: "".to_string(),
-        prefix_context: "".to_string(),
-        suffix_context: "".to_string(),
-        mentioned_files: vec![],
-        max_tokens: None,
-        temperature: None,
-    };
-    let code_calc = generate_fallback_code(&req_calc).join("\n");
-    assert!(code_calc.contains("class Calculator"));
+    let err =
+        send_inline_completion_request(&client, "http://127.0.0.1:1/v1/chat/completions", &body)
+            .await
+            .expect_err("unreachable endpoint must return honest Err");
+    assert!(err.contains("llama-server"));
 }
 
 #[tokio::test]

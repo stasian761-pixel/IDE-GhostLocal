@@ -326,4 +326,76 @@ describe('MainWorkspace Antigravity layout, resizers, Overview collapse, and Mar
       expect(screen.getByText('Заголовок документа')).toBeInTheDocument();
     });
   });
+
+  it('renders horizontal ChatCheckpointBar in top header next to git branch with downward tooltip and zero left overlay', () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    useChatStore.setState({
+      currentSessionId: 'sess-1',
+      messages: [
+        {
+          id: 'cp-u1',
+          sessionId: 'sess-1',
+          role: 'user',
+          content: 'Первый шаг задачи',
+          timestamp: Date.now() - 60_000,
+        },
+        {
+          id: 'cp-a1',
+          sessionId: 'sess-1',
+          role: 'assistant',
+          content: 'Ответ первого шага <think>незакрытые внутренние мысли',
+          timestamp: Date.now() - 55_000,
+        },
+        {
+          id: 'cp-u2',
+          sessionId: 'sess-1',
+          role: 'user',
+          content: 'Второй шаг задачи',
+          timestamp: Date.now() - 10_000,
+        },
+      ],
+    });
+
+    const { container } = render(<MainWorkspace />);
+
+    const checkpointBar = screen.getByTestId('chat-checkpoint-bar');
+    expect(checkpointBar).toBeInTheDocument();
+    expect(checkpointBar).toHaveAttribute('role', 'navigation');
+    expect(checkpointBar).toHaveAttribute('aria-label', 'Навигация по контрольным точкам диалога');
+    // Must be in the same header row right after gitBranch badge, NOT a left-edge floating overlay
+    expect(container.querySelector('.left-2\\.5')).toBeNull();
+    expect(checkpointBar.previousElementSibling).toHaveTextContent('main');
+
+    const step1Btn = screen.getByRole('button', { name: /Перейти к шагу 1: Первый шаг задачи/i });
+    fireEvent.mouseEnter(step1Btn.parentElement as HTMLElement);
+
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip).toHaveClass('top-full', 'mt-2');
+    expect(tooltip).toHaveTextContent('Первый шаг задачи');
+    expect(tooltip).toHaveTextContent('Ответ первого шага');
+    expect(tooltip).not.toHaveTextContent('незакрытые внутренние мысли');
+    expect(tooltip).toHaveTextContent('Шаг 1 из 2');
+
+    fireEvent.click(step1Btn);
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+  });
+
+  it('refreshes customizations registry when customizations:updated Tauri event fires', async () => {
+    render(<MainWorkspace />);
+
+    const handler = listeners.get('customizations:updated');
+    expect(handler).toBeDefined();
+
+    await act(async () => {
+      await handler?.({ payload: true });
+    });
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('cmd_customizations_list', {
+        projectPath: 'C:/TestWorkspace',
+      });
+    });
+  });
 });

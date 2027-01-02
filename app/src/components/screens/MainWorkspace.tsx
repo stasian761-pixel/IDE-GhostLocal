@@ -17,6 +17,7 @@ import { useTerminalStore } from '../../stores/terminalStore';
 import { useTimelineStore } from '../../stores/timelineStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { AgentMessagesFeed } from '../chat/AgentMessagesFeed';
+import { ChatCheckpointBar } from '../chat/ChatCheckpointBar';
 import { ChatInputArea } from '../chat/ChatInputArea';
 import { SubagentStatusBadge } from '../chat/SubagentStatusBadge';
 import { CheckpointHistoryModal } from '../checkpoints/CheckpointHistoryModal';
@@ -122,7 +123,21 @@ export const MainWorkspace: React.FC = () => {
   const [activeAuxDrawer, setActiveAuxDrawer] = useState<AuxDrawerTab>(null);
   const [isFileTreeCollapsed, setIsFileTreeCollapsed] = useState(false);
   const [isOverviewCollapsed, setIsOverviewCollapsed] = useState<boolean>(readOverviewCollapsed);
+  const [activeCheckpointId, setActiveCheckpointId] = useState<string | null>(null);
+  const [scrollTarget, setScrollTarget] = useState<{ id: string; nonce: number } | null>(null);
   const workspaceBodyRef = useRef<HTMLDivElement>(null);
+
+  const handleSelectCheckpoint = useCallback((msgId: string) => {
+    setActiveCheckpointId(msgId);
+    setScrollTarget((prev) => ({ id: msgId, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
+
+  useEffect(() => {
+    if (currentSessionId !== undefined) {
+      setActiveCheckpointId(null);
+      setScrollTarget(null);
+    }
+  }, [currentSessionId]);
 
   const updateOverviewCollapsed = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
     setIsOverviewCollapsed((prev) => {
@@ -263,6 +278,40 @@ export const MainWorkspace: React.FC = () => {
       })
       .catch(() => {
         // Running outside Tauri desktop runtime (e.g. Vitest jsdom)
+      });
+
+    return () => {
+      active = false;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, []);
+
+  // Auto-refresh Customizations Registry (Skills/Rules/Agents) when Rust backend emits customizations:updated
+  useEffect(() => {
+    let active = true;
+    let unlisten: UnlistenFn | null = null;
+
+    void listen('customizations:updated', () => {
+      if (!active) return;
+      const targetRoot =
+        useWorkspaceStore.getState().projectPath ||
+        useAppStore.getState().activeProjectPath ||
+        undefined;
+      void import('../../stores/customizationsStore').then(({ useCustomizationsStore }) => {
+        void useCustomizationsStore.getState().fetchCustomizations(targetRoot);
+      });
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Running outside Tauri desktop runtime
       });
 
     return () => {
@@ -495,7 +544,12 @@ export const MainWorkspace: React.FC = () => {
         </div>
       )}
       <div className="flex w-full flex-1 min-h-0 flex-col">
-        <AgentMessagesFeed messages={chatMessages} />
+        <AgentMessagesFeed
+          messages={chatMessages}
+          scrollToMessageId={scrollTarget?.id ?? null}
+          scrollNonce={scrollTarget?.nonce ?? 0}
+          onActiveCheckpointChange={setActiveCheckpointId}
+        />
         <div className="px-3 pb-3 pt-1">
           <ChatInputArea />
         </div>
@@ -506,7 +560,7 @@ export const MainWorkspace: React.FC = () => {
   return (
     <div className="flex h-full w-full flex-col bg-[var(--background)] text-[var(--foreground)]">
       {/* Antigravity 2.0 Minimalist Top Breadcrumb Bar */}
-      <div className="flex h-9 w-full items-center justify-between border-b border-[var(--border)]/70 bg-[var(--card)]/70 px-3 text-xs backdrop-blur-xs">
+      <div className="relative z-30 flex h-9 w-full items-center justify-between border-b border-[var(--border)]/70 bg-[var(--card)]/70 px-3 text-xs backdrop-blur-xs">
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
@@ -551,6 +605,11 @@ export const MainWorkspace: React.FC = () => {
           <span className="ml-1.5 rounded-full border border-[var(--border)] bg-[var(--background)] px-2 py-0 text-[10px] font-mono text-[var(--muted-foreground)]">
             {gitBranch}
           </span>
+          <ChatCheckpointBar
+            messages={chatMessages}
+            activeCheckpointId={activeCheckpointId}
+            onSelectCheckpoint={handleSelectCheckpoint}
+          />
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

@@ -108,6 +108,8 @@ pub async fn cmd_attach_lora_adapter(
 }
 
 /// Updates scale and/or enabled flag of an existing LoRA adapter.
+/// When only `scale` is updated on an active adapter of the currently running model,
+/// applies the updated scale live via `/lora-adapters` without restarting the GGUF sidecar.
 #[tauri::command]
 pub async fn cmd_update_lora_adapter(
     dispatcher: State<'_, Arc<ModelHotSwapDispatcher>>,
@@ -115,7 +117,22 @@ pub async fn cmd_update_lora_adapter(
     scale: Option<f32>,
     is_enabled: Option<bool>,
 ) -> Result<ModelLoraAdapter, String> {
-    dispatcher.update_lora_adapter(&adapter_id, scale, is_enabled)
+    let updated = dispatcher.update_lora_adapter(&adapter_id, scale, is_enabled)?;
+    if scale.is_some() && updated.is_enabled {
+        if let Err(err) = dispatcher
+            .apply_live_lora_scales_if_running(&updated.model_id)
+            .await
+        {
+            tracing::warn!(
+                target: "localghost::commands::models",
+                adapter_id = %adapter_id,
+                model_id = %updated.model_id,
+                error = %err,
+                "Не удалось применить обновлённый scale LoRA на лету; применится при следующем hot-swap"
+            );
+        }
+    }
+    Ok(updated)
 }
 
 /// Soft-deletes a LoRA adapter.

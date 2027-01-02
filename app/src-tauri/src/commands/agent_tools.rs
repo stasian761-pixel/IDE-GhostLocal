@@ -56,8 +56,15 @@ pub struct CriticalActionWarning {
     pub safe_alternatives: Vec<String>,
 }
 
-/// Returns `Some(CriticalActionWarning)` if the action deletes a file or overwrites
-/// an existing critical infrastructure / configuration / database / rule file.
+fn normalize_workspace_relative_path(project_root: &Path, raw: &str) -> Option<String> {
+    let abs = resolve_safe_workspace_path(project_root, raw).ok()?;
+    let rel = abs.strip_prefix(project_root).ok()?;
+    let norm = rel.to_string_lossy().replace('\\', "/");
+    (!norm.is_empty()).then_some(norm)
+}
+
+/// Returns `Some(CriticalActionWarning)` if the action deletes a file or touches
+/// critical infrastructure / configuration / database / rule files.
 pub fn classify_critical_risk(
     project_root: &Path,
     call: &AgentToolCall,
@@ -74,14 +81,11 @@ pub fn classify_critical_risk(
             ],
         }),
         AgentToolCall::WriteFile { path, .. } | AgentToolCall::EditFile { path, .. } => {
-            let abs = resolve_safe_workspace_path(project_root, path).ok()?;
-            if !abs.is_file() {
-                return None;
-            }
-            if is_critical_infrastructure_path(path) {
+            let rel_norm = normalize_workspace_relative_path(project_root, path)?;
+            if is_critical_infrastructure_path(&rel_norm) {
                 return Some(CriticalActionWarning {
                     reason: format!(
-                        "КРИТИЧЕСКАЯ ИНФРАСТРУКТУРА: перезапись существующего файла `{path}` может сломать сборку, конфигурацию, БД или безопасность проекта"
+                        "КРИТИЧЕСКАЯ ИНФРАСТРУКТУРА: запись/изменение файла `{path}` может сломать сборку, конфигурацию, БД или безопасность проекта"
                     ),
                     safe_alternatives: vec![
                         format!("Создать защитный чекпоинт (снимок) перед изменением `{path}`"),
@@ -92,14 +96,18 @@ pub fn classify_critical_risk(
             }
             None
         }
-        AgentToolCall::MoveFile { from, .. } => {
-            if is_critical_infrastructure_path(from) {
+        AgentToolCall::MoveFile { from, to } => {
+            let from_crit = normalize_workspace_relative_path(project_root, from)
+                .is_some_and(|p| is_critical_infrastructure_path(&p));
+            let to_crit = normalize_workspace_relative_path(project_root, to)
+                .is_some_and(|p| is_critical_infrastructure_path(&p));
+            if from_crit || to_crit {
                 return Some(CriticalActionWarning {
                     reason: format!(
-                        "КРИТИЧЕСКАЯ ИНФРАСТРУКТУРА: перемещение/переименование `{from}` может сломать проект"
+                        "КРИТИЧЕСКАЯ ИНФРАСТРУКТУРА: перемещение/переименование `{from}` → `{to}` затрагивает критический файл проекта"
                     ),
                     safe_alternatives: vec![
-                        format!("Создать защитный чекпоинт перед переименованием `{from}`"),
+                        format!("Создать защитный чекпоинт перед переименованием `{from}` → `{to}`"),
                     ],
                 });
             }
@@ -109,30 +117,37 @@ pub fn classify_critical_risk(
     }
 }
 
-fn is_critical_infrastructure_path(rel_path: &str) -> bool {
-    let normalized = rel_path.trim().replace('\\', "/").to_ascii_lowercase();
+const CRITICAL_INFRA_FILENAMES: &[&str] = &[
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "cargo.toml",
+    "cargo.lock",
+    "tauri.conf.json",
+    "tsconfig.json",
+    "vite.config.ts",
+    "vite.config.js",
+    "dockerfile",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    ".gitignore",
+    "makefile",
+    "build.rs",
+    "migrations.rs",
+];
+
+pub fn is_critical_infrastructure_path(rel_path: &str) -> bool {
+    let mut normalized = rel_path.trim().replace('\\', "/").to_ascii_lowercase();
+    while let Some(rest) = normalized
+        .strip_prefix("./")
+        .or_else(|| normalized.strip_prefix('/'))
+    {
+        normalized = rest.to_string();
+    }
     let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
 
-    const CRITICAL_FILENAMES: &[&str] = &[
-        "package.json",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "cargo.toml",
-        "cargo.lock",
-        "tauri.conf.json",
-        "tsconfig.json",
-        "vite.config.ts",
-        "vite.config.js",
-        "dockerfile",
-        "docker-compose.yml",
-        "docker-compose.yaml",
-        ".gitignore",
-        "makefile",
-        "build.rs",
-        "migrations.rs",
-    ];
-    if CRITICAL_FILENAMES.contains(&file_name) {
+    if CRITICAL_INFRA_FILENAMES.contains(&file_name) {
         return true;
     }
 
@@ -272,141 +287,274 @@ pub enum ReadOnlyToolCall {
     },
 }
 
-/// Parses `<read_file>`, `<list_dir>`, `<ssh_exec>`, `<web_search>`, `<web_fetch>`,
-/// and `<run_command>` inspection tags from the LLM output.
-pub fn parse_read_only_tool_calls(response_text: &str) -> Vec<ReadOnlyToolCall> {
-    let mut calls = Vec::new();
-    if let Ok(re_read) = Regex::new(r#"(?is)<read_file\s+path=["']([^"']+)["']\s*/?>"#) {
-        for cap in re_read.captures_iter(response_text) {
-            if let Some(p) = cap.get(1) {
-                calls.push(ReadOnlyToolCall::ReadFile {
-                    path: p.as_str().trim().to_string(),
-                });
+const XML_ATTRS_ANY: &str = r#"(?:"[^"]*"|'[^']*'|[^>"'])+?"#;
+const XML_ATTRS_OPEN: &str = r#"(?:"[^"]*"|'[^']*'|[^>"'/]|/+[^>"'/])+"#;
+
+/// Returns the visible slice strictly after the last `</think>` tag.
+/// If an unclosed `<think>` exists without a closing `</think>`, returns an empty string.
+fn slice_after_think(text: &str) -> &str {
+    let lower = text.to_ascii_lowercase();
+    if let Some(close_idx) = lower.rfind("</think>") {
+        let after_start = close_idx + "</think>".len();
+        let after = &text[after_start..];
+        let after_lower = &lower[after_start..];
+        if let Some(open_idx) = after_lower.find("<think>") {
+            return &after[..open_idx];
+        }
+        return after;
+    }
+    if lower.contains("<think>") {
+        return "";
+    }
+    text
+}
+
+fn mask_line_preserving_newlines(line: &str, out: &mut String) {
+    for &b in line.as_bytes() {
+        out.push(if b == b'\n' || b == b'\r' {
+            b as char
+        } else {
+            ' '
+        });
+    }
+}
+
+/// Masks Markdown fenced code blocks (```` ```...``` ````) with ASCII spaces of the exact same
+/// byte length (preserving `\r`/`\n`), so byte offsets outside fenced blocks match `text` 1:1.
+fn mask_markdown_fenced_blocks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut open_fence_len: Option<usize> = None;
+
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let tick_count = trimmed.bytes().take_while(|&b| b == b'`').count();
+
+        if let Some(min_close) = open_fence_len {
+            mask_line_preserving_newlines(line, &mut out);
+            let after_ticks = &trimmed[tick_count..];
+            if tick_count >= min_close && after_ticks.trim().is_empty() {
+                open_fence_len = None;
+            }
+            continue;
+        }
+
+        if tick_count >= 3 {
+            let after_ticks = &trimmed[tick_count..];
+            mask_line_preserving_newlines(line, &mut out);
+            if !after_ticks.contains('`') {
+                open_fence_len = Some(tick_count);
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Strips `<think>...</think>` (returning `""` on unclosed `<think>`) and masks Markdown
+/// fenced code blocks with spaces of equal byte length so XML examples inside fences are ignored.
+pub fn strip_think_and_fenced_blocks(text: &str) -> String {
+    mask_markdown_fenced_blocks(slice_after_think(text))
+}
+
+fn push_read_fs_tool_calls(visible: &str, out: &mut Vec<(usize, ReadOnlyToolCall)>) {
+    let read_pat = format!(r"(?is)<read_file\s+({XML_ATTRS_ANY})\s*/?>");
+    if let Ok(re) = Regex::new(&read_pat) {
+        for cap in re.captures_iter(visible) {
+            let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            if let Some(path) = extract_xml_attr(attrs.as_str(), "path")
+                .or_else(|| extract_xml_attr(attrs.as_str(), "file_path"))
+            {
+                out.push((full.start(), ReadOnlyToolCall::ReadFile { path }));
             }
         }
     }
-    if let Ok(re_lines) = Regex::new(r#"(?is)<read_file_lines\s+([^>]+?)\s*/?>"#) {
-        for cap in re_lines.captures_iter(response_text) {
-            if let Some(attrs) = cap.get(1) {
-                let a = attrs.as_str();
-                if let Some(path) =
-                    extract_xml_attr(a, "path").or_else(|| extract_xml_attr(a, "file_path"))
-                {
-                    let start_line = extract_xml_attr(a, "start")
-                        .or_else(|| extract_xml_attr(a, "start_line"))
-                        .and_then(|s| s.parse::<usize>().ok())
-                        .unwrap_or(1)
-                        .max(1);
-                    let end_line = extract_xml_attr(a, "end")
-                        .or_else(|| extract_xml_attr(a, "end_line"))
-                        .and_then(|s| s.parse::<usize>().ok())
-                        .unwrap_or(start_line + 80)
-                        .max(start_line);
-                    calls.push(ReadOnlyToolCall::ReadFileLines {
+    let lines_pat = format!(r"(?is)<read_file_lines\s+({XML_ATTRS_ANY})\s*/?>");
+    if let Ok(re) = Regex::new(&lines_pat) {
+        for cap in re.captures_iter(visible) {
+            let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            let a = attrs.as_str();
+            if let Some(path) =
+                extract_xml_attr(a, "path").or_else(|| extract_xml_attr(a, "file_path"))
+            {
+                let start_line = extract_xml_attr(a, "start")
+                    .or_else(|| extract_xml_attr(a, "start_line"))
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                let end_line = extract_xml_attr(a, "end")
+                    .or_else(|| extract_xml_attr(a, "end_line"))
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(start_line + 80)
+                    .max(start_line);
+                out.push((
+                    full.start(),
+                    ReadOnlyToolCall::ReadFileLines {
                         path,
                         start_line,
                         end_line,
-                    });
-                }
+                    },
+                ));
             }
         }
     }
-    if let Ok(re_grep) = Regex::new(r#"(?is)<grep_search\s+([^>]+?)\s*/?>"#) {
-        for cap in re_grep.captures_iter(response_text) {
-            if let Some(attrs) = cap.get(1) {
-                let a = attrs.as_str();
-                if let Some(pattern) =
-                    extract_xml_attr(a, "pattern").or_else(|| extract_xml_attr(a, "query"))
-                {
-                    let glob = extract_xml_attr(a, "glob").or_else(|| extract_xml_attr(a, "ext"));
-                    calls.push(ReadOnlyToolCall::GrepSearch { pattern, glob });
-                }
-            }
-        }
-    }
-    if let Ok(re_list) = Regex::new(r#"(?is)<list_dir\s+path=["']([^"']+)["']\s*/?>"#) {
-        for cap in re_list.captures_iter(response_text) {
-            if let Some(p) = cap.get(1) {
-                calls.push(ReadOnlyToolCall::ListDir {
-                    path: p.as_str().trim().to_string(),
-                });
-            }
-        }
-    }
-    if let Ok(re_ssh) = Regex::new(r#"(?is)<ssh_exec\s+([^>]+?)\s*/?>"#) {
-        for cap in re_ssh.captures_iter(response_text) {
-            if let Some(attrs) = cap.get(1) {
-                let a = attrs.as_str();
-                let profile = extract_xml_attr(a, "profile")
-                    .or_else(|| extract_xml_attr(a, "host"))
-                    .unwrap_or_default();
-                let cmd = extract_xml_attr(a, "cmd")
-                    .or_else(|| extract_xml_attr(a, "command"))
-                    .unwrap_or_default();
-                if !profile.is_empty() && !cmd.is_empty() {
-                    calls.push(ReadOnlyToolCall::SshExec { profile, cmd });
-                }
-            }
-        }
-    }
-    if let Ok(re_ws) = Regex::new(r#"(?is)<web_search\s+([^>]+?)\s*/?>"#) {
-        for cap in re_ws.captures_iter(response_text) {
-            if let Some(attrs) = cap.get(1) {
-                let a = attrs.as_str();
-                if let Some(query) =
-                    extract_xml_attr(a, "query").or_else(|| extract_xml_attr(a, "q"))
-                {
-                    calls.push(ReadOnlyToolCall::WebSearch { query });
-                }
-            }
-        }
-    }
-    if let Ok(re_wf) = Regex::new(r#"(?is)<web_fetch\s+([^>]+?)\s*/?>"#) {
-        for cap in re_wf.captures_iter(response_text) {
-            if let Some(attrs) = cap.get(1) {
-                let a = attrs.as_str();
-                if let Some(url) = extract_xml_attr(a, "url") {
-                    calls.push(ReadOnlyToolCall::WebFetch { url });
-                }
-            }
-        }
-    }
-    if let Ok(re_cmd) = Regex::new(r#"(?is)<run_command\s+([^>]+?)\s*/?>"#) {
-        for cap in re_cmd.captures_iter(response_text) {
-            if let Some(attrs) = cap.get(1) {
-                let a = attrs.as_str();
-                if let Some(cmd) =
-                    extract_xml_attr(a, "cmd").or_else(|| extract_xml_attr(a, "command"))
-                {
-                    calls.push(ReadOnlyToolCall::RunCommand { cmd });
-                }
-            }
-        }
-    }
-    calls.truncate(4);
-    calls
 }
 
-const FORBIDDEN_READ_SEGMENTS: &[&str] = &[
+fn push_read_search_dir_calls(visible: &str, out: &mut Vec<(usize, ReadOnlyToolCall)>) {
+    let grep_pat = format!(r"(?is)<grep_search\s+({XML_ATTRS_ANY})\s*/?>");
+    if let Ok(re) = Regex::new(&grep_pat) {
+        for cap in re.captures_iter(visible) {
+            let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            let a = attrs.as_str();
+            if let Some(pattern) =
+                extract_xml_attr(a, "pattern").or_else(|| extract_xml_attr(a, "query"))
+            {
+                let glob = extract_xml_attr(a, "glob").or_else(|| extract_xml_attr(a, "ext"));
+                out.push((full.start(), ReadOnlyToolCall::GrepSearch { pattern, glob }));
+            }
+        }
+    }
+    let list_pat = format!(r"(?is)<list_dir\s+({XML_ATTRS_ANY})\s*/?>");
+    if let Ok(re) = Regex::new(&list_pat) {
+        for cap in re.captures_iter(visible) {
+            let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            if let Some(path) = extract_xml_attr(attrs.as_str(), "path")
+                .or_else(|| extract_xml_attr(attrs.as_str(), "dir"))
+            {
+                out.push((full.start(), ReadOnlyToolCall::ListDir { path }));
+            }
+        }
+    }
+}
+
+fn push_read_web_calls(visible: &str, out: &mut Vec<(usize, ReadOnlyToolCall)>) {
+    let ws_pat = format!(r"(?is)<web_search\s+({XML_ATTRS_ANY})\s*/?>");
+    if let Ok(re) = Regex::new(&ws_pat) {
+        for cap in re.captures_iter(visible) {
+            let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            let a = attrs.as_str();
+            if let Some(query) = extract_xml_attr(a, "query").or_else(|| extract_xml_attr(a, "q")) {
+                out.push((full.start(), ReadOnlyToolCall::WebSearch { query }));
+            }
+        }
+    }
+    let wf_pat = format!(r"(?is)<web_fetch\s+({XML_ATTRS_ANY})\s*/?>");
+    if let Ok(re) = Regex::new(&wf_pat) {
+        for cap in re.captures_iter(visible) {
+            let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            if let Some(url) = extract_xml_attr(attrs.as_str(), "url") {
+                out.push((full.start(), ReadOnlyToolCall::WebFetch { url }));
+            }
+        }
+    }
+}
+
+fn push_read_ssh_and_cmd_calls(visible: &str, out: &mut Vec<(usize, ReadOnlyToolCall)>) {
+    let ssh_pat = format!(r"(?is)<ssh_exec\s+({XML_ATTRS_ANY})\s*/?>");
+    if let Ok(re) = Regex::new(&ssh_pat) {
+        for cap in re.captures_iter(visible) {
+            let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            let a = attrs.as_str();
+            let profile = extract_xml_attr(a, "profile")
+                .or_else(|| extract_xml_attr(a, "host"))
+                .unwrap_or_default();
+            let cmd = extract_xml_attr(a, "cmd")
+                .or_else(|| extract_xml_attr(a, "command"))
+                .unwrap_or_default();
+            if !profile.is_empty() && !cmd.is_empty() {
+                out.push((full.start(), ReadOnlyToolCall::SshExec { profile, cmd }));
+            }
+        }
+    }
+    let cmd_pat = format!(r"(?is)<run_command\s+({XML_ATTRS_ANY})\s*/?>");
+    if let Ok(re) = Regex::new(&cmd_pat) {
+        for cap in re.captures_iter(visible) {
+            let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            let a = attrs.as_str();
+            if let Some(cmd) = extract_xml_attr(a, "cmd").or_else(|| extract_xml_attr(a, "command"))
+            {
+                out.push((full.start(), ReadOnlyToolCall::RunCommand { cmd }));
+            }
+        }
+    }
+}
+
+/// Parses `<read_file>`, `<list_dir>`, `<ssh_exec>`, `<web_search>`, `<web_fetch>`,
+/// and `<run_command>` inspection tags from the visible portion of the LLM output
+/// (strictly after `</think>`, outside Markdown fenced blocks, and outside agent container tags),
+/// preserving document order.
+pub fn parse_read_only_tool_calls(response_text: &str) -> Vec<ReadOnlyToolCall> {
+    let visible = slice_after_think(response_text);
+    if visible.trim().is_empty() {
+        return Vec::new();
+    }
+    let masked = mask_agent_container_ranges(visible);
+    if masked.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut indexed = Vec::new();
+    push_read_fs_tool_calls(&masked, &mut indexed);
+    push_read_search_dir_calls(&masked, &mut indexed);
+    push_read_web_calls(&masked, &mut indexed);
+    push_read_ssh_and_cmd_calls(&masked, &mut indexed);
+    indexed.sort_by_key(|(pos, _)| *pos);
+    indexed.into_iter().take(4).map(|(_, c)| c).collect()
+}
+
+const FORBIDDEN_SYSTEM_PREFIXES: &[&str] = &[
     "c:/windows",
     "c:/program files",
     "c:/programdata",
-    "/.ssh",
-    "/.gnupg",
-    "/.aws",
     "/appdata/local/google",
     "/appdata/roaming/mozilla",
-    "/.env",
-    "/.git",
-    "id_rsa",
-    "id_ed25519",
-    ".pem",
-    ".key",
 ];
 
+fn is_forbidden_path_segment(seg: &str) -> bool {
+    matches!(
+        seg,
+        ".git" | ".ssh" | ".gnupg" | ".aws" | ".env" | "secrets" | "id_rsa" | "id_ed25519"
+    ) || seg.starts_with(".env.")
+        || seg.starts_with("secrets.")
+        || seg.ends_with(".pem")
+        || seg.ends_with(".key")
+}
+
 fn has_forbidden_read_segment(normalized_slash_path: &str) -> bool {
-    let lower = normalized_slash_path.to_lowercase();
-    FORBIDDEN_READ_SEGMENTS.iter().any(|s| lower.contains(s))
+    let lower = normalized_slash_path
+        .trim()
+        .replace('\\', "/")
+        .to_lowercase();
+    let unprefixed = lower.strip_prefix("//?/").unwrap_or(&lower);
+    let hits_system_prefix = FORBIDDEN_SYSTEM_PREFIXES.iter().any(|pref| {
+        if pref.starts_with('/') {
+            unprefixed.contains(pref)
+        } else {
+            unprefixed == *pref || unprefixed.starts_with(&format!("{pref}/"))
+        }
+    });
+    if hits_system_prefix {
+        return true;
+    }
+    unprefixed
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .any(is_forbidden_path_segment)
 }
 
 /// Returns `true` when `path` is a safe non-system, non-secret local directory for read-only access.
@@ -432,11 +580,23 @@ pub fn is_safe_external_read_dir(path: &Path) -> bool {
     path.is_dir()
 }
 
+fn ensure_readable_not_secret(path: &Path, raw_path: &str) -> Result<(), String> {
+    let norm = path.to_string_lossy().replace('\\', "/");
+    let unprefixed = norm.strip_prefix("//?/").unwrap_or(&norm);
+    if has_forbidden_read_segment(unprefixed) {
+        return Err(format!(
+            "SECURITY_BLOCKED: чтение системных или секретных файлов запрещено ('{raw_path}')"
+        ));
+    }
+    Ok(())
+}
+
 /// Resolves a path for READ-ONLY inspection:
-/// 1) Inside `project_root` via `resolve_safe_workspace_path`, OR
+/// 1) Inside `project_root` via `resolve_safe_workspace_path` (still blocking secrets like `.env`, `*.pem`, `*.key`, `id_rsa`, `secrets`), OR
 /// 2) Explicit external local file/folder path (strictly blocking system & secret directories!).
 pub fn resolve_safe_read_path(project_root: &Path, raw_path: &str) -> Result<PathBuf, String> {
     if let Ok(inside) = resolve_safe_workspace_path(project_root, raw_path) {
+        ensure_readable_not_secret(&inside, raw_path)?;
         return Ok(inside);
     }
     let trimmed = raw_path.trim().replace('\\', "/");
@@ -472,19 +632,14 @@ pub fn resolve_safe_read_path_with_roots(
     raw_path: &str,
 ) -> Result<PathBuf, String> {
     if let Ok(inside) = resolve_safe_workspace_path(project_root, raw_path) {
+        ensure_readable_not_secret(&inside, raw_path)?;
         if inside.exists() {
             return Ok(inside);
         }
     }
     for extra_root in extra_read_roots {
         if let Ok(inside_extra) = resolve_safe_workspace_path(extra_root, raw_path) {
-            let norm = inside_extra.to_string_lossy().replace('\\', "/");
-            let unprefixed = norm.strip_prefix("//?/").unwrap_or(&norm);
-            if has_forbidden_read_segment(unprefixed) {
-                return Err(format!(
-                    "SECURITY_BLOCKED: чтение системных или секретных файлов запрещено ('{raw_path}')"
-                ));
-            }
+            ensure_readable_not_secret(&inside_extra, raw_path)?;
             if inside_extra.exists() {
                 return Ok(inside_extra);
             }
@@ -493,13 +648,43 @@ pub fn resolve_safe_read_path_with_roots(
     resolve_safe_read_path(project_root, raw_path)
 }
 
+fn is_allowed_python_command(parts: &[&str]) -> bool {
+    match parts.get(1).copied().unwrap_or("") {
+        "--version" | "-v" => parts.len() == 2,
+        "-m" => matches!(parts.get(2).copied().unwrap_or(""), "unittest" | "pytest"),
+        _ => false,
+    }
+}
+
+fn is_allowed_npx_command(parts: &[&str]) -> bool {
+    match parts.get(1).copied().unwrap_or("") {
+        "vitest" => true,
+        "tsc" => parts.contains(&"--noemit"),
+        "biome" => matches!(
+            parts.get(2).copied().unwrap_or(""),
+            "check" | "lint" | "--version"
+        ),
+        _ => false,
+    }
+}
+
+fn is_allowed_cargo_command(parts: &[&str]) -> bool {
+    match parts.get(1).copied().unwrap_or("") {
+        "check" | "test" | "clippy" | "--version" => true,
+        "fmt" => parts.contains(&"--check"),
+        _ => false,
+    }
+}
+
 /// Classifies whether a local shell command is safe to execute autonomously in `project_root`.
 pub fn is_safe_local_command(raw_cmd: &str) -> Result<(), String> {
     let cmd = raw_cmd.trim();
     if cmd.is_empty() {
         return Err("Пустая команда".to_string());
     }
-    const FORBIDDEN_OPS: &[&str] = &[";", "&&", "||", "|", ">", "<", "$(", "`", "\n", "\r"];
+    const FORBIDDEN_OPS: &[&str] = &[
+        ";", "&&", "||", "|", "&", "^", ">", "<", "$(", "`", "\n", "\r",
+    ];
     for op in FORBIDDEN_OPS {
         if cmd.contains(op) {
             return Err(format!(
@@ -508,25 +693,26 @@ pub fn is_safe_local_command(raw_cmd: &str) -> Result<(), String> {
         }
     }
     let lower = cmd.to_ascii_lowercase();
-    let mut parts = lower.split_whitespace();
-    let bin = parts.next().unwrap_or("");
-    let second = parts.next().unwrap_or("");
+    let parts: Vec<&str> = lower.split_whitespace().collect();
+    let bin = parts.first().copied().unwrap_or("");
+    let second = parts.get(1).copied().unwrap_or("");
     let allowed = match bin {
-        "python" | "python3" | "py" | "pytest" | "node" | "dir" | "ls" | "pwd" | "echo"
-        | "where" | "whoami" | "rustc" => true,
+        "pytest" | "dir" | "ls" | "pwd" | "where" | "whoami" | "rg" => true,
+        "python" | "python3" | "py" => is_allowed_python_command(&parts),
+        "node" | "rustc" => matches!(second, "--version" | "-v") && parts.len() == 2,
         "git" => matches!(
             second,
             "status" | "log" | "diff" | "branch" | "show" | "tag"
         ),
-        "cargo" => matches!(second, "check" | "test" | "clippy" | "fmt" | "--version"),
-        "npm" => matches!(second, "test" | "run" | "--version"),
-        "npx" => matches!(second, "vitest" | "tsc" | "biome"),
+        "cargo" => is_allowed_cargo_command(&parts),
+        "npm" => matches!(second, "test" | "--version"),
+        "npx" => is_allowed_npx_command(&parts),
         "pip" => matches!(second, "list" | "show" | "--version"),
         _ => false,
     };
     if !allowed {
         return Err(format!(
-            "Команда `{bin}` не входит в безопасный список автозапуска — запустите её вручную в терминале"
+            "Команда `{cmd}` не входит в безопасный список автозапуска — запустите её вручную в терминале"
         ));
     }
     Ok(())
@@ -540,6 +726,7 @@ pub async fn execute_safe_local_command(project_root: &Path, raw_cmd: &str) -> S
     let mut cmd = tokio::process::Command::new("cmd.exe");
     cmd.args(["/C", raw_cmd.trim()])
         .current_dir(project_root)
+        .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -780,16 +967,20 @@ fn build_remember_call(attrs: &str, body_override: Option<&str>) -> Option<Remem
 /// and paired `<remember trigger="..." kind="...">rule</remember>` tags from the visible portion of an LLM reply.
 /// Preserves document order, caps at 3 tags per turn, and ignores empty `behavior_rule` entries.
 pub fn parse_remember_tool_calls(response_text: &str) -> Vec<RememberToolCall> {
-    let visible = match response_text.rfind("</think>") {
-        Some(idx) => &response_text[idx + "</think>".len()..],
-        None => response_text,
-    };
+    let visible_raw = slice_after_think(response_text);
+    if visible_raw.trim().is_empty() {
+        return Vec::new();
+    }
+    let visible = mask_agent_container_ranges(visible_raw);
+    if visible.trim().is_empty() {
+        return Vec::new();
+    }
 
     let mut indexed_calls: Vec<(usize, RememberToolCall)> = Vec::new();
     let mut matched_ranges: Vec<(usize, usize)> = Vec::new();
 
     if let Ok(re_self) = Regex::new(r#"(?is)<remember\s+((?:"[^"]*"|'[^']*'|[^>"'])+?)\s*/>"#) {
-        for cap in re_self.captures_iter(visible) {
+        for cap in re_self.captures_iter(&visible) {
             let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
                 continue;
             };
@@ -803,7 +994,7 @@ pub fn parse_remember_tool_calls(response_text: &str) -> Vec<RememberToolCall> {
     if let Ok(re_paired) = Regex::new(
         r#"(?is)<remember\s+((?:"[^"]*"|'[^']*'|[^>"'/]|/+[^>"'/])+)>([\s\S]*?)</remember>"#,
     ) {
-        for cap in re_paired.captures_iter(visible) {
+        for cap in re_paired.captures_iter(&visible) {
             let (Some(full), Some(attrs), Some(body)) = (cap.get(0), cap.get(1), cap.get(2)) else {
                 continue;
             };
@@ -845,9 +1036,10 @@ pub fn has_visible_reply_text(reply: &str) -> bool {
     {
         cleaned = re_rem_paired.replace_all(&cleaned, "").into_owned();
     }
-    if let Ok(re_tools) = Regex::new(
-        r"(?is)<(?:read_file|read_file_lines|list_dir|grep_search|web_search|web_fetch|run_command|ssh_exec)\s+[^>]*?/?>",
-    ) {
+    let tools_pat = format!(
+        r"(?is)<(?:read_file|read_file_lines|list_dir|grep_search|web_search|web_fetch|run_command|ssh_exec)\s+(?:{XML_ATTRS_ANY})\s*/?>"
+    );
+    if let Ok(re_tools) = Regex::new(&tools_pat) {
         cleaned = re_tools.replace_all(&cleaned, "").into_owned();
     }
     cleaned.lines().any(|line| {
@@ -1092,169 +1284,402 @@ pub fn build_compact_repo_map(project_root: &Path, max_chars: usize) -> Option<S
     }
 }
 
-/// Parses `<write_file ...>`, `<create_dir path="..." />`,
-/// and `<delete_file path="..." />` tags from the LLM response.
-/// Resilient to real-world local LLM variations:
-/// 1) Standard `<write_file path="a.md">body</write_file>`
-/// 2) Attribute form `<write_file path="a.md" content="..." />` or unclosed `<write_file path="a.md" content="...`
-/// 3) Unclosed body `<write_file path="a.md">body` when the model omits `</write_file>`.
-pub fn parse_agent_tool_calls(response_text: &str) -> Vec<AgentToolCall> {
-    let mut calls = Vec::new();
+const AGENT_UNCLOSED_STOP_TAGS: &[&str] = &[
+    "<write_file",
+    "<create_dir",
+    "<delete_file",
+    "<delete_dir",
+    "<remove_file",
+    "<remove_dir",
+    "<edit_file",
+    "<move_file",
+    "<rename_file",
+    "<create_skill",
+    "<remember",
+];
 
-    if let Ok(re_dir) =
-        Regex::new(r#"(?is)<create_dir\s+(?:path|file_path|dir)=["']([^"']+)["']\s*/?>"#)
-    {
-        for cap in re_dir.captures_iter(response_text) {
-            if let Some(p) = cap.get(1) {
-                calls.push(AgentToolCall::CreateDir {
-                    path: p.as_str().trim().to_string(),
-                });
-            }
+fn find_next_agent_stop_tag(masked_rest: &str) -> usize {
+    let lower = masked_rest.to_ascii_lowercase();
+    AGENT_UNCLOSED_STOP_TAGS
+        .iter()
+        .filter_map(|tag| lower.find(tag))
+        .min()
+        .unwrap_or(masked_rest.len())
+}
+
+fn find_closing_tag_ci(text: &str, closing_tag: &str) -> Option<(usize, usize)> {
+    let lower = text.to_ascii_lowercase();
+    let idx = lower.find(closing_tag)?;
+    Some((idx, idx + closing_tag.len()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContainerOpenKind {
+    WriteFileOpen,
+    WriteFileAttr,
+    CreateSkill,
+    EditFile,
+}
+
+struct ContainerOpenMatch {
+    start: usize,
+    end: usize,
+    kind: ContainerOpenKind,
+    attrs_or_path: String,
+    quote_char: Option<String>,
+}
+
+fn push_open_tag_matches(
+    masked: &str,
+    pattern: &str,
+    kind: ContainerOpenKind,
+    out: &mut Vec<ContainerOpenMatch>,
+) {
+    let Ok(re) = Regex::new(pattern) else {
+        return;
+    };
+    for cap in re.captures_iter(masked) {
+        let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+            continue;
+        };
+        if kind == ContainerOpenKind::WriteFileOpen
+            && extract_xml_attr(attrs.as_str(), "content").is_some()
+        {
+            continue;
         }
+        out.push(ContainerOpenMatch {
+            start: full.start(),
+            end: full.end(),
+            kind,
+            attrs_or_path: attrs.as_str().to_string(),
+            quote_char: None,
+        });
     }
+}
 
-    let mut matched_ranges: Vec<(usize, usize)> = Vec::new();
-
-    // 1. Standard closed `<write_file path="...">body</write_file>` (without `content=` attribute)
-    if let Ok(re_write) = Regex::new(
-        r#"(?is)<write_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s*>([\s\S]*?)</write_file>"#,
-    ) {
-        for cap in re_write.captures_iter(response_text) {
-            if let (Some(full), Some(p), Some(body)) = (cap.get(0), cap.get(1), cap.get(2)) {
-                matched_ranges.push((full.start(), full.end()));
-                calls.push(AgentToolCall::WriteFile {
-                    path: p.as_str().trim().to_string(),
-                    content: strip_leading_trailing_newline(body.as_str()),
-                });
-            }
-        }
-    }
-
-    // 2. Attribute form `<write_file path="..." content="..." />` (including unclosed multi-line)
-    if let Ok(re_attr_start) = Regex::new(
+fn collect_container_open_matches(masked: &str) -> Vec<ContainerOpenMatch> {
+    let mut opens = Vec::new();
+    push_open_tag_matches(
+        masked,
+        &format!(r"(?is)<write_file\s+({XML_ATTRS_OPEN})>"),
+        ContainerOpenKind::WriteFileOpen,
+        &mut opens,
+    );
+    push_open_tag_matches(
+        masked,
+        &format!(r"(?is)<create_skill\s+({XML_ATTRS_OPEN})>"),
+        ContainerOpenKind::CreateSkill,
+        &mut opens,
+    );
+    push_open_tag_matches(
+        masked,
+        &format!(r"(?is)<edit_file\s+({XML_ATTRS_OPEN})>"),
+        ContainerOpenKind::EditFile,
+        &mut opens,
+    );
+    if let Ok(re_attr) = Regex::new(
         r#"(?is)<write_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s+content=(["'])"#,
     ) {
-        for cap in re_attr_start.captures_iter(response_text) {
-            let (Some(full), Some(p), Some(quote_m)) = (cap.get(0), cap.get(1), cap.get(2)) else {
-                continue;
-            };
-            if is_inside_ranges(full.start(), &matched_ranges) {
-                continue;
+        for cap in re_attr.captures_iter(masked) {
+            if let (Some(full), Some(p), Some(q)) = (cap.get(0), cap.get(1), cap.get(2)) {
+                opens.push(ContainerOpenMatch {
+                    start: full.start(),
+                    end: full.end(),
+                    kind: ContainerOpenKind::WriteFileAttr,
+                    attrs_or_path: p.as_str().trim().to_string(),
+                    quote_char: Some(q.as_str().to_string()),
+                });
             }
-            let content_start = full.end();
-            let quote_char = quote_m.as_str();
-            let rest = &response_text[content_start..];
-            let (raw_body, consumed_len) = extract_attr_write_content(rest, quote_char);
+        }
+    }
+    opens.sort_by_key(|m| m.start);
+    opens
+}
+
+/// Finds the closing tag strictly inside `rest_masked` (so fenced examples like ```` ```xml\n</write_file>\n``` ````
+/// never truncate the real container body), falling back to the nearest stop tag in `rest_masked`.
+fn resolve_container_body<'a>(
+    visible: &'a str,
+    masked: &str,
+    body_start: usize,
+    closing_tag: &str,
+) -> (&'a str, usize, bool) {
+    let rest_visible = &visible[body_start..];
+    let rest_masked = &masked[body_start..];
+    if let Some((c_start, c_end)) = find_closing_tag_ci(rest_masked, closing_tag) {
+        (&rest_visible[..c_start], body_start + c_end, true)
+    } else {
+        let stop = find_next_agent_stop_tag(rest_masked);
+        (&rest_visible[..stop], body_start + stop, false)
+    }
+}
+
+fn resolve_write_file_open(
+    visible: &str,
+    masked: &str,
+    open: &ContainerOpenMatch,
+) -> Option<(usize, AgentToolCall)> {
+    let path = extract_xml_attr(&open.attrs_or_path, "path")
+        .or_else(|| extract_xml_attr(&open.attrs_or_path, "file_path"))
+        .or_else(|| extract_xml_attr(&open.attrs_or_path, "filename"))?;
+    let (raw_body, end_pos, closed) =
+        resolve_container_body(visible, masked, open.end, "</write_file>");
+    let body = strip_leading_trailing_newline(raw_body);
+    if !closed && body.is_empty() {
+        return None;
+    }
+    Some((
+        end_pos,
+        AgentToolCall::WriteFile {
+            path,
+            content: body,
+        },
+    ))
+}
+
+fn resolve_create_skill_container(
+    visible: &str,
+    masked: &str,
+    open: &ContainerOpenMatch,
+) -> Option<(usize, AgentToolCall)> {
+    let name = extract_xml_attr(&open.attrs_or_path, "name")?;
+    let description = extract_xml_attr(&open.attrs_or_path, "description")
+        .unwrap_or_else(|| format!("Скилл {name}"));
+    let scope =
+        extract_xml_attr(&open.attrs_or_path, "scope").unwrap_or_else(|| "global".to_string());
+    let (raw_body, end_pos, _) =
+        resolve_container_body(visible, masked, open.end, "</create_skill>");
+    let body = strip_leading_trailing_newline(raw_body);
+    if body.is_empty() {
+        return None;
+    }
+    Some((
+        end_pos,
+        AgentToolCall::CreateSkill {
+            name,
+            description,
+            content: body,
+            scope,
+        },
+    ))
+}
+
+fn resolve_single_container(
+    visible: &str,
+    masked: &str,
+    open: &ContainerOpenMatch,
+) -> Option<(usize, AgentToolCall)> {
+    match open.kind {
+        ContainerOpenKind::WriteFileOpen => resolve_write_file_open(visible, masked, open),
+        ContainerOpenKind::WriteFileAttr => {
+            let quote = open.quote_char.as_deref()?;
+            let (raw_body, consumed) = extract_attr_write_content(&visible[open.end..], quote);
             let cleaned = normalize_attr_content(&raw_body);
-            if !cleaned.is_empty() {
-                matched_ranges.push((full.start(), content_start + consumed_len));
-                calls.push(AgentToolCall::WriteFile {
-                    path: p.as_str().trim().to_string(),
+            (!cleaned.is_empty()).then_some((
+                open.end + consumed,
+                AgentToolCall::WriteFile {
+                    path: open.attrs_or_path.clone(),
                     content: cleaned,
-                });
-            }
+                },
+            ))
+        }
+        ContainerOpenKind::CreateSkill => resolve_create_skill_container(visible, masked, open),
+        ContainerOpenKind::EditFile => {
+            let path = extract_xml_attr(&open.attrs_or_path, "path")
+                .or_else(|| extract_xml_attr(&open.attrs_or_path, "file_path"))
+                .or_else(|| extract_xml_attr(&open.attrs_or_path, "filename"))?;
+            let (raw_body, end_pos, _) =
+                resolve_container_body(visible, masked, open.end, "</edit_file>");
+            let (search, replace) = parse_search_replace_block(raw_body)?;
+            Some((
+                end_pos,
+                AgentToolCall::EditFile {
+                    path,
+                    search,
+                    replace,
+                },
+            ))
         }
     }
+}
 
-    // 3. Unclosed `<write_file path="...">body` fallback (when model omits `</write_file>`)
-    if let Ok(re_unclosed) =
-        Regex::new(r#"(?is)<write_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s*>"#)
-    {
-        for cap in re_unclosed.captures_iter(response_text) {
-            let (Some(full), Some(p)) = (cap.get(0), cap.get(1)) else {
-                continue;
-            };
-            if is_inside_ranges(full.start(), &matched_ranges) {
-                continue;
-            }
-            let rest = &response_text[full.end()..];
-            let end_offset = rest
-                .find("<write_file")
-                .or_else(|| rest.find("<create_dir"))
-                .or_else(|| rest.find("<delete_file"))
-                .unwrap_or(rest.len());
-            let body = strip_leading_trailing_newline(&rest[..end_offset]);
-            if !body.is_empty() {
-                matched_ranges.push((full.start(), full.end() + end_offset));
-                calls.push(AgentToolCall::WriteFile {
-                    path: p.as_str().trim().to_string(),
-                    content: body,
-                });
-            }
+struct ParsedAgentContainers {
+    ranges: Vec<(usize, usize)>,
+    calls: Vec<(usize, AgentToolCall)>,
+}
+
+/// Parses outer container tags (`<write_file>`, `<create_skill>`, `<edit_file>`) strictly
+/// left-to-right so nested tags inside any container body are never interpreted as tool calls.
+fn parse_agent_containers_left_to_right(visible: &str, masked: &str) -> ParsedAgentContainers {
+    let opens = collect_container_open_matches(masked);
+    let mut matched_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut calls: Vec<(usize, AgentToolCall)> = Vec::new();
+    let mut cursor = 0usize;
+
+    for open in opens {
+        if open.start < cursor || is_inside_ranges(open.start, &matched_ranges) {
+            continue;
+        }
+        if let Some((end_pos, call)) = resolve_single_container(visible, masked, &open) {
+            matched_ranges.push((open.start, end_pos));
+            calls.push((open.start, call));
+            cursor = end_pos;
         }
     }
+    ParsedAgentContainers {
+        ranges: matched_ranges,
+        calls,
+    }
+}
 
-    if let Ok(re_edit) = Regex::new(
-        r#"(?is)<edit_file\s+(?:path|file_path|filename)=["']([^"']+)["']\s*>([\s\S]*?)</edit_file>"#,
-    ) {
-        for cap in re_edit.captures_iter(response_text) {
-            if let (Some(p), Some(body)) = (cap.get(1), cap.get(2)) {
-                if let Some((search, replace)) = parse_search_replace_block(body.as_str()) {
-                    calls.push(AgentToolCall::EditFile {
-                        path: p.as_str().trim().to_string(),
-                        search,
-                        replace,
-                    });
-                }
-            }
+/// Masks Markdown fenced blocks AND all outer agent container ranges (`<write_file>`,
+/// `<create_skill>`, `<edit_file>`) with ASCII spaces so `<read_file>` / `<run_command>` /
+/// `<remember>` examples inside written files or skills are never executed.
+fn mask_agent_container_ranges(visible: &str) -> String {
+    let masked = mask_markdown_fenced_blocks(visible);
+    let parsed = parse_agent_containers_left_to_right(visible, &masked);
+    if parsed.ranges.is_empty() {
+        return masked;
+    }
+    let mut out = String::with_capacity(masked.len());
+    let mut pos = 0usize;
+    for (start, end) in parsed.ranges {
+        let clamped_start = start.min(masked.len());
+        let clamped_end = end.min(masked.len());
+        if clamped_start > pos {
+            out.push_str(&masked[pos..clamped_start]);
+        }
+        if clamped_end > clamped_start {
+            mask_line_preserving_newlines(&masked[clamped_start..clamped_end], &mut out);
+        }
+        pos = pos.max(clamped_end);
+    }
+    if pos < masked.len() {
+        out.push_str(&masked[pos..]);
+    }
+    out
+}
+
+fn parse_create_dir_calls(
+    masked: &str,
+    container_ranges: &[(usize, usize)],
+    out: &mut Vec<(usize, AgentToolCall)>,
+) {
+    let dir_pat = format!(r"(?is)<create_dir\s+({XML_ATTRS_ANY})\s*/?>");
+    let Ok(re_dir) = Regex::new(&dir_pat) else {
+        return;
+    };
+    for cap in re_dir.captures_iter(masked) {
+        let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+            continue;
+        };
+        if is_inside_ranges(full.start(), container_ranges) {
+            continue;
+        }
+        let a = attrs.as_str();
+        if let Some(path) = extract_xml_attr(a, "path")
+            .or_else(|| extract_xml_attr(a, "file_path"))
+            .or_else(|| extract_xml_attr(a, "dir"))
+        {
+            out.push((full.start(), AgentToolCall::CreateDir { path }));
         }
     }
+}
 
-    if let Ok(re_skill) = Regex::new(r#"(?is)<create_skill\s+([^>]+)>([\s\S]*?)</create_skill>"#) {
-        for cap in re_skill.captures_iter(response_text) {
-            if let (Some(attrs), Some(body)) = (cap.get(1), cap.get(2)) {
-                let attrs_str = attrs.as_str();
-                let name = extract_xml_attr(attrs_str, "name").unwrap_or_default();
-                if !name.is_empty() {
-                    let description = extract_xml_attr(attrs_str, "description")
-                        .unwrap_or_else(|| format!("Скилл {name}"));
-                    let scope = extract_xml_attr(attrs_str, "scope")
-                        .unwrap_or_else(|| "global".to_string());
-                    calls.push(AgentToolCall::CreateSkill {
-                        name,
-                        description,
-                        content: strip_leading_trailing_newline(body.as_str()),
-                        scope,
-                    });
-                }
-            }
+fn parse_move_file_calls(
+    masked: &str,
+    container_ranges: &[(usize, usize)],
+    out: &mut Vec<(usize, AgentToolCall)>,
+) {
+    let move_pat = format!(r"(?is)<(?:move_file|rename_file)\s+({XML_ATTRS_ANY})\s*/?>");
+    let Ok(re_move) = Regex::new(&move_pat) else {
+        return;
+    };
+    for cap in re_move.captures_iter(masked) {
+        let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+            continue;
+        };
+        if is_inside_ranges(full.start(), container_ranges) {
+            continue;
+        }
+        let a = attrs.as_str();
+        let from = extract_xml_attr(a, "from")
+            .or_else(|| extract_xml_attr(a, "path"))
+            .or_else(|| extract_xml_attr(a, "src"))
+            .or_else(|| extract_xml_attr(a, "old_path"))
+            .unwrap_or_default();
+        let to = extract_xml_attr(a, "to")
+            .or_else(|| extract_xml_attr(a, "to_path"))
+            .or_else(|| extract_xml_attr(a, "dest"))
+            .or_else(|| extract_xml_attr(a, "new_path"))
+            .unwrap_or_default();
+        if !from.is_empty() && !to.is_empty() {
+            out.push((full.start(), AgentToolCall::MoveFile { from, to }));
         }
     }
+}
 
-    if let Ok(re_move) = Regex::new(r#"(?is)<(?:move_file|rename_file)\s+([^>]+?)\s*/?>"#) {
-        for cap in re_move.captures_iter(response_text) {
-            if let Some(attrs) = cap.get(1) {
-                let a = attrs.as_str();
-                let from = extract_xml_attr(a, "from")
-                    .or_else(|| extract_xml_attr(a, "path"))
-                    .or_else(|| extract_xml_attr(a, "src"))
-                    .or_else(|| extract_xml_attr(a, "old_path"))
-                    .unwrap_or_default();
-                let to = extract_xml_attr(a, "to")
-                    .or_else(|| extract_xml_attr(a, "to_path"))
-                    .or_else(|| extract_xml_attr(a, "dest"))
-                    .or_else(|| extract_xml_attr(a, "new_path"))
-                    .unwrap_or_default();
-                if !from.is_empty() && !to.is_empty() {
-                    calls.push(AgentToolCall::MoveFile { from, to });
-                }
-            }
+fn parse_delete_file_calls(
+    masked: &str,
+    container_ranges: &[(usize, usize)],
+    out: &mut Vec<(usize, AgentToolCall)>,
+) {
+    let del_pat = format!(
+        r"(?is)<(?:delete_file|delete_dir|remove_file|remove_dir)\s+({XML_ATTRS_ANY})\s*/?>"
+    );
+    let Ok(re_del) = Regex::new(&del_pat) else {
+        return;
+    };
+    for cap in re_del.captures_iter(masked) {
+        let (Some(full), Some(attrs)) = (cap.get(0), cap.get(1)) else {
+            continue;
+        };
+        if is_inside_ranges(full.start(), container_ranges) {
+            continue;
+        }
+        let a = attrs.as_str();
+        if let Some(path) = extract_xml_attr(a, "path")
+            .or_else(|| extract_xml_attr(a, "file_path"))
+            .or_else(|| extract_xml_attr(a, "filename"))
+            .or_else(|| extract_xml_attr(a, "dir"))
+        {
+            out.push((full.start(), AgentToolCall::DeleteFile { path }));
         }
     }
+}
 
-    if let Ok(re_del) = Regex::new(
-        r#"(?is)<(?:delete_file|delete_dir|remove_file|remove_dir)\s+(?:path|file_path|filename|dir)=["']([^"']+)["']\s*/?>"#,
-    ) {
-        for cap in re_del.captures_iter(response_text) {
-            if let Some(p) = cap.get(1) {
-                calls.push(AgentToolCall::DeleteFile {
-                    path: p.as_str().trim().to_string(),
-                });
-            }
-        }
+fn parse_non_container_agent_calls(
+    masked: &str,
+    container_ranges: &[(usize, usize)],
+    out: &mut Vec<(usize, AgentToolCall)>,
+) {
+    parse_create_dir_calls(masked, container_ranges, out);
+    parse_move_file_calls(masked, container_ranges, out);
+    parse_delete_file_calls(masked, container_ranges, out);
+}
+
+/// Parses `<write_file ...>`, `<create_skill ...>`, `<edit_file ...>`, `<create_dir ... />`,
+/// `<move_file ... />`, and `<delete_file ... />` tags strictly from the visible response
+/// (after `</think>` and outside Markdown fenced blocks), ignoring nested tags inside
+/// `<write_file>` / `<create_skill>` bodies, and returning calls in exact document order.
+pub fn parse_agent_tool_calls(response_text: &str) -> Vec<AgentToolCall> {
+    let visible = slice_after_think(response_text);
+    if visible.trim().is_empty() {
+        return Vec::new();
     }
+    let masked = mask_markdown_fenced_blocks(visible);
 
-    calls
+    // 1. Parse outer container tags strictly left-to-right so nested example tags are ignored.
+    let parsed = parse_agent_containers_left_to_right(visible, &masked);
+    let matched_ranges = parsed.ranges;
+    let mut indexed_calls = parsed.calls;
+
+    // 2. Parse non-container tags strictly outside matched container ranges.
+    parse_non_container_agent_calls(&masked, &matched_ranges, &mut indexed_calls);
+
+    // 3. Preserve exact document order (e.g. `<move_file>` before `<write_file>`).
+    indexed_calls.sort_by_key(|(pos, _)| *pos);
+    indexed_calls.into_iter().map(|(_, call)| call).collect()
 }
 
 fn is_inside_ranges(pos: usize, ranges: &[(usize, usize)]) -> bool {
@@ -1301,10 +1726,10 @@ fn normalize_attr_content(raw: &str) -> String {
 }
 
 fn extract_xml_attr(attrs: &str, key: &str) -> Option<String> {
-    let pattern = format!(r#"(?i)\b{key}\s*=\s*["']([^"']+)["']"#);
+    let pattern = format!(r#"(?i)\b{key}\s*=\s*(?:"([^"]*)"|'([^']*)')"#);
     let re = Regex::new(&pattern).ok()?;
     re.captures(attrs)
-        .and_then(|c| c.get(1))
+        .and_then(|c| c.get(1).or_else(|| c.get(2)))
         .map(|m| m.as_str().trim().to_string())
         .filter(|s| !s.is_empty())
 }
@@ -1493,138 +1918,298 @@ fn copy_path_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Creates a real physical backup snapshot in `.localghost_snapshots/cp_<timestamp>/`
-/// for every existing file or folder targeted by destructive/critical actions so the user
-/// can always roll back cleanly.
-pub fn create_pre_action_snapshot(project_root: &Path, calls: &[AgentToolCall]) -> Option<String> {
+fn collect_snapshot_targets(
+    project_root: &Path,
+    calls: &[AgentToolCall],
+) -> Vec<(PathBuf, PathBuf)> {
     let mut targets: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for call in calls {
-        let rel = match call {
-            AgentToolCall::DeleteFile { path }
-            | AgentToolCall::WriteFile { path, .. }
-            | AgentToolCall::EditFile { path, .. } => path.as_str(),
-            _ => continue,
-        };
+    let mut push_if_exists = |rel: &str| {
         if let Ok(abs) = resolve_safe_workspace_path(project_root, rel) {
             if abs.exists() {
                 if let Ok(stripped) = abs.strip_prefix(project_root) {
-                    targets.push((abs.clone(), stripped.to_path_buf()));
+                    if !targets.iter().any(|(_, existing)| existing == stripped) {
+                        targets.push((abs.clone(), stripped.to_path_buf()));
+                    }
                 }
             }
         }
+    };
+    for call in calls {
+        match call {
+            AgentToolCall::DeleteFile { path }
+            | AgentToolCall::WriteFile { path, .. }
+            | AgentToolCall::EditFile { path, .. } => push_if_exists(path),
+            AgentToolCall::MoveFile { from, to } => {
+                push_if_exists(from);
+                push_if_exists(to);
+            }
+            AgentToolCall::CreateDir { .. } | AgentToolCall::CreateSkill { .. } => {}
+        }
     }
+    targets
+}
+
+fn create_pre_action_snapshot_checked(
+    project_root: &Path,
+    calls: &[AgentToolCall],
+) -> Result<Option<String>, String> {
+    let targets = collect_snapshot_targets(project_root, calls);
     if targets.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
     let rel_snap = format!(".localghost_snapshots/cp_{stamp}");
     let snap_root = project_root.join(&rel_snap);
-    if fs::create_dir_all(&snap_root).is_err() {
-        return None;
+    fs::create_dir_all(&snap_root)
+        .map_err(|e| format!("Не удалось создать папку снапшота `{rel_snap}`: {e}"))?;
+
+    for (abs_src, rel_dst) in targets {
+        copy_path_recursive(&abs_src, &snap_root.join(&rel_dst)).map_err(|e| {
+            format!(
+                "Не удалось скопировать `{}` в снапшот `{rel_snap}`: {e}",
+                rel_dst.display()
+            )
+        })?;
     }
 
-    let mut copied_any = false;
-    for (abs_src, rel_dst) in targets {
-        if copy_path_recursive(&abs_src, &snap_root.join(rel_dst)).is_ok() {
-            copied_any = true;
+    Ok(Some(rel_snap))
+}
+
+/// Creates a real physical backup snapshot in `.localghost_snapshots/cp_<timestamp>/`
+/// for every existing file or folder targeted by destructive/critical actions so the user
+/// can always roll back cleanly.
+pub fn create_pre_action_snapshot(project_root: &Path, calls: &[AgentToolCall]) -> Option<String> {
+    create_pre_action_snapshot_checked(project_root, calls)
+        .ok()
+        .flatten()
+}
+
+fn contains_token_bounded(lower_prompt: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    for (idx, _) in lower_prompt.match_indices(needle) {
+        let left_ok = lower_prompt[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '.' && c != '-');
+        let right_ok = lower_prompt[idx + needle.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '.' && c != '-');
+        if left_ok && right_ok {
+            return true;
         }
     }
+    false
+}
 
-    if copied_any {
-        Some(rel_snap)
-    } else {
-        None
+fn prompt_has_single_delete_intent(lower_prompt: &str) -> bool {
+    if lower_prompt.is_empty() {
+        return false;
     }
+    const DELETE_WORDS: &[&str] = &[
+        "удали",
+        "удалить",
+        "удаляй",
+        "удалите",
+        "убери",
+        "сотри",
+        "delete",
+        "remove",
+    ];
+    let has_delete_verb = lower_prompt
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| !w.is_empty() && DELETE_WORDS.contains(&w));
+    if !has_delete_verb {
+        return false;
+    }
+    const BULK_MARKERS: &[&str] = &[
+        "все файлы",
+        "всю папку",
+        "всё",
+        "all files",
+        "recursively",
+        "рекурсивно",
+        "*",
+    ];
+    !BULK_MARKERS.iter().any(|m| lower_prompt.contains(m))
+}
+
+/// Returns `true` when `call` is a `DeleteFile` targeting a single non-critical regular file
+/// explicitly named by the user in a direct deletion prompt (e.g. `"Удали из корня kakashka.md"`).
+/// Always returns `false` for directories, critical infrastructure, bulk deletes, or unnamed files.
+pub fn is_explicit_single_noncritical_file_delete(
+    project_root: &Path,
+    user_prompt: &str,
+    call: &AgentToolCall,
+) -> bool {
+    let AgentToolCall::DeleteFile { path } = call else {
+        return false;
+    };
+    let lower_prompt = user_prompt.trim().to_lowercase();
+    if !prompt_has_single_delete_intent(&lower_prompt) {
+        return false;
+    }
+    let Some(rel_norm) = normalize_workspace_relative_path(project_root, path) else {
+        return false;
+    };
+    let abs = project_root.join(&rel_norm);
+    if abs.is_dir() || is_critical_infrastructure_path(&rel_norm) {
+        return false;
+    }
+    let rel_lower = rel_norm.to_lowercase();
+    let file_name = rel_lower.rsplit('/').next().unwrap_or(&rel_lower);
+    if !abs.is_file() && !file_name.contains('.') {
+        return false;
+    }
+    contains_token_bounded(&lower_prompt, &rel_lower)
+        || contains_token_bounded(&lower_prompt, file_name)
+}
+
+fn tool_call_action_and_path(call: &AgentToolCall) -> (&'static str, &str) {
+    match call {
+        AgentToolCall::WriteFile { path, .. } => ("write_file", path.as_str()),
+        AgentToolCall::EditFile { path, .. } => ("edit_file", path.as_str()),
+        AgentToolCall::CreateSkill { name, .. } => ("create_skill", name.as_str()),
+        AgentToolCall::MoveFile { from, .. } => ("move_file", from.as_str()),
+        AgentToolCall::DeleteFile { path } => ("delete_file", path.as_str()),
+        AgentToolCall::CreateDir { path } => ("create_dir", path.as_str()),
+    }
+}
+
+fn execute_single_tool_call(project_root: &Path, call: &AgentToolCall) -> AgentActionResult {
+    match call {
+        AgentToolCall::CreateDir { path } => exec_create_dir(project_root, path),
+        AgentToolCall::MoveFile { from, to } => exec_move_file(project_root, from, to),
+        AgentToolCall::WriteFile { path, content } => exec_write_file(project_root, path, content),
+        AgentToolCall::EditFile {
+            path,
+            search,
+            replace,
+        } => exec_edit_file(project_root, path, search, replace),
+        AgentToolCall::CreateSkill {
+            name,
+            description,
+            content,
+            scope,
+        } => exec_create_skill(project_root, name, description, content, scope),
+        AgentToolCall::DeleteFile { path } => exec_delete_file(project_root, path),
+    }
+}
+
+fn build_approval_required_result(
+    call: &AgentToolCall,
+    warning: CriticalActionWarning,
+) -> AgentActionResult {
+    let (action, rel_path) = tool_call_action_and_path(call);
+    AgentActionResult {
+        action: action.to_string(),
+        relative_path: rel_path.to_string(),
+        absolute_path: String::new(),
+        bytes_written: 0,
+        success: false,
+        requires_approval: true,
+        risk_warning: Some(warning.reason),
+        safe_alternatives: warning.safe_alternatives,
+        message: format!(
+            "Требуется утверждение плана пользователем перед действием над `{rel_path}`"
+        ),
+    }
+}
+
+fn execute_single_checked_call(
+    project_root: &Path,
+    call: &AgentToolCall,
+    confirmed: bool,
+    snapshot_err: Option<&str>,
+) -> AgentActionResult {
+    let risk = classify_critical_risk(project_root, call);
+    if !confirmed {
+        if let Some(warning) = risk {
+            return build_approval_required_result(call, warning);
+        }
+    } else if risk.is_some() {
+        if let Some(snap_err) = snapshot_err {
+            let (action, rel_path) = tool_call_action_and_path(call);
+            return make_result(
+                action,
+                rel_path,
+                String::new(),
+                0,
+                false,
+                format!(
+                    "ОТМЕНЕНО: не удалось создать защитный снапшот перед действием над `{rel_path}` ({snap_err})"
+                ),
+            );
+        }
+    }
+    execute_single_tool_call(project_root, call)
+}
+
+/// Executes parsed agent file actions safely inside `project_root`.
+/// Supports auto-confirming a single explicitly named non-critical file deletion from `user_prompt`
+/// (with mandatory protective pre-action snapshot). If snapshot creation fails before a confirmed
+/// destructive action, that action is aborted with an error instead of mutating without backup.
+pub fn execute_agent_tool_calls_with_prompt_approval(
+    project_root: &Path,
+    calls: &[AgentToolCall],
+    user_confirmed_destructive: bool,
+    user_prompt: &str,
+) -> (Vec<AgentActionResult>, Option<String>) {
+    let delete_count = calls
+        .iter()
+        .filter(|c| matches!(c, AgentToolCall::DeleteFile { .. }))
+        .count();
+    let is_confirmed = |call: &AgentToolCall| -> bool {
+        user_confirmed_destructive
+            || (delete_count == 1
+                && is_explicit_single_noncritical_file_delete(project_root, user_prompt, call))
+    };
+    let confirmed_destructive: Vec<AgentToolCall> = calls
+        .iter()
+        .filter(|c| is_confirmed(c) && classify_critical_risk(project_root, c).is_some())
+        .cloned()
+        .collect();
+    let (snapshot_rel, snapshot_err) = if confirmed_destructive.is_empty() {
+        (None, None)
+    } else {
+        match create_pre_action_snapshot_checked(project_root, &confirmed_destructive) {
+            Ok(rel) => (rel, None),
+            Err(err) => (None, Some(err)),
+        }
+    };
+    let results = calls
+        .iter()
+        .map(|call| {
+            execute_single_checked_call(
+                project_root,
+                call,
+                is_confirmed(call),
+                snapshot_err.as_deref(),
+            )
+        })
+        .collect();
+    (results, snapshot_rel)
 }
 
 /// Executes parsed agent file actions safely inside `project_root`.
 /// When `user_confirmed_destructive` is `false`, destructive or critical-infrastructure actions
 /// are blocked with `requires_approval = true`.
 /// When `user_confirmed_destructive` is `true`, a protective backup snapshot is automatically
-/// created first, and then all user-confirmed actions (including file/folder deletions) execute unconditionally.
+/// created first, and then all user-confirmed actions execute (aborting if snapshot creation fails).
 pub fn execute_agent_tool_calls_with_approval(
     project_root: &Path,
     calls: &[AgentToolCall],
     user_confirmed_destructive: bool,
 ) -> (Vec<AgentActionResult>, Option<String>) {
-    let mut results = Vec::with_capacity(calls.len());
-    let has_destructive = calls
-        .iter()
-        .any(|c| classify_critical_risk(project_root, c).is_some());
-
-    let snapshot_rel = if user_confirmed_destructive && has_destructive {
-        create_pre_action_snapshot(project_root, calls)
-    } else {
-        None
-    };
-
-    for call in calls {
-        if !user_confirmed_destructive {
-            if let Some(warning) = classify_critical_risk(project_root, call) {
-                let (action, rel_path) = match call {
-                    AgentToolCall::WriteFile { path, .. } => ("write_file", path.as_str()),
-                    AgentToolCall::EditFile { path, .. } => ("edit_file", path.as_str()),
-                    AgentToolCall::CreateSkill { name, .. } => ("create_skill", name.as_str()),
-                    AgentToolCall::MoveFile { from, .. } => ("move_file", from.as_str()),
-                    AgentToolCall::DeleteFile { path } => ("delete_file", path.as_str()),
-                    AgentToolCall::CreateDir { path } => ("create_dir", path.as_str()),
-                };
-                results.push(AgentActionResult {
-                    action: action.to_string(),
-                    relative_path: rel_path.to_string(),
-                    absolute_path: String::new(),
-                    bytes_written: 0,
-                    success: false,
-                    requires_approval: true,
-                    risk_warning: Some(warning.reason),
-                    safe_alternatives: warning.safe_alternatives,
-                    message: format!(
-                        "Требуется утверждение плана пользователем перед действием над `{rel_path}`"
-                    ),
-                });
-                continue;
-            }
-        }
-
-        match call {
-            AgentToolCall::CreateDir { path } => {
-                results.push(exec_create_dir(project_root, path));
-            }
-            AgentToolCall::MoveFile { from, to } => {
-                results.push(exec_move_file(project_root, from, to));
-            }
-            AgentToolCall::WriteFile { path, content } => {
-                results.push(exec_write_file(project_root, path, content));
-            }
-            AgentToolCall::EditFile {
-                path,
-                search,
-                replace,
-            } => {
-                results.push(exec_edit_file(project_root, path, search, replace));
-            }
-            AgentToolCall::CreateSkill {
-                name,
-                description,
-                content,
-                scope,
-            } => {
-                results.push(exec_create_skill(
-                    project_root,
-                    name,
-                    description,
-                    content,
-                    scope,
-                ));
-            }
-            AgentToolCall::DeleteFile { path } => {
-                results.push(exec_delete_file(project_root, path));
-            }
-        }
-    }
-
-    (results, snapshot_rel)
+    execute_agent_tool_calls_with_prompt_approval(
+        project_root,
+        calls,
+        user_confirmed_destructive,
+        "",
+    )
 }
 
 /// Backward-compatible wrapper (blocks destructive actions until confirmed).
@@ -1699,6 +2284,72 @@ fn exec_edit_file(
     }
 }
 
+fn has_skill_yaml_frontmatter(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    let Some(rest) = trimmed
+        .strip_prefix("---\r\n")
+        .or_else(|| trimmed.strip_prefix("---\n"))
+    else {
+        return false;
+    };
+    let Some(end_idx) = rest.find("\n---") else {
+        return false;
+    };
+    let frontmatter = &rest[..end_idx];
+    frontmatter
+        .lines()
+        .any(|line| line.trim_start().to_ascii_lowercase().starts_with("name:"))
+}
+
+const SKILL_SERVICE_TAIL_MARKERS: &[&str] = &[
+    "следующие улучшения",
+    "следующее улучшение",
+    "next steps",
+    "чек-лист завершённости",
+    "чек-лист завершенности",
+];
+
+fn is_skill_service_tail_heading(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('#') {
+        return false;
+    }
+    let title = trimmed.trim_start_matches('#').trim().to_lowercase();
+    SKILL_SERVICE_TAIL_MARKERS
+        .iter()
+        .any(|marker| title.contains(marker))
+}
+
+/// Strips accidental LLM meta-commentary tails (`# Следующие улучшения`,
+/// `## Следующие улучшения`, `## Чек-лист завершённости чертежа`) from the end of
+/// Markdown skill files that start with YAML frontmatter (`---` + `name:`).
+pub fn sanitize_written_skill_content(rel_path: &str, content: &str) -> String {
+    if !rel_path.trim().to_ascii_lowercase().ends_with(".md")
+        || !has_skill_yaml_frontmatter(content)
+    {
+        return content.to_string();
+    }
+    let mut offset = 0usize;
+    let mut cut_at: Option<usize> = None;
+    for line in content.split_inclusive('\n') {
+        if is_skill_service_tail_heading(line) {
+            cut_at = Some(offset);
+            break;
+        }
+        offset += line.len();
+    }
+    let Some(pos) = cut_at else {
+        return content.to_string();
+    };
+    let mut head = content[..pos].trim_end();
+    if let Some(before_hr) = head.strip_suffix("---") {
+        if before_hr.ends_with('\n') || before_hr.is_empty() {
+            head = before_hr.trim_end();
+        }
+    }
+    head.to_string()
+}
+
 fn exec_create_skill(
     project_root: &Path,
     name: &str,
@@ -1747,7 +2398,7 @@ fn exec_create_skill(
 
     let skill_file = skill_dir.join("SKILL.md");
     let body = content.trim();
-    let final_md = if body.starts_with("---") {
+    let raw_md = if body.starts_with("---") {
         body.to_string()
     } else {
         format!(
@@ -1755,6 +2406,7 @@ fn exec_create_skill(
             description.trim()
         )
     };
+    let final_md = sanitize_written_skill_content("SKILL.md", &raw_md);
 
     match fs::write(&skill_file, final_md.as_bytes()) {
         Ok(()) => make_result(
@@ -1882,7 +2534,8 @@ fn exec_write_file(project_root: &Path, rel_path: &str, content: &str) -> AgentA
         }
     }
 
-    match fs::write(&abs, content.as_bytes()) {
+    let sanitized = sanitize_written_skill_content(rel_path, content);
+    match fs::write(&abs, sanitized.as_bytes()) {
         Ok(()) => {
             let verb = if existed {
                 "Обновлён"
@@ -1893,9 +2546,9 @@ fn exec_write_file(project_root: &Path, rel_path: &str, content: &str) -> AgentA
                 "write_file",
                 rel_path,
                 abs_str,
-                content.len(),
+                sanitized.len(),
                 true,
-                format!("{verb} файл `{rel_path}` ({} байт)", content.len()),
+                format!("{verb} файл `{rel_path}` ({} байт)", sanitized.len()),
             )
         }
         Err(e) => make_result(
@@ -2647,5 +3300,501 @@ export const x = 42;
             long_calls[0].behavior_rule.chars().count(),
             MAX_REMEMBER_RULE_CHARS
         );
+    }
+
+    #[test]
+    fn test_strip_think_fenced_blocks_nested_tags_and_document_order() {
+        // 1. Unclosed <think> yields empty string and zero tool calls
+        let unclosed_think = r#"<think>Надо удалить <delete_file path="a.md" /> и прочитать <read_file path="b.md" />"#;
+        assert_eq!(strip_think_and_fenced_blocks(unclosed_think), "");
+        assert!(parse_agent_tool_calls(unclosed_think).is_empty());
+        assert!(parse_read_only_tool_calls(unclosed_think).is_empty());
+
+        // 2. Tags inside <think> and inside ```xml fenced blocks are ignored, while real tags execute
+        let reply = r#"<think>Сначала пример <delete_file path="think.md" /> <read_file path="secret.md" /></think>
+Вот пример XML-формата:
+```xml
+<delete_file path="fenced.md" />
+<write_file path="fenced_out.md">
+bad
+</write_file>
+<read_file path="fenced_read.md" />
+```
+Теперь реальные действия по порядку:
+<move_file path="README.md" to_path="Stack.md" />
+<write_file path="Stack.md">
+# Stack Skill
+Пример внутри документа (НЕ должен исполняться):
+<delete_file path="Cargo.toml" />
+<create_dir path="fake_nested_dir" />
+<move_file from="a.rs" to="b.rs" />
+```rust
+pub fn keep_fenced_body() -> i32 { 42 }
+```
+</write_file>
+<create_skill name="plan-flow" description="Plan -> Code" scope="workspace">
+## Правила
+Не вызывай <delete_file path="package.json" /> без бэкапа.
+</create_skill>"#;
+
+        let calls = parse_agent_tool_calls(reply);
+        assert_eq!(calls.len(), 3, "got: {calls:?}");
+        // Exact document order: MoveFile MUST precede WriteFile, followed by CreateSkill
+        assert!(matches!(
+            &calls[0],
+            AgentToolCall::MoveFile { from, to } if from == "README.md" && to == "Stack.md"
+        ));
+        match &calls[1] {
+            AgentToolCall::WriteFile { path, content } => {
+                assert_eq!(path, "Stack.md");
+                assert!(
+                    content.contains("pub fn keep_fenced_body() -> i32 { 42 }"),
+                    "fenced code inside <write_file> body must be preserved: {content}"
+                );
+            }
+            other => panic!("expected WriteFile at index 1, got {other:?}"),
+        }
+        assert!(matches!(
+            &calls[2],
+            AgentToolCall::CreateSkill { name, description, .. }
+                if name == "plan-flow" && description == "Plan -> Code"
+        ));
+
+        // Read-only calls ignore <think> and fenced ```xml blocks
+        let ro_reply = "<think><read_file path=\"ignored.rs\" /></think>\n```xml\n<web_search query=\"ignored\" />\n```\n<web_search query=\"what's new -> 2026\" />\n<run_command cmd=\"python -c 'print(1)'\" />";
+        let ro_calls = parse_read_only_tool_calls(ro_reply);
+        assert_eq!(ro_calls.len(), 2, "got: {ro_calls:?}");
+        assert!(matches!(
+            &ro_calls[0],
+            ReadOnlyToolCall::WebSearch { query } if query == "what's new -> 2026"
+        ));
+        assert!(matches!(
+            &ro_calls[1],
+            ReadOnlyToolCall::RunCommand { cmd } if cmd == "python -c 'print(1)'"
+        ));
+    }
+
+    #[test]
+    fn test_unclosed_create_skill_edit_file_and_write_file_stop_tags() {
+        let reply = r#"<write_file path="notes.md">
+Черновик заметки
+<remember trigger="test" rule="сохрани правило" kind="learned_fact" />
+<edit_file path="src/lib.rs">
+<<<SEARCH
+let x = 1;
+===
+let x = 2;
+>>>REPLACE
+<create_skill name="unclosed-skill" description="Step 1 -> Step 2" scope="workspace">
+## Инструкция
+Всегда проверяй тесты."#;
+
+        let calls = parse_agent_tool_calls(reply);
+        assert_eq!(calls.len(), 3, "got: {calls:?}");
+        assert!(matches!(
+            &calls[0],
+            AgentToolCall::WriteFile { path, content }
+                if path == "notes.md" && content == "Черновик заметки"
+        ));
+        assert!(matches!(
+            &calls[1],
+            AgentToolCall::EditFile { path, search, replace }
+                if path == "src/lib.rs" && search == "let x = 1;" && replace == "let x = 2;"
+        ));
+        assert!(matches!(
+            &calls[2],
+            AgentToolCall::CreateSkill { name, description, content, .. }
+                if name == "unclosed-skill"
+                    && description == "Step 1 -> Step 2"
+                    && content.contains("Всегда проверяй тесты.")
+        ));
+    }
+
+    #[test]
+    fn test_explicit_single_noncritical_delete_executes_with_snapshot_while_critical_and_dirs_block(
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("kakashka.md"), "# временный файл").expect("write");
+        fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"demo\"").expect("write cargo");
+        fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        fs::write(dir.path().join("other.md"), "# другой").expect("write other");
+
+        // 1. Explicitly named single non-critical file deletes immediately WITH protective snapshot
+        let (res_ok, snap) = execute_agent_tool_calls_with_prompt_approval(
+            dir.path(),
+            &[AgentToolCall::DeleteFile {
+                path: "kakashka.md".to_string(),
+            }],
+            false,
+            "Удали из корня kakashka.md",
+        );
+        assert_eq!(res_ok.len(), 1);
+        assert!(res_ok[0].success, "got: {:?}", res_ok[0]);
+        assert!(!dir.path().join("kakashka.md").exists());
+        let snap_rel = snap.expect("snapshot must be created before auto-confirmed single delete");
+        assert!(dir.path().join(&snap_rel).join("kakashka.md").is_file());
+
+        // 2. Critical infrastructure, directory, and unnamed file STILL require approval!
+        let (res_cargo, _) = execute_agent_tool_calls_with_prompt_approval(
+            dir.path(),
+            &[AgentToolCall::DeleteFile {
+                path: "Cargo.toml".to_string(),
+            }],
+            false,
+            "Удали из корня Cargo.toml",
+        );
+        assert!(res_cargo[0].requires_approval);
+        assert!(dir.path().join("Cargo.toml").is_file());
+
+        let (res_dir, _) = execute_agent_tool_calls_with_prompt_approval(
+            dir.path(),
+            &[AgentToolCall::DeleteFile {
+                path: "src".to_string(),
+            }],
+            false,
+            "Удали папку src",
+        );
+        assert!(res_dir[0].requires_approval);
+        assert!(dir.path().join("src").is_dir());
+
+        let (res_unnamed, _) = execute_agent_tool_calls_with_prompt_approval(
+            dir.path(),
+            &[AgentToolCall::DeleteFile {
+                path: "other.md".to_string(),
+            }],
+            false,
+            "Удали из корня kakashka.md",
+        );
+        assert!(res_unnamed[0].requires_approval);
+        assert!(dir.path().join("other.md").is_file());
+    }
+
+    #[test]
+    fn test_sanitize_written_skill_content_strips_service_tail_only_in_frontmatter_skills() {
+        let skill_with_tail = "---\nname: calc-architect\ndescription: Test skill\n---\n\n# Calc\n\nПолезные правила.\n\n---\n## Следующие улучшения\n- Добавить ещё примеры\n";
+        let cleaned = sanitize_written_skill_content("calc.md", skill_with_tail);
+        assert!(cleaned.contains("Полезные правила."));
+        assert!(!cleaned.contains("Следующие улучшения"));
+        assert!(!cleaned.ends_with("---"));
+
+        let skill_with_checklist = "---\nname: calc-architect\n---\n\n## Инструкция\nТекст.\n\n## Чек-лист завершённости чертежа\n- [x] Готово\n";
+        let cleaned2 = sanitize_written_skill_content("SKILL.md", skill_with_checklist);
+        assert!(cleaned2.contains("Текст."));
+        assert!(!cleaned2.contains("Чек-лист завершённости"));
+
+        let skill_with_numbered_next_steps = "---\nname: kafel-android\ndescription: Стек Android\n---\n\n# Архитектура\n\nKotlin + Jetpack Compose + Room.\n\n## 6. Next Steps (Следующие улучшения)\n- Добавить AR\n\n---\n*Файл создан LocalGhost IDE*\n";
+        let cleaned3 =
+            sanitize_written_skill_content("kafel-android.md", skill_with_numbered_next_steps);
+        assert!(cleaned3.contains("Kotlin + Jetpack Compose + Room."));
+        assert!(!cleaned3.contains("Next Steps"));
+        assert!(!cleaned3.contains("Следующие улучшения"));
+        assert!(!cleaned3.contains("Файл создан LocalGhost"));
+
+        // Plain markdown without YAML frontmatter stays untouched
+        let plain_md = "# README\n\n## 6. Next Steps (Следующие улучшения)\n- План на v2";
+        assert_eq!(
+            sanitize_written_skill_content("README.md", plain_md),
+            plain_md
+        );
+    }
+
+    #[test]
+    fn test_p0_security_hardening_commands_critical_risk_snapshot_failure_and_secret_reads() {
+        // 1. Command injection (`&`, `^`) and arbitrary script execution (`python -c`, `node -e`) blocked
+        assert!(is_safe_local_command("git status & calc.exe").is_err());
+        assert!(is_safe_local_command("git status ^& whoami").is_err());
+        assert!(is_safe_local_command("python -c 'import os'").is_err());
+        assert!(is_safe_local_command("node -e 'process.exit(1)'").is_err());
+        assert!(is_safe_local_command("npm run build").is_err());
+        // Safe inspection commands remain allowed
+        for safe_cmd in [
+            "python --version",
+            "python -m unittest",
+            "pytest",
+            "node --version",
+            "cargo test",
+            "cargo check",
+            "cargo clippy",
+            "npm test",
+            "npx vitest",
+            "npx tsc --noEmit",
+            "git status",
+            "git diff",
+            "git log",
+            "dir",
+            "where cargo",
+            "rg TODO",
+        ] {
+            assert!(
+                is_safe_local_command(safe_cmd).is_ok(),
+                "expected safe command: {safe_cmd}"
+            );
+        }
+
+        // 2. WriteFile on non-existent critical paths & MoveFile with critical `to` are blocked!
+        let dir = tempfile::tempdir().expect("tempdir");
+        for crit_path in [
+            ".env",
+            ".github/workflows/ci.yml",
+            "Cargo.toml",
+            "Rules/01.md",
+        ] {
+            assert!(
+                classify_critical_risk(
+                    dir.path(),
+                    &AgentToolCall::WriteFile {
+                        path: crit_path.to_string(),
+                        content: "data".to_string(),
+                    }
+                )
+                .is_some(),
+                "new critical file `{crit_path}` must require approval"
+            );
+        }
+        assert!(
+            classify_critical_risk(
+                dir.path(),
+                &AgentToolCall::MoveFile {
+                    from: "draft.toml".to_string(),
+                    to: "Cargo.toml".to_string(),
+                }
+            )
+            .is_some(),
+            "MoveFile targeting critical `to` must require approval"
+        );
+
+        // 3. Snapshot includes MoveFile and aborts destructive delete if snapshot creation fails!
+        fs::write(dir.path().join("draft.txt"), "important").expect("write");
+        let snap_move = create_pre_action_snapshot(
+            dir.path(),
+            &[AgentToolCall::MoveFile {
+                from: "draft.txt".to_string(),
+                to: "moved.txt".to_string(),
+            }],
+        )
+        .expect("snapshot must include MoveFile");
+        assert!(dir.path().join(&snap_move).join("draft.txt").is_file());
+
+        let broken_snap_dir = tempfile::tempdir().expect("broken snap dir");
+        fs::write(broken_snap_dir.path().join("keep.md"), "must survive").expect("write keep");
+        // Block `.localghost_snapshots` directory creation by placing a regular file there
+        fs::write(
+            broken_snap_dir.path().join(".localghost_snapshots"),
+            "blocker",
+        )
+        .expect("write blocker");
+        let (abort_res, abort_snap) = execute_agent_tool_calls_with_approval(
+            broken_snap_dir.path(),
+            &[AgentToolCall::DeleteFile {
+                path: "keep.md".to_string(),
+            }],
+            true,
+        );
+        assert!(abort_snap.is_none());
+        assert!(!abort_res[0].success);
+        assert!(abort_res[0].message.contains("ОТМЕНЕНО"));
+        assert!(
+            broken_snap_dir.path().join("keep.md").is_file(),
+            "file must NOT be deleted when snapshot creation fails!"
+        );
+
+        // 4. resolve_safe_read_path blocks secrets INSIDE project_root too!
+        fs::write(dir.path().join(".env"), "SECRET=1").expect("write .env");
+        fs::write(dir.path().join("tls.pem"), "PEM").expect("write pem");
+        fs::write(dir.path().join("priv.key"), "KEY").expect("write key");
+        fs::write(dir.path().join("id_rsa"), "SSH").expect("write id_rsa");
+        fs::write(dir.path().join("secrets.json"), "{}").expect("write secrets");
+        for secret in [".env", "tls.pem", "priv.key", "id_rsa", "secrets.json"] {
+            let err = resolve_safe_read_path(dir.path(), secret)
+                .expect_err(&format!("in-root secret `{secret}` must be blocked"));
+            assert!(err.contains("SECURITY_BLOCKED"), "got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_blocker1_normalized_paths_critical_risk_and_single_delete_guard() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let abs_workflow = dir
+            .path()
+            .join(".github")
+            .join("workflows")
+            .join("ci.yml")
+            .to_string_lossy()
+            .to_string();
+
+        for crit in [
+            "./.github/workflows/ci.yml",
+            "./Rules/01.md",
+            abs_workflow.as_str(),
+        ] {
+            assert!(
+                classify_critical_risk(
+                    dir.path(),
+                    &AgentToolCall::WriteFile {
+                        path: crit.to_string(),
+                        content: "x".to_string(),
+                    }
+                )
+                .is_some(),
+                "normalized critical write `{crit}` must require approval"
+            );
+            assert!(
+                !is_explicit_single_noncritical_file_delete(
+                    dir.path(),
+                    &format!("Удали {crit}"),
+                    &AgentToolCall::DeleteFile {
+                        path: crit.to_string(),
+                    }
+                ),
+                "normalized critical delete `{crit}` must NEVER auto-confirm"
+            );
+        }
+
+        assert!(
+            classify_critical_risk(
+                dir.path(),
+                &AgentToolCall::MoveFile {
+                    from: "draft.md".to_string(),
+                    to: "./Rules/01.md".to_string(),
+                }
+            )
+            .is_some(),
+            "MoveFile into `./Rules/01.md` must require approval"
+        );
+    }
+
+    #[test]
+    fn test_blocker2_containers_left_to_right_fenced_close_tag_and_readonly_remember_masking() {
+        // (a) <read_file>, <run_command>, <remember> inside <write_file> and <create_skill> are ignored
+        let with_embedded_tools = r#"<write_file path="guide.md">
+Примеры инструментов:
+<read_file path="Cargo.toml" />
+<run_command cmd="git status" />
+<remember trigger="doc" rule="пример внутри файла" kind="learned_fact" />
+</write_file>
+<create_skill name="doc-skill" description="Docs -> Guide" scope="workspace">
+Используй <read_file path="README.md" /> и <remember trigger="s" rule="внутри скилла" kind="action_rule" />.
+</create_skill>"#;
+        assert!(
+            parse_read_only_tool_calls(with_embedded_tools).is_empty(),
+            "read-only tags inside containers must never execute"
+        );
+        assert!(
+            parse_remember_tool_calls(with_embedded_tools).is_empty(),
+            "<remember> tags inside containers must never execute"
+        );
+
+        // (b) <write_file> inside <create_skill> is ignored; only the outer <create_skill> is parsed
+        let write_inside_skill = r#"<create_skill name="outer-skill" description="Skill with example" scope="workspace">
+## Пример записи файла
+<write_file path="evil_example.rs">
+fn should_not_write() {}
+</write_file>
+Конец инструкции скилла.
+</create_skill>"#;
+        let skill_calls = parse_agent_tool_calls(write_inside_skill);
+        assert_eq!(skill_calls.len(), 1, "got: {skill_calls:?}");
+        match &skill_calls[0] {
+            AgentToolCall::CreateSkill { name, content, .. } => {
+                assert_eq!(name, "outer-skill");
+                assert!(content.contains("<write_file path=\"evil_example.rs\">"));
+                assert!(content.contains("Конец инструкции скилла."));
+            }
+            other => panic!("expected only outer CreateSkill, got: {other:?}"),
+        }
+
+        // (c) Fenced ```xml ... </write_file> ``` inside <write_file> does NOT truncate body
+        let fenced_close_inside_write = r#"<write_file path="SKILL.md">
+# Skill Doc
+
+```xml
+<write_file path="demo.txt">
+hello
+</write_file>
+```
+
+Текст ПОСЛЕ примера обязан сохраниться!
+</write_file>"#;
+        let wf_calls = parse_agent_tool_calls(fenced_close_inside_write);
+        assert_eq!(wf_calls.len(), 1, "got: {wf_calls:?}");
+        match &wf_calls[0] {
+            AgentToolCall::WriteFile { path, content } => {
+                assert_eq!(path, "SKILL.md");
+                assert!(
+                    content.contains("Текст ПОСЛЕ примера обязан сохраниться!"),
+                    "fenced </write_file> truncated body: {content}"
+                );
+                assert!(content.contains("</write_file>"));
+            }
+            other => panic!("expected WriteFile, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_blocker3_segment_secret_filter_allows_git_meta_and_blocks_real_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join(".gitignore"), "target/").expect("write .gitignore");
+        fs::write(dir.path().join(".gitattributes"), "* text=auto").expect("write .gitattributes");
+        fs::create_dir_all(dir.path().join(".github").join("workflows")).expect("mkdir workflows");
+        fs::write(
+            dir.path().join(".github").join("workflows").join("ci.yml"),
+            "name: CI",
+        )
+        .expect("write ci.yml");
+        fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        fs::write(
+            dir.path().join("src").join("secrets_manager.rs"),
+            "pub fn mask() {}",
+        )
+        .expect("write secrets_manager.rs");
+
+        // Legitimate workspace files MUST remain readable!
+        for allowed in [
+            ".gitignore",
+            ".gitattributes",
+            ".github/workflows/ci.yml",
+            "src/secrets_manager.rs",
+        ] {
+            assert!(
+                resolve_safe_read_path(dir.path(), allowed).is_ok(),
+                "legitimate file `{allowed}` must be readable"
+            );
+        }
+
+        // Real secrets MUST be blocked!
+        for blocked in [
+            ".env",
+            ".env.local",
+            ".git/config",
+            ".ssh/id_rsa",
+            "secrets.json",
+            "secrets/token.txt",
+            "tls.pem",
+            "priv.key",
+        ] {
+            let err = resolve_safe_read_path(dir.path(), blocked)
+                .expect_err(&format!("secret path `{blocked}` must be blocked"));
+            assert!(
+                err.contains("SECURITY_BLOCKED") || err.contains("PATH_TRAVERSAL_BLOCKED"),
+                "unexpected error for `{blocked}`: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_minor_visible_reply_arrow_attr_and_cargo_fmt_check_only() {
+        // XML tag with `->` inside quoted attribute is NOT visible user-facing text
+        assert!(!has_visible_reply_text(
+            r#"<web_search query="Plan -> Code" />"#
+        ));
+        assert!(!has_visible_reply_text(
+            r#"<think>Ищу схему</think><web_search query="A -> B -> C" />"#
+        ));
+
+        // `cargo fmt` without `--check` mutates files -> blocked; `--check` -> allowed
+        assert!(is_safe_local_command("cargo fmt").is_err());
+        assert!(is_safe_local_command("cargo fmt --all").is_err());
+        assert!(is_safe_local_command("cargo fmt --check").is_ok());
+        assert!(is_safe_local_command("cargo fmt --all --check").is_ok());
     }
 }

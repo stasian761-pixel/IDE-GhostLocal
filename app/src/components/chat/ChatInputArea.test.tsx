@@ -298,4 +298,81 @@ describe('ChatInputArea Component (Cursor Agentic Window / Inline Quotes / TASK-
     expect(screen.getByTestId('queued-messages-tray')).toBeInTheDocument();
     expect(screen.getByText('Уточнение вдогонку')).toBeInTheDocument();
   });
+
+  it('supports ArrowDown, ArrowUp, Enter, and Escape keyboard navigation in slash command menu', async () => {
+    const { useCustomizationsStore } = await import('../../stores/customizationsStore');
+    useCustomizationsStore.setState({
+      registry: {
+        skills_and_rules: [
+          {
+            id: 's1',
+            name: 'skill-creator',
+            command: '/skill-creator',
+            scope: 'Built In',
+            kind: 'skill',
+            description: 'Создание скиллов',
+            path: 'skills/1',
+          },
+          {
+            id: 's2',
+            name: 'stack-audit',
+            command: '/stack-audit',
+            scope: 'Built In',
+            kind: 'skill',
+            description: 'Аудит стека',
+            path: 'skills/2',
+          },
+        ],
+        custom_agents: [],
+        plugins_count: 0,
+      },
+    });
+
+    render(<ChatInputArea />);
+    const textarea = screen.getByPlaceholderText(/Опишите задачу/i);
+
+    act(() => {
+      fireEvent.change(textarea, { target: { value: '/s' } });
+    });
+
+    expect(screen.getByRole('listbox', { name: /Список команд и скиллов/i })).toBeInTheDocument();
+    const options = screen.getAllByRole('option');
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+
+    // ArrowDown moves selection to second item
+    fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+    expect(screen.getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'true');
+
+    // ArrowUp moves selection back to first item
+    fireEvent.keyDown(textarea, { key: 'ArrowUp' });
+    expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true');
+
+    // Enter selects item instead of sending incomplete "/s"
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(textarea.textContent).toContain('skill-creator');
+
+    // Escape closes menu without sending
+    act(() => {
+      fireEvent.change(textarea, { target: { value: '/st' } });
+    });
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  });
+
+  it('calls abortPipeline before switchModel when isLoading is true', async () => {
+    abortPipelineMock.mockResolvedValueOnce(undefined);
+    useChatStore.setState({ isLoading: true });
+    render(<ChatInputArea />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Выбрать модель агента/i }));
+    fireEvent.click(screen.getByText('DeepSeek R1 Distill'));
+
+    expect(abortPipelineMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(switchModelMock).toHaveBeenCalledWith('model-deepseek');
+    });
+  });
 });

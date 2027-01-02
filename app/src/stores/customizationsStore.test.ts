@@ -74,7 +74,7 @@ describe('useCustomizationsStore', () => {
     expect(useCustomizationsStore.getState().activeFile).toEqual(mockDetails);
   });
 
-  it('findSkillByCommand correctly looks up skills', () => {
+  it('findSkillByCommand looks up skills (excluding rules) and custom_agents', () => {
     useCustomizationsStore.setState({
       registry: {
         skills_and_rules: [
@@ -87,15 +87,51 @@ describe('useCustomizationsStore', () => {
             description: 'Конвейер',
             path: 'path/1',
           },
+          {
+            id: 'rule-1',
+            name: 'air-gapped',
+            command: '/air-gapped',
+            scope: 'Built In',
+            kind: 'rule',
+            description: 'Правило изоляции',
+            path: 'path/rule',
+          },
         ],
-        custom_agents: [],
+        custom_agents: [
+          {
+            id: 'agent-coder',
+            name: 'coder',
+            command: '/coder',
+            scope: 'Workspace',
+            kind: 'agent',
+            description: 'Субагент-кодер',
+            path: 'Subagents/coder.md',
+          },
+          {
+            id: 'agent-reviewer',
+            name: 'reviewer',
+            command: '/reviewer',
+            scope: 'Workspace',
+            kind: 'agent',
+            description: 'Субагент-ревьюер',
+            path: 'Subagents/reviewer.md',
+          },
+        ],
         plugins_count: 0,
       },
     });
 
-    const found = useCustomizationsStore.getState().findSkillByCommand('/orchestrator');
-    expect(found).toBeDefined();
-    expect(found?.name).toBe('orchestrator');
+    const foundSkill = useCustomizationsStore.getState().findSkillByCommand('/orchestrator');
+    expect(foundSkill?.name).toBe('orchestrator');
+
+    const foundCoder = useCustomizationsStore.getState().findSkillByCommand('/coder');
+    expect(foundCoder?.name).toBe('coder');
+
+    const foundReviewer = useCustomizationsStore.getState().findSkillByCommand('reviewer');
+    expect(foundReviewer?.name).toBe('reviewer');
+
+    // Rules are invoked via @rules:, not /slash
+    expect(useCustomizationsStore.getState().findSkillByCommand('/air-gapped')).toBeUndefined();
 
     const notFound = useCustomizationsStore.getState().findSkillByCommand('/non-existent');
     expect(notFound).toBeUndefined();

@@ -58,10 +58,10 @@ pub struct DiffSummary {
 
 /// Truncates diff text to avoid overflowing prompt context window (Rule 13).
 pub fn truncate_diff_text(diff_text: &str, max_chars: usize) -> String {
-    if diff_text.len() <= max_chars {
+    let Some((byte_limit, _)) = diff_text.char_indices().nth(max_chars) else {
         return diff_text.to_string();
-    }
-    let slice = &diff_text[..max_chars];
+    };
+    let slice = &diff_text[..byte_limit];
     if let Some(pos) = slice.rfind('\n') {
         format!("{}\n\n... [дифф усечен]", &slice[..pos])
     } else {
@@ -410,5 +410,35 @@ mod tests {
         assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(payload["stream"], false);
         assert_eq!(payload["max_tokens"], 150);
+    }
+
+    #[test]
+    fn test_truncate_diff_text_utf8_cyrillic_over_3000_bytes_never_panics() {
+        // 2000 Cyrillic chars = 4000 UTF-8 bytes (> 3000 bytes, <= 3000 chars): must stay intact
+        let medium_cyrillic = "Ж".repeat(2000);
+        assert!(medium_cyrillic.len() > 3000);
+        assert_eq!(truncate_diff_text(&medium_cyrillic, 3000), medium_cyrillic);
+
+        // Single-line 3500 Cyrillic chars = 7000 UTF-8 bytes: must truncate cleanly at 3000 chars
+        let long_single_line = "Ф".repeat(3500);
+        let truncated_single = truncate_diff_text(&long_single_line, 3000);
+        assert!(truncated_single.ends_with("... [дифф усечен]"));
+        let prefix = truncated_single
+            .strip_suffix("... [дифф усечен]")
+            .expect("suffix");
+        assert_eq!(prefix.chars().count(), 3000);
+
+        // Multiline Cyrillic diff > 3000 chars: must cut on last newline within 3000 chars
+        let line = "+Добавлена проверка безопасности и валидации UTF-8 строк 🚀\n";
+        let multiline_diff = line.repeat(80);
+        assert!(multiline_diff.len() > 3000);
+        assert!(multiline_diff.chars().count() > 3000);
+        let truncated_multi = truncate_diff_text(&multiline_diff, 3000);
+        assert!(truncated_multi.ends_with("\n\n... [дифф усечен]"));
+        let body = truncated_multi
+            .strip_suffix("\n\n... [дифф усечен]")
+            .expect("multiline suffix");
+        assert!(body.chars().count() <= 3000);
+        assert!(!body.is_empty());
     }
 }

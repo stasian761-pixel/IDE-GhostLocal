@@ -38,6 +38,7 @@ export interface InlineQuoteCanvasProps {
   onSlashTrigger?: (query: string, rect?: DOMRect) => void;
   onMentionTrigger?: (query: string, rect?: DOMRect) => void;
   onCloseMenu?: () => void;
+  onKeyDownIntercept?: (e: React.KeyboardEvent<HTMLDivElement>) => boolean;
   disabled?: boolean;
   minHeight?: string;
   maxHeight?: string;
@@ -58,6 +59,7 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
       onSlashTrigger,
       onMentionTrigger,
       onCloseMenu,
+      onKeyDownIntercept,
       disabled = false,
       minHeight = '44px',
       maxHeight = '192px',
@@ -160,7 +162,14 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
         traverse(editorRef.current.childNodes[i]);
       }
 
-      let serialized = result.replace(/\s+/g, ' ').trim();
+      let serialized = result
+        .replace(/\r\n/g, '\n')
+        .replace(/\u00A0/g, ' ')
+        .split('\n')
+        .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+        .join('\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
       if (
         quotesRef.current.size > 0 &&
         seenSnippets.size === 0 &&
@@ -624,6 +633,9 @@ export const InlineQuoteCanvas = forwardRef<InlineQuoteCanvasHandle, InlineQuote
 
     // Keyboard navigation and sending
     const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (onKeyDownIntercept?.(e)) {
+        return;
+      }
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         const prompt = serializePrompt();

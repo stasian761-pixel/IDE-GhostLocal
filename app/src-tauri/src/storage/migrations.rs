@@ -618,6 +618,10 @@ pub fn apply_project_migrations(conn: &mut Connection) -> Result<(), String> {
             is_active INTEGER NOT NULL DEFAULT 1,
             upvotes INTEGER NOT NULL DEFAULT 0,
             downvotes INTEGER NOT NULL DEFAULT 0,
+            title TEXT NOT NULL DEFAULT '',
+            instruction TEXT NOT NULL DEFAULT '',
+            priority TEXT NOT NULL DEFAULT 'PREFERRED',
+            is_enabled INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now')),
             deleted_at TEXT
@@ -758,8 +762,31 @@ pub fn apply_project_migrations(conn: &mut Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("Failed to create checkpoints timeline indexes: {e}"))?;
 
+    apply_project_v2_migration(&tx)?;
+
     tx.commit()
         .map_err(|e| format!("Failed to commit project migration transaction: {e}"))?;
+    Ok(())
+}
+
+/// Applies incremental v2 schema migration for the project database (project.db).
+/// Ensures `learned_rules` always includes `title`, `instruction`, `priority`, and `is_enabled`
+/// with defaults compatible with `commands/rules.rs` and `commands/agent_cognition.rs`.
+fn apply_project_v2_migration(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    let alter_statements = [
+        "ALTER TABLE learned_rules ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE learned_rules ADD COLUMN instruction TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE learned_rules ADD COLUMN priority TEXT NOT NULL DEFAULT 'PREFERRED'",
+        "ALTER TABLE learned_rules ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1",
+    ];
+
+    for sql in alter_statements {
+        add_column_if_missing(tx, sql)?;
+    }
+
+    tx.execute_batch("INSERT OR IGNORE INTO schema_migrations (version) VALUES (2);")
+        .map_err(|e| format!("Error recording project v2 migration: {e}"))?;
+
     Ok(())
 }
 
@@ -801,5 +828,68 @@ mod tests {
             )
             .expect("query schema_migrations v6");
         assert_eq!(version_recorded, 1);
+    }
+
+    #[test]
+    fn project_v2_migration_ensures_learned_rules_columns_on_fresh_and_legacy_db() {
+        // 1. Fresh project DB must immediately contain title, instruction, priority, is_enabled
+        let mut fresh_conn = Connection::open_in_memory().expect("open fresh project sqlite");
+        apply_project_migrations(&mut fresh_conn).expect("first project migration pass");
+        apply_project_migrations(&mut fresh_conn).expect("second project migration pass");
+
+        fresh_conn
+            .execute(
+                "INSERT INTO learned_rules (id, rule_category, rule_text, trigger_pattern) \
+                 VALUES ('r1', 'code_style', 'Не используй any', 'ts_any')",
+                [],
+            )
+            .expect("insert rule relying on defaults");
+
+        let (title, instruction, priority, is_enabled): (String, String, String, i64) = fresh_conn
+            .query_row(
+                "SELECT title, instruction, priority, is_enabled FROM learned_rules WHERE id = 'r1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("select new columns with defaults");
+        assert_eq!(title, "");
+        assert_eq!(instruction, "");
+        assert_eq!(priority, "PREFERRED");
+        assert_eq!(is_enabled, 1);
+
+        // 2. Legacy project DB without those 4 columns must upgrade idempotently
+        let mut legacy_conn = Connection::open_in_memory().expect("open legacy project sqlite");
+        legacy_conn
+            .execute_batch(
+                "CREATE TABLE learned_rules (
+                    id TEXT PRIMARY KEY,
+                    rule_category TEXT NOT NULL,
+                    rule_text TEXT NOT NULL,
+                    trigger_pattern TEXT NOT NULL,
+                    confidence_score REAL NOT NULL DEFAULT 1.0,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    upvotes INTEGER NOT NULL DEFAULT 0,
+                    downvotes INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    deleted_at TEXT
+                );
+                INSERT INTO learned_rules (id, rule_category, rule_text, trigger_pattern)
+                VALUES ('legacy-1', 'architecture', 'Всегда проверяй ошибки', 'rust_err');",
+            )
+            .expect("seed legacy learned_rules");
+
+        apply_project_migrations(&mut legacy_conn).expect("upgrade legacy project db");
+        apply_project_migrations(&mut legacy_conn).expect("idempotent re-run on upgraded db");
+
+        let (legacy_prio, legacy_enabled): (String, i64) = legacy_conn
+            .query_row(
+                "SELECT priority, is_enabled FROM learned_rules WHERE id = 'legacy-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("select upgraded columns on legacy row");
+        assert_eq!(legacy_prio, "PREFERRED");
+        assert_eq!(legacy_enabled, 1);
     }
 }

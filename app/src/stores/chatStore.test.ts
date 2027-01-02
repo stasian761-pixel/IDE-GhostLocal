@@ -377,51 +377,131 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
     expect(useChatStore.getState().attachedContext).toHaveLength(0);
   });
 
-  it('creates and registers skill from natural language prompt without launching coder pipeline', async () => {
-    vi.mocked(invoke).mockImplementation(async (cmd) => {
-      if (cmd === 'cmd_customization_save_skill') {
-        return {
-          id: 'skill-stack-selector',
-          name: 'stack-selector',
-          command: '/stack-selector',
-          scope: 'Workspace',
-          kind: 'skill',
-          description:
-            'Анализ требований, выбор и валидация архитектурного стека с учетом NFR и Road Map 3.0',
-          path: '/test/project/.agents/skills/stack-selector/SKILL.md',
-        };
-      }
-      if (cmd === 'cmd_fs_read_file') {
-        return {
-          content: '# Stack Selector',
-          lineEnding: 'LF',
-          encoding: 'utf-8',
-          isReadonly: false,
-          mtimeMs: 12345,
-        };
-      }
-      return null;
-    });
+  it('forwards natural language skill and rule requests directly to cmd_pipeline_start without frontend interception', async () => {
+    vi.mocked(invoke).mockResolvedValue('session-direct');
 
     await useChatStore
       .getState()
-      .sendMessage('Создай скилл для правильного определения стека для разработки');
+      .sendMessage('Создай скилл в корне проекта KaFel_gi_est.md для выбора архитектуры');
 
-    const state = useChatStore.getState();
-    expect(state.messages).toHaveLength(2);
-    const systemReply = state.messages[1];
-    expect(systemReply.content).toContain('Навык успешно создан и зарегистрирован!');
-    expect(systemReply.content).toContain('/stack-selector');
-    expect(systemReply.content).toContain('[📝 Открыть SKILL.md в Monaco Editor]');
-    expect(systemReply.content).toContain('Сводка навыка (Summary)');
+    expect(invoke).toHaveBeenCalledWith(
+      'cmd_pipeline_start',
+      expect.objectContaining({
+        userPrompt: 'Создай скилл в корне проекта KaFel_gi_est.md для выбора архитектуры',
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith('cmd_customization_save_skill', expect.anything());
 
-    // File should be opened in Monaco Editor workspace tabs!
-    expect(useWorkspaceStore.getState().openTabs.some((t) => t.filePath.includes('SKILL.md'))).toBe(
-      true,
+    await useChatStore.getState().sendMessage('Создай правило ESLint для запрета console.log');
+
+    expect(invoke).toHaveBeenCalledWith(
+      'cmd_pipeline_start',
+      expect.objectContaining({
+        userPrompt: 'Создай правило ESLint для запрета console.log',
+      }),
+    );
+  });
+
+  it('preserves attached quotes on /slash commands and passes unknown /paths directly to Rust', async () => {
+    const { useCustomizationsStore } = await import('./customizationsStore');
+    useCustomizationsStore.setState({
+      registry: {
+        skills_and_rules: [],
+        custom_agents: [
+          {
+            id: 'agent-coder',
+            name: 'coder',
+            command: '/coder',
+            scope: 'Workspace',
+            kind: 'agent',
+            description: 'Кодер',
+            path: 'Subagents/coder.md',
+          },
+        ],
+        plugins_count: 0,
+      },
+    });
+    vi.mocked(invoke).mockResolvedValue('session-slash');
+
+    useChatStore.getState().setQuote({
+      messageId: 'm-q',
+      authorRole: 'assistant',
+      snippetText: 'Нужно исправить валидацию',
+    });
+    await useChatStore.getState().sendMessage('/coder сделай фикс');
+
+    expect(invoke).toHaveBeenCalledWith(
+      'cmd_pipeline_start',
+      expect.objectContaining({
+        userPrompt: expect.stringContaining('> [Цитата: Нужно исправить валидацию]'),
+      }),
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      'cmd_pipeline_start',
+      expect.objectContaining({
+        userPrompt: expect.stringContaining('/coder сделай фикс'),
+      }),
     );
 
-    // Pipeline must NOT be started!
-    expect(invoke).not.toHaveBeenCalledWith('cmd_pipeline_start', expect.anything());
+    // Unknown slash path (e.g. "/api упал") MUST NOT be blocked — forwarded directly to Rust
+    await useChatStore.getState().sendMessage('/api упал с 500 ошибкой');
+    expect(invoke).toHaveBeenCalledWith(
+      'cmd_pipeline_start',
+      expect.objectContaining({
+        userPrompt: '/api упал с 500 ошибкой',
+      }),
+    );
+  });
+
+  it('passes up to 24 recent user/assistant messages in history to cmd_pipeline_start', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce('session-hist');
+    const seeded = Array.from({ length: 30 }, (_, idx) => ({
+      id: `m-${idx}`,
+      sessionId: 'sess-hist',
+      role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: `Сообщение #${idx + 1}`,
+      timestamp: idx + 1,
+    }));
+    useChatStore.setState({ currentSessionId: 'sess-hist', messages: seeded });
+
+    await useChatStore.getState().sendMessage('Новый вопрос');
+
+    const callArgs = vi.mocked(invoke).mock.calls[0]?.[1] as {
+      history: Array<{ role: string; content: string }>;
+    };
+    expect(callArgs.history).toHaveLength(24);
+    expect(callArgs.history[0].content).toBe('Сообщение #7');
+    expect(callArgs.history[23].content).toBe('Сообщение #30');
+  });
+
+  it('syncs session and drains queued message when sendMessage catches a pipeline error', async () => {
+    const firstDeferred = createDeferred<string>();
+    let rejectFirst!: (err: Error) => void;
+    const rejectingPromise = new Promise<string>((_res, rej) => {
+      rejectFirst = rej;
+    });
+    vi.mocked(invoke)
+      .mockImplementationOnce(() => rejectingPromise)
+      .mockResolvedValueOnce('session-recovered');
+
+    const run1 = useChatStore.getState().sendMessage('Падающая задача');
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+
+    useChatStore.getState().enqueueMessage('Следующая задача в очереди');
+    rejectFirst(new Error('llama-server timeout'));
+    await run1;
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+    expect(useChatStore.getState().queuedMessages).toHaveLength(0);
+    expect(useChatStore.getState().sessions.length).toBeGreaterThan(0);
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      'cmd_pipeline_start',
+      expect.objectContaining({ userPrompt: 'Следующая задача в очереди' }),
+    );
+    firstDeferred.resolve('unused');
   });
 
   it('enqueues message during active isLoading without starting a parallel cmd_pipeline_start', async () => {
@@ -676,13 +756,20 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
     expect(useChatStore.getState().activeQuotes[0].snippetText).toBe('Живая цитата черновика');
   });
 
-  it('clears queuedMessages and drops stale deltas on deleteSession and switchSession', async () => {
+  it('aborts active pipeline, clears queuedMessages, and drops stale deltas on deleteSession and switchSession', async () => {
     // 1. Test deleteSession on active session
     const firstDeferred = createDeferred<string>();
-    vi.mocked(invoke).mockImplementationOnce(() => firstDeferred.promise);
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === 'cmd_pipeline_start') return firstDeferred.promise;
+      return Promise.resolve(true);
+    });
 
     const run1 = useChatStore.getState().sendMessage('Запрос в удаляемой сессии');
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'cmd_pipeline_start'),
+      ).toHaveLength(1),
+    );
     const channel1 = lastRegisteredChannel;
     const activeId = useChatStore.getState().currentSessionId ?? '';
 
@@ -696,6 +783,7 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
 
     useChatStore.getState().deleteSession(activeId);
 
+    expect(invoke).toHaveBeenCalledWith('cmd_pipeline_abort', { sessionId: activeId });
     expect(useChatStore.getState().currentSessionId).toBeNull();
     expect(useChatStore.getState().queuedMessages).toEqual([]);
     expect(useChatStore.getState().attachedContext).toEqual([]);
@@ -742,18 +830,26 @@ describe('chatStore (TASK-015 / FEAT-SCR02-008)', () => {
       ],
     });
     const secondDeferred = createDeferred<string>();
-    vi.mocked(invoke).mockImplementationOnce(() => secondDeferred.promise);
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === 'cmd_pipeline_start') return secondDeferred.promise;
+      return Promise.resolve(true);
+    });
 
     const otherSessionId = useChatStore.getState().createNewSession('/test/project', 'project');
     expect(otherSessionId).not.toBe(targetSessionId);
 
     const run2 = useChatStore.getState().sendMessage('Запрос в сессии 2');
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'cmd_pipeline_start'),
+      ).toHaveLength(2),
+    );
     const channel2 = lastRegisteredChannel;
 
     useChatStore.getState().enqueueMessage('Очередь сессии 2');
     useChatStore.getState().switchSession(targetSessionId);
 
+    expect(invoke).toHaveBeenCalledWith('cmd_pipeline_abort', { sessionId: otherSessionId });
     expect(useChatStore.getState().currentSessionId).toBe(targetSessionId);
     expect(useChatStore.getState().queuedMessages).toEqual([]);
 

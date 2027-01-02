@@ -46,7 +46,7 @@ fn test_parse_health_response_variants() {
     assert!(LlamaSidecarSupervisor::parse_health_response(
         r#"{"status":"ready"}"#
     ));
-    assert!(LlamaSidecarSupervisor::parse_health_response(
+    assert!(!LlamaSidecarSupervisor::parse_health_response(
         r#"{"status":"loading model"}"#
     ));
     assert!(LlamaSidecarSupervisor::parse_health_response("ok"));

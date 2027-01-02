@@ -5,7 +5,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentMessage } from '../../core/ipc/types';
 import { saveUserMemory } from '../../core/ipc/userMemory';
 import { useChatStore } from '../../stores/chatStore';
-import { AgentMessagesFeed, sanitizeToolTagsForDisplay } from './AgentMessagesFeed';
+import {
+  AgentMessagesFeed,
+  extractThinkingAndMainContent,
+  sanitizeToolTagsForDisplay,
+} from './AgentMessagesFeed';
+import { ChatCheckpointBar } from './ChatCheckpointBar';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -221,7 +226,7 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     expect(cleaned).toContain('Принято. Скилл готов.');
     expect(cleaned).toContain('Создан файл `skill-creator.md`');
 
-    const streamingRaw = 'Создаю файл:\n<write_file path="skill.md">\n# Заголовок';
+    const streamingRaw = 'Создаю файл:\n<write_file mode="new" path="skill.md">\n# Заголовок';
     const cleanedStreaming = sanitizeToolTagsForDisplay(streamingRaw);
     expect(cleanedStreaming).not.toContain('<write_file');
     expect(cleanedStreaming).toContain('skill.md');
@@ -249,6 +254,68 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     expect(cleanedRemember).toContain('Запомнил ключевые параметры.');
     expect(cleanedRemember).toContain('Видимый текст между тегами сохраняется.');
     expect(cleanedRemember).toContain('Готов к следующему шагу.');
+
+    const toolTagsWithClosingAndArrows = [
+      'Проверяю проект.',
+      '<web_search query="a > b"></web_search>',
+      '<run_command cmd="echo hi > out.txt"></run_command>',
+      '<delete_file path="tmp.txt"></delete_file>',
+      '<list_dir path="src"></list_dir>',
+      '<read_file path="README.md"></read_file>',
+      'Анализ завершён.',
+    ].join('\n');
+    const cleanedTools = sanitizeToolTagsForDisplay(toolTagsWithClosingAndArrows);
+    expect(cleanedTools).not.toContain('web_search');
+    expect(cleanedTools).not.toContain('run_command');
+    expect(cleanedTools).not.toContain('delete_file');
+    expect(cleanedTools).not.toContain('list_dir');
+    expect(cleanedTools).not.toContain('read_file');
+    expect(cleanedTools).toContain('Проверяю проект.');
+    expect(cleanedTools).toContain('Анализ завершён.');
+  });
+
+  it('extractThinkingAndMainContent preserves multi-step ReAct visible text and respects isStreaming on unclosed <think>', () => {
+    const multiStep = [
+      '<think>Шаг 1: читаю структуру проекта</think>',
+      'Шаг 1: проверил файлы проекта.',
+      '<think>Шаг 2: формирую итоговый ответ</think>',
+      'Шаг 2: всё готово!',
+    ].join('\n');
+
+    const parsedMulti = extractThinkingAndMainContent(multiStep, false);
+    expect(parsedMulti.thinkingContent).toBe(
+      'Шаг 1: читаю структуру проекта\n\n---\n\nШаг 2: формирую итоговый ответ',
+    );
+    expect(parsedMulti.mainContent).toContain('Шаг 1: проверил файлы проекта.');
+    expect(parsedMulti.mainContent).toContain('Шаг 2: всё готово!');
+    expect(parsedMulti.isThinkingStreaming).toBe(false);
+
+    // Unclosed <think> while actively streaming -> isThinkingStreaming = true
+    const unclosed = '<think>Думаю над ответом...';
+    const streamingRes = extractThinkingAndMainContent(unclosed, true);
+    expect(streamingRes.isThinkingStreaming).toBe(true);
+    expect(streamingRes.thinkingContent).toBe('Думаю над ответом...');
+    expect(streamingRes.mainContent).toBe('');
+
+    // Same unclosed <think> after abort/stop (isStreaming = false) -> isThinkingStreaming = false
+    const stoppedRes = extractThinkingAndMainContent(unclosed, false);
+    expect(stoppedRes.isThinkingStreaming).toBe(false);
+    expect(stoppedRes.thinkingContent).toBe('Думаю над ответом...');
+  });
+
+  it('shows neat fallback label instead of empty hole when finished message contains only tool XML tags', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'a-only-tool',
+        sessionId: 's-tool',
+        role: 'assistant',
+        content: '<list_dir path="src"></list_dir><read_file path="index.ts"></read_file>',
+        timestamp: 9500,
+      },
+    ];
+
+    render(<AgentMessagesFeed messages={messages} />);
+    expect(screen.getByTestId('empty-tool-action-fallback')).toHaveTextContent('Действие выполнено');
   });
 
   it('collapses orphan </think> prefix thoughts into Размышления агента spoiler', () => {
@@ -287,7 +354,7 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
     expect(screen.queryByText(/<\/think>/)).not.toBeInTheDocument();
   });
 
-  it('renders user prompt Copy, Rewind, timestamp, and checkpoint navigation rail', () => {
+  it('renders user prompt Copy, Rewind, timestamp, and checkpoint markers without floating left overlay rail', () => {
     const now = Date.now();
     const messages: AgentMessage[] = [
       {
@@ -329,8 +396,13 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
       activeQuotes: [],
     });
 
-    render(<AgentMessagesFeed messages={messages} />);
-    expect(screen.getByLabelText('Навигация по контрольным точкам диалога')).toBeInTheDocument();
+    const { container } = render(<AgentMessagesFeed messages={messages} />);
+    // Left floating checkpoint rail was moved to top bar (ChatCheckpointBar)
+    expect(
+      screen.queryByLabelText('Навигация по контрольным точкам диалога'),
+    ).not.toBeInTheDocument();
+    expect(container.querySelector('.left-2\\.5')).toBeNull();
+    expect(container.querySelectorAll('[data-checkpoint-id]')).toHaveLength(2);
     expect(screen.getByText('2м назад')).toBeInTheDocument();
     expect(screen.getAllByLabelText('Копировать промпт')).toHaveLength(2);
 
@@ -494,5 +566,62 @@ describe('AgentMessagesFeed Component (REQ-SUB-006)', () => {
       expect(toast.error).toHaveBeenCalledWith('Не удалось сохранить удачный опыт в память');
     });
     expect(thumbBtn).toBeEnabled();
+  });
+
+  it('ChatCheckpointBar does not borrow replyPreview from a subsequent turn when a turn has no assistant reply', () => {
+    const messages: AgentMessage[] = [
+      {
+        id: 'u-aborted',
+        sessionId: 's-turn',
+        role: 'user',
+        content: 'Первый прерванный шаг',
+        timestamp: 1000,
+      },
+      {
+        id: 'sys-err',
+        sessionId: 's-turn',
+        role: 'system',
+        content: 'Ошибка конвейера: timeout',
+        timestamp: 1500,
+      },
+      {
+        id: 'u-ok',
+        sessionId: 's-turn',
+        role: 'user',
+        content: 'Второй успешный шаг',
+        timestamp: 2000,
+      },
+      {
+        id: 'a-ok',
+        sessionId: 's-turn',
+        role: 'assistant',
+        content: 'Ответ исключительно для второго шага',
+        timestamp: 2500,
+      },
+    ];
+
+    render(
+      <ChatCheckpointBar
+        messages={messages}
+        activeCheckpointId="u-aborted"
+        onSelectCheckpoint={vi.fn()}
+      />,
+    );
+
+    const step1Btn = screen.getByRole('button', {
+      name: /Перейти к шагу 1: Первый прерванный шаг/i,
+    });
+    fireEvent.mouseEnter(step1Btn.parentElement as HTMLElement);
+    const tooltip1 = screen.getByRole('tooltip');
+    expect(tooltip1).toHaveTextContent('Первый прерванный шаг');
+    expect(tooltip1).not.toHaveTextContent('Ответ исключительно для второго шага');
+
+    const step2Btn = screen.getByRole('button', {
+      name: /Перейти к шагу 2: Второй успешный шаг/i,
+    });
+    fireEvent.mouseEnter(step2Btn.parentElement as HTMLElement);
+    const tooltip2 = screen.getByRole('tooltip');
+    expect(tooltip2).toHaveTextContent('Второй успешный шаг');
+    expect(tooltip2).toHaveTextContent('Ответ исключительно для второго шага');
   });
 });

@@ -185,4 +185,18 @@ describe('InlineQuoteCanvas Component (Screenshot 4 Inline Quotes & Tooltip)', (
     });
     expect(screen.queryByTestId('floating-quote-tooltip')).toBeNull();
   });
+
+  it('preserves line breaks (\\n) while normalizing non-breaking and redundant inline spaces', () => {
+    const onSend = vi.fn();
+    const ref = createRef<InlineQuoteCanvasHandle>();
+
+    render(<InlineQuoteCanvas ref={ref} onSend={onSend} />);
+
+    act(() => {
+      ref.current?.insertText('Первая\u00A0   строка\nВторая   строка\n\nТретья строка');
+    });
+
+    const serialized = ref.current?.getSerializedPrompt();
+    expect(serialized).toBe('Первая строка\nВторая строка\n\nТретья строка');
+  });
 });

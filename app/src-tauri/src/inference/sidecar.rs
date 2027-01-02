@@ -142,6 +142,7 @@ impl Default for LlamaServerConfig {
 /// Runtime capabilities supported by the installed `llama-server` binary.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LlamaServerCapabilities {
+    pub supports_jinja: bool,
     pub supports_cache_ram: bool,
     pub supports_reasoning_format: bool,
     pub supports_reasoning_budget: bool,
@@ -149,9 +150,25 @@ pub struct LlamaServerCapabilities {
     pub supports_spec_type: bool,
 }
 
+const REASONING_MODEL_MARKERS: &[&str] = &["qwen3", "qwythos", "deepseek-r1", "qwq", "r1-distill"];
+
+/// Returns `true` when the GGUF filename belongs to a reasoning/thinking model family.
+pub fn is_reasoning_model_filename(path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .or_else(|| path.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    REASONING_MODEL_MARKERS
+        .iter()
+        .any(|marker| name.contains(marker))
+}
+
 /// Parses `llama-server --help` output to determine supported optimization flags.
 pub fn parse_capabilities_from_help(help_text: &str) -> LlamaServerCapabilities {
     LlamaServerCapabilities {
+        supports_jinja: help_text.contains("--jinja"),
         supports_cache_ram: help_text.contains("--cache-ram"),
         supports_reasoning_format: help_text.contains("--reasoning-format"),
         supports_reasoning_budget: help_text.contains("--reasoning-budget"),
@@ -241,25 +258,7 @@ impl LlamaServerConfig {
             "--cont-batching".to_string(),
         ];
 
-        if caps.supports_cache_ram {
-            args.push("--cache-ram".to_string());
-            args.push("4096".to_string());
-        }
-        if caps.supports_reasoning_format {
-            args.push("--reasoning-format".to_string());
-            args.push("deepseek".to_string());
-        }
-        if caps.supports_reasoning_budget {
-            args.push("--reasoning-budget".to_string());
-            args.push("384".to_string());
-        }
-        if caps.supports_no_reasoning_preserve {
-            args.push("--no-reasoning-preserve".to_string());
-        }
-        if caps.supports_spec_type {
-            args.push("--spec-type".to_string());
-            args.push("ngram-simple".to_string());
-        }
+        self.append_capability_args(&mut args, caps);
 
         // Always use `--lora path1,path2` instead of `--lora-scaled FNAME:SCALE` because
         // llama-server splits `--lora-scaled` on `:`, which breaks Windows drive-letter paths (e.g. `G:\...`).
@@ -276,12 +275,41 @@ impl LlamaServerConfig {
 
         args
     }
+
+    /// Appends capability-gated and model-aware optimization flags.
+    fn append_capability_args(&self, args: &mut Vec<String>, caps: &LlamaServerCapabilities) {
+        if caps.supports_jinja {
+            args.push("--jinja".to_string());
+        }
+        if caps.supports_cache_ram {
+            args.push("--cache-ram".to_string());
+            args.push("4096".to_string());
+        }
+        let is_reasoning = is_reasoning_model_filename(std::path::Path::new(&self.model_path));
+        if is_reasoning && caps.supports_reasoning_format {
+            args.push("--reasoning-format".to_string());
+            args.push("deepseek".to_string());
+        }
+        if is_reasoning && caps.supports_reasoning_budget {
+            args.push("--reasoning-budget".to_string());
+            args.push("1024".to_string());
+        }
+        if is_reasoning && caps.supports_no_reasoning_preserve {
+            args.push("--no-reasoning-preserve".to_string());
+        }
+        if caps.supports_spec_type {
+            args.push("--spec-type".to_string());
+            args.push("ngram-simple".to_string());
+        }
+    }
 }
 
-/// Builds the JSON payload for `POST /lora-adapters` when any adapter uses a custom scale (`!= 1.0`).
-/// Returns `None` when no adapters are configured or all scales are within `0.005` of `1.0`.
-pub fn build_lora_scale_payload(adapters: &[LoraAdapterConfig]) -> Option<serde_json::Value> {
-    if adapters.is_empty() || adapters.iter().all(|a| (a.scale - 1.0).abs() < 0.005) {
+/// Builds the JSON payload for `POST /lora-adapters` unconditionally for any non-empty adapter list.
+/// Used for live scale updates where an adapter's scale may be reset back to `1.0`.
+pub fn build_lora_scale_payload_always(
+    adapters: &[LoraAdapterConfig],
+) -> Option<serde_json::Value> {
+    if adapters.is_empty() {
         return None;
     }
 
@@ -298,6 +326,24 @@ pub fn build_lora_scale_payload(adapters: &[LoraAdapterConfig]) -> Option<serde_
         .collect();
 
     Some(serde_json::Value::Array(entries))
+}
+
+/// Builds the JSON payload for `POST /lora-adapters` when any adapter uses a custom scale (`!= 1.0`).
+/// Returns `None` when no adapters are configured or all scales are within `0.005` of `1.0`.
+pub fn build_lora_scale_payload(adapters: &[LoraAdapterConfig]) -> Option<serde_json::Value> {
+    if adapters.is_empty() || adapters.iter().all(|a| (a.scale - 1.0).abs() < 0.005) {
+        return None;
+    }
+    build_lora_scale_payload_always(adapters)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn is_retryable_lora_status(status: reqwest::StatusCode, body: &str) -> bool {
+    status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        || body.to_ascii_lowercase().contains("loading")
 }
 
 /// Status snapshot of the sidecar process.
@@ -449,7 +495,13 @@ impl LlamaSidecarSupervisor {
         if let Some(ref supervisor) = self.job_supervisor {
             #[cfg(target_os = "windows")]
             if let Some(raw_handle) = child.raw_handle() {
-                let _ = supervisor.assign_process(raw_handle);
+                if let Err(err) = supervisor.assign_process(raw_handle) {
+                    tracing::warn!(
+                        target: "localghost::inference::sidecar",
+                        error = %err,
+                        "Не удалось привязать процесс llama-server к Win32 JobObject"
+                    );
+                }
             }
         }
 
@@ -466,57 +518,121 @@ impl LlamaSidecarSupervisor {
             return Err(e);
         }
 
-        self.apply_lora_scales(&config).await;
+        if let Err(e) = self.apply_lora_scales(&config).await {
+            let _ = self.terminate_sidecar().await;
+            return Err(e);
+        }
 
         Ok(())
     }
 
     /// Applies custom per-adapter LoRA scales (`!= 1.0`) via loopback `POST /lora-adapters`.
-    async fn apply_lora_scales(&self, config: &LlamaServerConfig) {
+    pub async fn apply_lora_scales(&self, config: &LlamaServerConfig) -> Result<(), String> {
         let adapters = config.effective_lora_adapters();
         let Some(payload) = build_lora_scale_payload(&adapters) else {
-            return;
+            return Ok(());
         };
+        self.post_lora_scales_with_retry(&config.host, config.port, &payload, adapters.len())
+            .await
+    }
 
-        if config.host != "127.0.0.1" && config.host != "localhost" && config.host != "::1" {
+    /// Applies updated LoRA adapter scales dynamically to a live running `llama-server`
+    /// without restarting the GGUF model, updating stored `config.lora_adapters` scales on success.
+    pub async fn apply_live_lora_scales(
+        &self,
+        adapters: &[LoraAdapterConfig],
+    ) -> Result<(), String> {
+        let Some(payload) = build_lora_scale_payload_always(adapters) else {
+            return Ok(());
+        };
+        let (host, port) = {
+            let cfg = self.config.lock().await;
+            (cfg.host.clone(), cfg.port)
+        };
+        self.post_lora_scales_with_retry(&host, port, &payload, adapters.len())
+            .await?;
+        let mut cfg = self.config.lock().await;
+        cfg.lora_adapters = adapters.to_vec();
+        Ok(())
+    }
+
+    async fn send_lora_scales_once(
+        &self,
+        url: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), (String, bool)> {
+        let resp = self
+            .client
+            .post(url)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|err| (format!("Ошибка запроса к {url}: {err}"), true))?;
+
+        if resp.status().is_success() {
+            return Ok(());
+        }
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let msg = format!(
+            "llama-server /lora-adapters вернул HTTP {status}: {}",
+            body.trim()
+        );
+        Err((msg, is_retryable_lora_status(status, &body)))
+    }
+
+    async fn post_lora_scales_with_retry(
+        &self,
+        host: &str,
+        port: u16,
+        payload: &serde_json::Value,
+        adapter_count: usize,
+    ) -> Result<(), String> {
+        if !is_loopback_host(host) {
             tracing::warn!(
                 target: "localghost::inference::sidecar",
-                host = %config.host,
+                host = %host,
                 "Blocked non-loopback /lora-adapters request (Air-Gapped Shield)"
             );
-            return;
+            return Err(format!(
+                "Запрос /lora-adapters заблокирован Air-Gapped Shield для не-loopback хоста '{host}'"
+            ));
         }
 
-        let url = format!("http://{}:{}/lora-adapters", config.host, config.port);
-        match self.client.post(&url).json(&payload).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                tracing::info!(
-                    target: "localghost::inference::sidecar",
-                    url = %url,
-                    adapter_count = adapters.len(),
-                    "Applied custom LoRA adapter scales via /lora-adapters"
-                );
-            }
-            Ok(resp) => {
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                tracing::warn!(
-                    target: "localghost::inference::sidecar",
-                    url = %url,
-                    status = %status,
-                    body = %body,
-                    "llama-server /lora-adapters returned non-2xx status; continuing with default scales"
-                );
-            }
-            Err(err) => {
-                tracing::warn!(
-                    target: "localghost::inference::sidecar",
-                    url = %url,
-                    error = %err,
-                    "Failed to apply LoRA scales via /lora-adapters; continuing with default scales"
-                );
+        const MAX_ATTEMPTS: usize = 3;
+        const RETRY_DELAY: Duration = Duration::from_millis(400);
+        let url = format!("http://{host}:{port}/lora-adapters");
+        let mut last_error = String::new();
+
+        for attempt in 1..=MAX_ATTEMPTS {
+            match self.send_lora_scales_once(&url, payload).await {
+                Ok(()) => {
+                    tracing::info!(
+                        target: "localghost::inference::sidecar",
+                        url = %url,
+                        adapter_count,
+                        attempt,
+                        "Applied LoRA adapter scales via /lora-adapters"
+                    );
+                    return Ok(());
+                }
+                Err((err_msg, retryable)) => {
+                    last_error = err_msg;
+                    if !retryable || attempt == MAX_ATTEMPTS {
+                        break;
+                    }
+                    tokio::time::sleep(RETRY_DELAY).await;
+                }
             }
         }
+
+        tracing::warn!(
+            target: "localghost::inference::sidecar",
+            url = %url,
+            error = %last_error,
+            "Не удалось применить веса LoRA-адаптеров через /lora-adapters после {MAX_ATTEMPTS} попыток"
+        );
+        Err(last_error)
     }
 
     /// Formats the recent stderr tail for concise error reporting.
@@ -586,11 +702,13 @@ impl LlamaSidecarSupervisor {
     }
 
     /// Validates the health payload from llama-server.
+    /// Returns `true` only when the model is actually loaded (`"ok"` or `"ready"`),
+    /// rejecting `"loading model"` so LoRA scale calls never hit an unready server.
     pub fn parse_health_response(body: &str) -> bool {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
             val.get("status")
                 .and_then(|s| s.as_str())
-                .map(|s| s == "ok" || s == "ready" || s == "loading model")
+                .map(|s| s == "ok" || s == "ready")
                 .unwrap_or(false)
         } else {
             body.trim() == "ok" || body.trim() == "OK"
@@ -607,6 +725,11 @@ impl LlamaSidecarSupervisor {
     /// Checks whether sidecar process is currently running.
     pub fn is_running(&self) -> bool {
         self.is_running.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_running_for_test(&self, running: bool) {
+        self.is_running.store(running, Ordering::SeqCst);
     }
 
     /// Updates configuration and spawns new sidecar instance.
@@ -805,8 +928,9 @@ mod tests {
 
     #[test]
     fn test_parse_capabilities_from_help_detects_all_flags() {
-        let help = "  --cache-ram N\n  --reasoning-format FORMAT\n  --reasoning-budget N\n  --no-reasoning-preserve\n  --spec-type TYPE\n";
+        let help = "  --jinja\n  --cache-ram N\n  --reasoning-format FORMAT\n  --reasoning-budget N\n  --no-reasoning-preserve\n  --spec-type TYPE\n";
         let caps = parse_capabilities_from_help(help);
+        assert!(caps.supports_jinja);
         assert!(caps.supports_cache_ram);
         assert!(caps.supports_reasoning_format);
         assert!(caps.supports_reasoning_budget);
@@ -815,6 +939,7 @@ mod tests {
 
         let old_help = "  --host HOST\n  --port PORT\n";
         let old_caps = parse_capabilities_from_help(old_help);
+        assert!(!old_caps.supports_jinja);
         assert!(!old_caps.supports_cache_ram);
         assert!(!old_caps.supports_reasoning_format);
         assert!(!old_caps.supports_reasoning_budget);
@@ -823,29 +948,76 @@ mod tests {
     }
 
     #[test]
-    fn test_build_args_with_capabilities_appends_supported_flags() {
-        let cfg = LlamaServerConfig::default();
+    fn test_is_reasoning_model_filename_classifies_models_accurately() {
+        assert!(is_reasoning_model_filename(std::path::Path::new(
+            r"G:\models\Qwen3-8B-Q8_0.gguf"
+        )));
+        assert!(is_reasoning_model_filename(std::path::Path::new(
+            "models/Qwythos-9B-v2-Q4_K_M.gguf"
+        )));
+        assert!(is_reasoning_model_filename(std::path::Path::new(
+            "models/DeepSeek-R1-Distill-Qwen-7B.gguf"
+        )));
+        assert!(is_reasoning_model_filename(std::path::Path::new(
+            "models/QwQ-32B-Q4_K_M.gguf"
+        )));
+        assert!(is_reasoning_model_filename(std::path::Path::new(
+            "models/custom-r1-distill-14b.gguf"
+        )));
+
+        assert!(!is_reasoning_model_filename(std::path::Path::new(
+            "models/Qwen2.5-Coder-7B-Instruct-Q5_K_M.gguf"
+        )));
+        assert!(!is_reasoning_model_filename(std::path::Path::new(
+            "models/deepseek-coder-6.7b-instruct.Q4_K_M.gguf"
+        )));
+    }
+
+    #[test]
+    fn test_build_args_with_capabilities_model_aware_reasoning_and_jinja() {
         let caps = LlamaServerCapabilities {
+            supports_jinja: true,
             supports_cache_ram: true,
             supports_reasoning_format: true,
             supports_reasoning_budget: true,
             supports_no_reasoning_preserve: true,
             supports_spec_type: true,
         };
-        let args = cfg.build_args_with_capabilities(&caps);
-        assert!(args.windows(2).any(|w| w == ["--cache-ram", "4096"]));
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--reasoning-format", "deepseek"]));
-        assert!(args.windows(2).any(|w| w == ["--reasoning-budget", "384"]));
-        assert!(args.iter().any(|a| a == "--no-reasoning-preserve"));
-        assert!(args
+
+        // Non-reasoning model (Qwen2.5-Coder): receives --jinja, --cache-ram, --spec-type,
+        // but MUST NOT receive --reasoning-format / --reasoning-budget / --no-reasoning-preserve
+        let coder_cfg = LlamaServerConfig::default();
+        let coder_args = coder_cfg.build_args_with_capabilities(&caps);
+        assert!(coder_args.iter().any(|a| a == "--jinja"));
+        assert!(coder_args.windows(2).any(|w| w == ["--cache-ram", "4096"]));
+        assert!(coder_args
             .windows(2)
             .any(|w| w == ["--spec-type", "ngram-simple"]));
-        assert!(args.windows(2).any(|w| w == ["-fa", "auto"]));
-        assert!(args.windows(2).any(|w| w == ["-np", "1"]));
+        assert!(!coder_args.iter().any(|a| a == "--reasoning-format"));
+        assert!(!coder_args.iter().any(|a| a == "--reasoning-budget"));
+        assert!(!coder_args.iter().any(|a| a == "--no-reasoning-preserve"));
 
-        let default_args = cfg.build_args();
+        // Reasoning model (Qwen3 / Qwythos): receives reasoning flags with budget 1024
+        let reasoning_cfg = LlamaServerConfig {
+            model_path: "models/Qwythos-9B-v2.gguf".to_string(),
+            ..Default::default()
+        };
+        let reasoning_args = reasoning_cfg.build_args_with_capabilities(&caps);
+        assert!(reasoning_args.iter().any(|a| a == "--jinja"));
+        assert!(reasoning_args
+            .windows(2)
+            .any(|w| w == ["--reasoning-format", "deepseek"]));
+        assert!(reasoning_args
+            .windows(2)
+            .any(|w| w == ["--reasoning-budget", "1024"]));
+        assert!(reasoning_args
+            .iter()
+            .any(|a| a == "--no-reasoning-preserve"));
+        assert!(reasoning_args.windows(2).any(|w| w == ["-fa", "auto"]));
+        assert!(reasoning_args.windows(2).any(|w| w == ["-np", "1"]));
+
+        let default_args = reasoning_cfg.build_args();
+        assert!(!default_args.iter().any(|a| a == "--jinja"));
         assert!(!default_args.iter().any(|a| a == "--no-reasoning-preserve"));
 
         let cfg_lora = LlamaServerConfig {
@@ -856,5 +1028,137 @@ mod tests {
         assert!(args_lora
             .windows(2)
             .any(|w| w == ["--lora", "models/qwythos-antigravity-lora.gguf"]));
+    }
+
+    #[test]
+    fn test_parse_health_response_rejects_loading_model() {
+        assert!(LlamaSidecarSupervisor::parse_health_response(
+            r#"{"status":"ok"}"#
+        ));
+        assert!(LlamaSidecarSupervisor::parse_health_response(
+            r#"{"status":"ready"}"#
+        ));
+        assert!(!LlamaSidecarSupervisor::parse_health_response(
+            r#"{"status":"loading model"}"#
+        ));
+        assert!(!LlamaSidecarSupervisor::parse_health_response(
+            r#"{"status":"error"}"#
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_apply_lora_scales_retries_on_503_and_propagates_final_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // 1. Mock server returns 503 loading on attempt 1, then 200 OK on attempt 2
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server_ok = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = if attempt == 0 {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 26\r\n\r\n{\"error\":\"loading model\"}"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cfg = LlamaServerConfig {
+            port,
+            lora_adapters: vec![LoraAdapterConfig {
+                path: "loras/a.gguf".to_string(),
+                scale: 0.7,
+            }],
+            ..Default::default()
+        };
+        let supervisor = LlamaSidecarSupervisor::new(cfg.clone(), None).expect("supervisor");
+        supervisor
+            .apply_lora_scales(&cfg)
+            .await
+            .expect("retry after 503 must succeed");
+        server_ok.await.expect("server join");
+
+        // 2. Persistent 500 error propagates Err instead of silent ()
+        let listener_err = TcpListener::bind("127.0.0.1:0").await.expect("bind err");
+        let err_port = listener_err.local_addr().expect("addr err").port();
+        let server_err = tokio::spawn(async move {
+            let (mut sock, _) = listener_err.accept().await.expect("accept err");
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 10\r\n\r\nbad scales";
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let err_cfg = LlamaServerConfig {
+            port: err_port,
+            lora_adapters: vec![LoraAdapterConfig {
+                path: "loras/a.gguf".to_string(),
+                scale: 0.5,
+            }],
+            ..Default::default()
+        };
+        let err_sup = LlamaSidecarSupervisor::new(err_cfg.clone(), None).expect("supervisor err");
+        let res = err_sup.apply_lora_scales(&err_cfg).await;
+        assert!(res.is_err(), "HTTP 500 must return Err");
+        server_err.await.expect("server err join");
+    }
+
+    #[tokio::test]
+    async fn test_apply_live_lora_scales_resets_scale_to_one_and_updates_config() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let captured = Arc::new(Mutex::new(String::new()));
+        let captured_clone = Arc::clone(&captured);
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            *captured_clone.lock().await = String::from_utf8_lossy(&buf[..n]).to_string();
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let initial_cfg = LlamaServerConfig {
+            port,
+            lora_adapters: vec![LoraAdapterConfig {
+                path: "loras/style.gguf".to_string(),
+                scale: 0.5,
+            }],
+            ..Default::default()
+        };
+        let supervisor = LlamaSidecarSupervisor::new(initial_cfg, None).expect("supervisor");
+
+        // Reset scale back to 1.0 — must still POST [{"id":0,"scale":1.0}] via build_lora_scale_payload_always
+        let updated_adapters = vec![LoraAdapterConfig {
+            path: "loras/style.gguf".to_string(),
+            scale: 1.0,
+        }];
+        supervisor
+            .apply_live_lora_scales(&updated_adapters)
+            .await
+            .expect("live scale reset to 1.0 must succeed");
+        server.await.expect("server join");
+
+        let raw_req = captured.lock().await.clone();
+        assert!(
+            raw_req.starts_with("POST /lora-adapters "),
+            "got: {raw_req}"
+        );
+        assert!(
+            raw_req.contains(r#"[{"id":0,"scale":1.0}]"#),
+            "must send explicit scale 1.0 payload, got: {raw_req}"
+        );
+
+        let cfg_after = supervisor.get_config().await;
+        assert_eq!(cfg_after.lora_adapters, updated_adapters);
     }
 }

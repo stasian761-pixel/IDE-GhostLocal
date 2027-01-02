@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import {
   ArrowRight,
   Bot,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
+import type { ChatHistoryMessage, PipelineStepUpdate } from '../../core/ipc/types';
 import { useAppStore } from '../../stores/appStore';
 import type { ContextAttachment } from '../../stores/chatStore';
 import { useModelRegistryStore } from '../../stores/modelRegistryStore';
@@ -40,6 +41,98 @@ export interface SideQuestionPaneProps {
   onClose: () => void;
 }
 
+function upsertAssistantMessage(
+  prev: SideQuestionMessage[],
+  id: string,
+  content: string,
+): SideQuestionMessage[] {
+  if (prev.some((m) => m.id === id)) {
+    return prev.map((m) => (m.id === id ? { ...m, content } : m));
+  }
+  return [...prev, { id, role: 'assistant', content, timestamp: Date.now() }];
+}
+
+function buildSideQuestionPrompts(
+  inputText: string,
+  activeQuote: string | undefined,
+  serializedPrompt: string | undefined,
+  canvasPrompt: string | undefined,
+): { userContent: string; userQuoteSnippet: string | undefined; finalPrompt: string } {
+  if (activeQuote) {
+    const plainUserText = (inputText.trim() || canvasPrompt || '')
+      .replace(/>\s*\[Цитата:.*?\]/g, '')
+      .trim();
+    const userContent = plainUserText
+      ? `${plainUserText}\n\n> [Цитата]: "${activeQuote}"`
+      : `> [Цитата]: "${activeQuote}"`;
+    return {
+      userContent,
+      userQuoteSnippet: activeQuote,
+      finalPrompt: `[Контекст из цитаты]: "${activeQuote}"\n[Вопрос пользователя]: ${userContent}`,
+    };
+  }
+  const combined = serializedPrompt || canvasPrompt || inputText.trim();
+  return { userContent: combined, userQuoteSnippet: undefined, finalPrompt: combined };
+}
+
+function formatPromptWithAttachments(prompt: string, attachments: ContextAttachment[]): string {
+  if (attachments.length === 0) return prompt;
+  const summary = attachments
+    .map((a) => `${a.type === 'folder' ? '📁 Папка' : '📎 Файл'}: ${a.name} (${a.path})`)
+    .join('\n');
+  return `[Прикрепленный контекст]:\n${summary}\n\n${prompt}`;
+}
+
+interface SideQuestionStreamParams {
+  sessionId: string;
+  userPrompt: string;
+  attachments: ContextAttachment[];
+  projectPath: string | null;
+  history: ChatHistoryMessage[];
+  isSessionActive: () => boolean;
+  onUpdateReply: (content: string) => void;
+  onFinish: () => void;
+}
+
+async function runSideQuestionStream(p: SideQuestionStreamParams): Promise<void> {
+  let accumulated = '';
+  const channel = new Channel<PipelineStepUpdate>();
+  channel.onmessage = (update: PipelineStepUpdate) => {
+    if (!p.isSessionActive() || !update.streamDelta) return;
+    accumulated += update.streamDelta;
+    p.onUpdateReply(accumulated);
+  };
+
+  try {
+    await invoke<string>('cmd_pipeline_start', {
+      sessionId: p.sessionId,
+      userPrompt: formatPromptWithAttachments(p.userPrompt, p.attachments),
+      contextFiles: p.attachments.map((a) => a.path),
+      isPairMode: false,
+      projectPath: p.projectPath || undefined,
+      chatMode: 'chat',
+      history: p.history,
+      channel,
+    });
+    if (!p.isSessionActive()) return;
+    if (!accumulated.trim()) {
+      p.onUpdateReply(
+        '⚠️ Локальная модель не вернула ответ. Проверьте, запущен ли llama-server в настройках моделей.',
+      );
+    }
+  } catch (err) {
+    if (!p.isSessionActive()) return;
+    const reason = err instanceof Error ? err.message : String(err);
+    p.onUpdateReply(
+      `⚠️ **Не удалось получить ответ от локальной модели (llama-server недоступен).**\n\nПричина: \`${reason}\`\n\nПроверьте статус активной модели в разделе настроек.`,
+    );
+  } finally {
+    if (p.isSessionActive()) {
+      p.onFinish();
+    }
+  }
+}
+
 export const SideQuestionPane: React.FC<SideQuestionPaneProps> = ({
   tabId,
   initialQuote,
@@ -55,6 +148,7 @@ export const SideQuestionPane: React.FC<SideQuestionPaneProps> = ({
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<InlineQuoteCanvasHandle>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
 
   const activeModel = useModelRegistryStore((state) => state.activeModel);
   const modelDisplayName = activeModel?.modelName || 'Qwen2.5-Coder-7B-Instruct (Q4_K_M)';
@@ -77,9 +171,20 @@ export const SideQuestionPane: React.FC<SideQuestionPaneProps> = ({
   }, [initialQuote]);
 
   useEffect(() => {
+    if (messages.length === 0) return;
     if (typeof bottomRef.current?.scrollIntoView === 'function') {
       bottomRef.current.scrollIntoView({ behavior: 'smooth' });
     }
+  }, [messages]);
+
+  useEffect(() => {
+    return () => {
+      if (activeSessionIdRef.current) {
+        const sid = activeSessionIdRef.current;
+        activeSessionIdRef.current = null;
+        void Promise.resolve(invoke('cmd_pipeline_abort', { sessionId: sid })).catch(() => {});
+      }
+    };
   }, []);
 
   const addAttachment = (item: ContextAttachment) => {
@@ -180,33 +285,19 @@ export const SideQuestionPane: React.FC<SideQuestionPaneProps> = ({
   };
 
   const handleSend = async (serializedPrompt?: string) => {
-    let userContent = inputText.trim();
-    let userQuoteSnippet: string | undefined = undefined;
-    let finalPrompt = '';
-
     const canvasPrompt = canvasRef.current?.getSerializedPrompt();
-    if (activeQuote) {
-      userQuoteSnippet = activeQuote;
-      const plainUserText = (inputText.trim() || canvasPrompt || '')
-        .replace(/>\s*\[Цитата:.*?\]/g, '')
-        .trim();
-      if (plainUserText) {
-        userContent = `${plainUserText}\n\n> [Цитата]: "${activeQuote}"`;
-      } else {
-        userContent = `> [Цитата]: "${activeQuote}"`;
-      }
-      finalPrompt = `[Контекст из цитаты]: "${activeQuote}"\n[Вопрос пользователя]: ${userContent}`;
-    } else if (serializedPrompt || canvasPrompt) {
-      finalPrompt = serializedPrompt || canvasPrompt || '';
-      userContent = finalPrompt;
-    } else {
-      finalPrompt = userContent;
-    }
-
-    if (!userContent && attachedContext.length === 0 && !activeQuote) return;
-    if (isGenerating) return;
+    const { userContent, userQuoteSnippet, finalPrompt } = buildSideQuestionPrompts(
+      inputText,
+      activeQuote,
+      serializedPrompt,
+      canvasPrompt,
+    );
+    if ((!userContent && attachedContext.length === 0 && !activeQuote) || isGenerating) return;
 
     const currentAttachments = [...attachedContext];
+    const history: ChatHistoryMessage[] = messages
+      .slice(-12)
+      .map((m) => ({ role: m.role, content: m.content }));
     const userMsg: SideQuestionMessage = {
       id: `sq-user-${Date.now()}`,
       role: 'user',
@@ -219,52 +310,29 @@ export const SideQuestionPane: React.FC<SideQuestionPaneProps> = ({
     setMessages((prev) => [...prev, userMsg]);
     canvasRef.current?.clear();
     setInputText('');
-    const sentQuote = activeQuote;
     setActiveQuote(undefined);
     setAttachedContext([]);
     setShowAddContextMenu(false);
     setIsGenerating(true);
 
-    try {
-      if (currentAttachments.length > 0) {
-        const attachmentsSummary = currentAttachments
-          .map((a) => `${a.type === 'folder' ? '📁 Папка' : '📎 Файл'}: ${a.name} (${a.path})`)
-          .join('\n');
-        finalPrompt = `[Прикрепленный контекст]:\n${attachmentsSummary}\n\n${finalPrompt}`;
-      }
+    const sideSessionId = `side-question-${tabId}-${Date.now()}`;
+    const assistantMsgId = `sq-agent-${Date.now()}`;
+    activeSessionIdRef.current = sideSessionId;
 
-      let answer = '';
-      try {
-        const res = await invoke<{ text?: string; content?: string }>('cmd_inference_generate', {
-          request: {
-            prompt: finalPrompt,
-            maxTokens: 512,
-            temperature: 0.3,
-          },
-        });
-        answer = res.text || res.content || '';
-      } catch {
-        // Safe offline simulated assistant response
-        answer = `**Ответ Side Question Ассистента**:\n\nПо поводу вашего вопроса:\n> ${userContent || 'Изучение контекста'}\n\n${
-          sentQuote ? `С учетом цитируемого фрагмента:\n\`\`\`text\n${sentQuote}\n\`\`\`\n\n` : ''
-        }${
-          currentAttachments.length > 0
-            ? `С учетом прикрепленных файлов (${currentAttachments.map((a) => a.name).join(', ')}):\nКонтекст успешно подгружен в изолированное пространство.\n\n`
-            : ''
-        }Данная проверка подтверждает выполнение критериев Road Map 3.0. Все зависимости изолированы в пределах локального контура (100% Offline-First).`;
-      }
-
-      const assistantMsg: SideQuestionMessage = {
-        id: `sq-agent-${Date.now()}`,
-        role: 'assistant',
-        content: answer,
-        timestamp: Date.now(),
-      };
-
-      setMessages((prev) => [...prev, assistantMsg]);
-    } finally {
-      setIsGenerating(false);
-    }
+    await runSideQuestionStream({
+      sessionId: sideSessionId,
+      userPrompt: finalPrompt,
+      attachments: currentAttachments,
+      projectPath,
+      history,
+      isSessionActive: () => activeSessionIdRef.current === sideSessionId,
+      onUpdateReply: (content) =>
+        setMessages((prev) => upsertAssistantMessage(prev, assistantMsgId, content)),
+      onFinish: () => {
+        activeSessionIdRef.current = null;
+        setIsGenerating(false);
+      },
+    });
   };
 
   const isSendDisabled =

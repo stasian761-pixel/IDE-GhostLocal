@@ -194,6 +194,7 @@ pub struct ModelHotSwapDispatcher {
     supervisor: Arc<LlamaSidecarSupervisor>,
     db_manager: Arc<DatabaseManager>,
     active_model_id: Arc<Mutex<Option<String>>>,
+    swap_lock: Mutex<()>,
 }
 
 impl ModelHotSwapDispatcher {
@@ -203,6 +204,7 @@ impl ModelHotSwapDispatcher {
             supervisor,
             db_manager,
             active_model_id: Arc::new(Mutex::new(None)),
+            swap_lock: Mutex::new(()),
         }
     }
 
@@ -477,6 +479,7 @@ impl ModelHotSwapDispatcher {
     where
         F: Fn(SwapStepEvent) + Send + Sync + 'static,
     {
+        let _guard = self.swap_lock.lock().await;
         let start = Instant::now();
         info!("[Hot-Swap] Initiating hot-swap for model: {target_model_id}");
 
@@ -689,7 +692,7 @@ impl ModelHotSwapDispatcher {
             host: "127.0.0.1".into(),
             port: 11434,
             n_gpu_layers: safe_gpu_layers,
-            ctx_size: target.context_length.clamp(4096, 8192),
+            ctx_size: target.context_length.clamp(4096, 12288),
             batch_size: 512,
             threads: 10,
             cache_type_k: "q8_0".into(),
@@ -877,10 +880,56 @@ impl ModelHotSwapDispatcher {
         }
         Ok(configs)
     }
+
+    /// Applies updated LoRA adapter scales live via `POST /lora-adapters` without restarting
+    /// the loaded 5–9 GB GGUF model, when `model_id` is currently running with the same
+    /// active LoRA adapter set. Returns `Ok(false)` gracefully if the server is not running
+    /// or a full hot-swap is required (e.g. adapter set changed).
+    pub async fn apply_live_lora_scales_if_running(&self, model_id: &str) -> Result<bool, String> {
+        if !self.supervisor.is_running() {
+            return Ok(false);
+        }
+
+        let is_target_active = match self.get_active_model_id().await {
+            Some(ref active_id) => active_id == model_id,
+            None => self
+                .list_models()
+                .ok()
+                .and_then(|models| models.into_iter().find(|m| m.id == model_id && m.is_active))
+                .is_some(),
+        };
+        if !is_target_active {
+            return Ok(false);
+        }
+
+        let active_loras = self.load_active_lora_configs(model_id)?;
+        let current_cfg = self.supervisor.get_config().await;
+        let same_adapter_set = !active_loras.is_empty()
+            && active_loras.len() == current_cfg.lora_adapters.len()
+            && active_loras
+                .iter()
+                .zip(current_cfg.lora_adapters.iter())
+                .all(|(a, b)| a.path == b.path);
+
+        if !same_adapter_set {
+            return Ok(false);
+        }
+
+        self.supervisor
+            .apply_live_lora_scales(&active_loras)
+            .await?;
+        Ok(true)
+    }
 }
 
 /// Baseline VRAM reserve (MB) for KV-cache (q8_0), Vulkan scratch buffers, and Windows DWM on RX 580 8GB.
 pub const RX580_BASE_VRAM_RESERVE_MB: u64 = 1900;
+
+/// Pure testable VRAM overhead estimator for a single LoRA adapter (`ceil(size * 1.5) + 150`, min 256 MB).
+pub fn estimate_single_lora_vram_overhead_mb(file_size_mb: u64) -> u64 {
+    let scaled = ((file_size_mb as f64) * 1.5).ceil() as u64;
+    scaled.saturating_add(150).max(256)
+}
 
 /// Estimates extra VRAM overhead (MB) for active LoRA adapters (weights + Vulkan runtime buffers).
 pub fn estimate_lora_vram_overhead_mb(lora_adapters: &[LoraAdapterConfig]) -> u64 {
@@ -891,7 +940,7 @@ pub fn estimate_lora_vram_overhead_mb(lora_adapters: &[LoraAdapterConfig]) -> u6
                 .ok()
                 .map(|meta| meta.len() / (1024 * 1024))
                 .unwrap_or(0);
-            (file_mb.saturating_mul(4).saturating_add(350)).max(450)
+            estimate_single_lora_vram_overhead_mb(file_mb)
         })
         .sum()
 }
@@ -1184,6 +1233,132 @@ mod tests {
                 scale: 0.5,
             },
         ];
-        assert_eq!(estimate_lora_vram_overhead_mb(&adapters), 900);
+        assert_eq!(estimate_lora_vram_overhead_mb(&[]), 0);
+        assert_eq!(estimate_lora_vram_overhead_mb(&adapters), 512);
+        assert_eq!(estimate_single_lora_vram_overhead_mb(0), 256);
+        assert_eq!(estimate_single_lora_vram_overhead_mb(150), 375);
+        assert_eq!(estimate_single_lora_vram_overhead_mb(200), 450);
+    }
+
+    #[test]
+    fn test_build_sidecar_config_clamps_ctx_size_up_to_12288() {
+        let mut model = make_model("qwen-16k", "models/missing.gguf", true, false);
+        model.context_length = 16384;
+        let cfg_16k = ModelHotSwapDispatcher::build_sidecar_config(&model, Vec::new());
+        assert_eq!(cfg_16k.ctx_size, 12288);
+
+        model.context_length = 10240;
+        let cfg_10k = ModelHotSwapDispatcher::build_sidecar_config(&model, Vec::new());
+        assert_eq!(cfg_10k.ctx_size, 10240);
+
+        model.context_length = 2048;
+        let cfg_2k = ModelHotSwapDispatcher::build_sidecar_config(&model, Vec::new());
+        assert_eq!(cfg_2k.ctx_size, 4096);
+    }
+
+    #[tokio::test]
+    async fn test_apply_live_lora_scales_graceful_fallback_when_not_running() {
+        let db_dir = tempdir().expect("db tempdir");
+        let db = Arc::new(DatabaseManager::init(db_dir.path().to_path_buf()).expect("db init"));
+        let supervisor = Arc::new(
+            LlamaSidecarSupervisor::new(LlamaServerConfig::default(), None)
+                .expect("supervisor init"),
+        );
+        let dispatcher = ModelHotSwapDispatcher::new(supervisor, db);
+
+        let applied = dispatcher
+            .apply_live_lora_scales_if_running("qwen2.5-coder-7b")
+            .await
+            .expect("must not error when server is stopped");
+        assert!(!applied);
+    }
+
+    #[tokio::test]
+    async fn test_apply_live_lora_scales_if_running_live_and_adapter_set_mismatch() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let db_dir = tempdir().expect("db tempdir");
+        let lora_dir = tempdir().expect("lora tempdir");
+        let db = Arc::new(DatabaseManager::init(db_dir.path().to_path_buf()).expect("db init"));
+
+        let lora1_path = create_test_file(lora_dir.path(), "a.gguf", b"GGUF\x03\x00\x00\x00");
+        let lora2_path = create_test_file(lora_dir.path(), "b.gguf", b"GGUF\x03\x00\x00\x00");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let cfg = LlamaServerConfig {
+            port,
+            lora_adapters: vec![LoraAdapterConfig {
+                path: lora1_path.clone(),
+                scale: 0.6,
+            }],
+            ..Default::default()
+        };
+        let supervisor = Arc::new(LlamaSidecarSupervisor::new(cfg, None).expect("supervisor init"));
+        supervisor.set_running_for_test(true);
+
+        let dispatcher = ModelHotSwapDispatcher::new(supervisor.clone(), db);
+        let a1 = dispatcher
+            .attach_lora_adapter("qwen2.5-coder-7b", None, &lora1_path, 0.9)
+            .expect("attach lora1");
+
+        // 1. Running model with matching adapter set applies updated scale live -> Ok(true)
+        let applied_live = dispatcher
+            .apply_live_lora_scales_if_running("qwen2.5-coder-7b")
+            .await
+            .expect("live update must succeed");
+        assert!(applied_live);
+        server.await.expect("server join");
+
+        let updated_cfg = supervisor.get_config().await;
+        assert!((updated_cfg.lora_adapters[0].scale - 0.9).abs() < 1e-6);
+
+        // 2. Attaching a second adapter changes the adapter set -> same_adapter_set == false -> Ok(false)
+        let _a2 = dispatcher
+            .attach_lora_adapter("qwen2.5-coder-7b", None, &lora2_path, 0.5)
+            .expect("attach lora2");
+        let applied_mismatch = dispatcher
+            .apply_live_lora_scales_if_running("qwen2.5-coder-7b")
+            .await
+            .expect("mismatch must return Ok(false)");
+        assert!(
+            !applied_mismatch,
+            "Changed adapter set must require full hot-swap (Ok(false))"
+        );
+
+        // Keep `a1` used cleanly
+        assert_eq!(a1.model_id, "qwen2.5-coder-7b");
+    }
+
+    #[tokio::test]
+    async fn test_parallel_hot_swap_calls_are_serialized_safely() {
+        let db_dir = tempdir().expect("db tempdir");
+        let db = Arc::new(DatabaseManager::init(db_dir.path().to_path_buf()).expect("db init"));
+        let supervisor = Arc::new(
+            LlamaSidecarSupervisor::new(LlamaServerConfig::default(), None)
+                .expect("supervisor init"),
+        );
+        let dispatcher = Arc::new(ModelHotSwapDispatcher::new(supervisor, db));
+
+        let d1 = Arc::clone(&dispatcher);
+        let d2 = Arc::clone(&dispatcher);
+        let (r1, r2) = tokio::join!(
+            d1.execute_hot_swap("qwen2.5-coder-7b", |_| {}),
+            d2.execute_hot_swap("qwen2.5-coder-14b", |_| {}),
+        );
+        assert!(r1.is_ok(), "first swap failed: {r1:?}");
+        assert!(r2.is_ok(), "second swap failed: {r2:?}");
+        let models = dispatcher.list_models().expect("list models");
+        let active_count = models.iter().filter(|m| m.is_active).count();
+        assert_eq!(active_count, 1, "exactly one model must remain active");
     }
 }

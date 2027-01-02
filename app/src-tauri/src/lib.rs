@@ -166,7 +166,10 @@ use commands::terminal::{
     cmd_pty_kill, cmd_pty_resize, cmd_pty_spawn, cmd_pty_write, cmd_terminal_close,
     cmd_terminal_get_active, cmd_terminal_resize, cmd_terminal_spawn, cmd_terminal_write,
 };
-use commands::user_memory::{cmd_user_memory_delete, cmd_user_memory_list, cmd_user_memory_save};
+use commands::user_memory::{
+    cmd_ingest_external_critic_report, cmd_user_memory_delete, cmd_user_memory_list,
+    cmd_user_memory_save,
+};
 use commands::vram::{
     cmd_calculate_vram_fit, cmd_get_model_presets, cmd_save_model_inference_profile,
 };
@@ -385,6 +388,7 @@ pub fn run() {
             cmd_user_memory_list,
             cmd_user_memory_save,
             cmd_user_memory_delete,
+            cmd_ingest_external_critic_report,
             cmd_checkpoint_create,
             cmd_checkpoint_list,
             cmd_checkpoint_get_details,

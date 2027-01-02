@@ -117,11 +117,16 @@ export const useCustomizationsStore = create<CustomizationsState>((set, get) => 
   findSkillByCommand: (command: string) => {
     const { registry } = get();
     if (!registry) return undefined;
-    const cleanCmd = command.startsWith('/') ? command : `/${command}`;
-    return registry.skills_and_rules.find(
-      (item) =>
-        item.command.toLowerCase() === cleanCmd.toLowerCase() ||
-        item.name.toLowerCase() === command.toLowerCase(),
+    const normalizedName = command.replace(/^\//, '').toLowerCase();
+    const cleanCmd = `/${normalizedName}`;
+    const matchesCommand = (item: CustomizationItem): boolean =>
+      item.command.toLowerCase() === cleanCmd || item.name.toLowerCase() === normalizedName;
+
+    const fromSkills = registry.skills_and_rules.find(
+      (item) => item.kind === 'skill' && matchesCommand(item),
     );
+    if (fromSkills) return fromSkills;
+
+    return registry.custom_agents.find(matchesCommand);
   },
 }));

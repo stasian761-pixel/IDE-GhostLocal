@@ -200,6 +200,46 @@ export const ChatInputArea: React.FC = () => {
     }, 10);
   };
 
+  const handleCanvasKeyDownIntercept = (e: React.KeyboardEvent<HTMLDivElement>): boolean => {
+    if (!showSlashMenu) return false;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setShowSlashMenu(false);
+      return true;
+    }
+    if (filteredSkills.length === 0) return false;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSelectedSlashIndex((prev) => (prev + 1) % filteredSkills.length);
+      return true;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSelectedSlashIndex((prev) => (prev - 1 + filteredSkills.length) % filteredSkills.length);
+      return true;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const target = filteredSkills[selectedSlashIndex] ?? filteredSkills[0];
+      if (target) {
+        handleSelectSlash(target);
+      }
+      return true;
+    }
+    return false;
+  };
+
+  const handleModelSelect = (modelId: string) => {
+    setShowModelMenu(false);
+    if (isLoading) {
+      void Promise.resolve(abortPipeline()).finally(() => {
+        switchModel(modelId);
+      });
+    } else {
+      switchModel(modelId);
+    }
+  };
+
   const buildFullPrompt = (): string => {
     const trimmed = inputText.trim();
     if (quotesToRender.length === 0) return trimmed;
@@ -593,6 +633,7 @@ export const ChatInputArea: React.FC = () => {
               setShowSlashMenu(false);
               setShowMentionsMenu(false);
             }}
+            onKeyDownIntercept={handleCanvasKeyDownIntercept}
           />
         </div>
 
@@ -679,10 +720,7 @@ export const ChatInputArea: React.FC = () => {
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => {
-                        switchModel(m.id);
-                        setShowModelMenu(false);
-                      }}
+                      onClick={() => handleModelSelect(m.id)}
                       className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
                         m.id === activeModel?.id
                           ? 'bg-[#1E293B] text-[#5BF0B8] font-medium'

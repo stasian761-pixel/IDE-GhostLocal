@@ -8,6 +8,7 @@ import type {
   PipelineStepUpdate,
   TestExecutionReport,
 } from '../core/ipc/types';
+import { useCustomizationsStore } from './customizationsStore';
 import { useDiffViewerStore } from './diffViewerStore';
 import { useWorkspaceStore } from './workspaceStore';
 
@@ -217,290 +218,35 @@ function generateId(): string {
   return `msg-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
 }
 
-function slugify(text: string): string {
-  const ruMap: Record<string, string> = {
-    а: 'a',
-    б: 'b',
-    в: 'v',
-    г: 'g',
-    д: 'd',
-    е: 'e',
-    ё: 'e',
-    ж: 'zh',
-    з: 'z',
-    и: 'i',
-    й: 'y',
-    к: 'k',
-    л: 'l',
-    м: 'm',
-    н: 'n',
-    о: 'o',
-    п: 'p',
-    р: 'r',
-    с: 's',
-    т: 't',
-    у: 'u',
-    ф: 'f',
-    х: 'kh',
-    ц: 'ts',
-    ч: 'ch',
-    ш: 'sh',
-    щ: 'shch',
-    ъ: '',
-    ы: 'y',
-    ь: '',
-    э: 'e',
-    ю: 'yu',
-    я: 'ya',
-  };
-  const clean = text
-    .toLowerCase()
-    .replace(/^(?:для|по|про|о|об|к|в|на|с|со|от|до|из|без|при)\s+/i, '')
-    .trim();
+function normalizeSlashCommandPrompt(trimmed: string, finalPrompt: string): string {
+  const slashCmdMatch = /^\/([a-zA-Z0-9_\-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!slashCmdMatch) return finalPrompt;
 
-  // Keyword-based professional slug mapping
-  if (/стек|архитектур|технолог/i.test(clean)) return 'stack-selector';
-  if (/тест|тестирован|vitest/i.test(clean)) return 'test-automator';
-  if (/ревью|review|аудит кода/i.test(clean)) return 'code-reviewer';
-  if (/баз[аы]|данны|sqlite|миграц/i.test(clean)) return 'db-architect';
-  if (/документ|doc|справк/i.test(clean)) return 'doc-navigator';
-  if (/перфоманс|производител|профил/i.test(clean)) return 'perf-analyzer';
-  if (/отлад|debugger|dap/i.test(clean)) return 'dap-debugger';
-
-  const translit = clean
-    .split('')
-    .map((c) => ruMap[c] ?? c)
-    .join('');
-  return (
-    translit
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .split('-')
-      .filter(
-        (w) =>
-          ![
-            'dlya',
-            'po',
-            'pro',
-            'o',
-            'ob',
-            'k',
-            'v',
-            'na',
-            's',
-            'so',
-            'ot',
-            'do',
-            'iz',
-            'bez',
-            'pri',
-          ].includes(w),
-      )
-      .slice(0, 3)
-      .join('-') || 'custom-skill'
-  );
-}
-
-function generateSkillInstructions(
-  rawIntent: string,
-  slug: string,
-): {
-  description: string;
-  instructions: string;
-} {
-  const cleanIntent = rawIntent.replace(/^(?:для|по|про)\s+/i, '').trim();
-  const lower = rawIntent.toLowerCase();
-
-  // 1. Stack Selection / Architecture
-  if (/стек|архитектур|технолог/i.test(lower)) {
-    return {
-      description:
-        'Анализ требований, выбор и валидация архитектурного стека с учетом NFR и Road Map 3.0',
-      instructions: `## 1. Назначение и ценность навыка
-
-Навык регламентирует подбор и аудит технологического стека под задачи проекта по стандартам Road Map 3.0. Предотвращает включение облачно-зависимых решений, разрастание бандла и гарантирует 100% Offline-First совместимость с аппаратным бюджетом (VRAM <= 7500 МБ, RAM <= 450 МБ).
-
-## 2. Когда активировать
-- Старт нового проекта или автономного модуля
-- Добавление ключевых библиотек (БД, UI-компоненты, Sidecar)
-- Аудит технологических рисков (Risk-First Spike)
-
-## 3. Входные параметры и контекст (@file)
-- **Целевая платформа:** Desktop (Windows/Linux/macOS), Web, CLI
-- **Аппаратные лимиты:** AMD RX 580 (VRAM <= 7.5 ГБ), Xeon E5 (AVX2, категорический запрет AVX-512)
-- **Проектные документы:** Файлы в docs/Develop/, docs/Features/ и NFR
-
-## 4. Пошаговый протокол для ИИ-агента
-
-### Шаг 1. Анализ ограничений среды и платформы
-1. Проверить 100% Offline-First: полный запрет внешних сетевых вызовов, сокетов кроме 127.0.0.1 и MCP строго через stdio.
-2. Проверить лимиты дистрибутива: NSIS-инсталлятор, portable-режим, холодный стартап < 2.5 с.
-
-### Шаг 2. Выбор компонентов архитектурных слоев
-1. **Frontend & UI Shell:**
-   - TypeScript 5.x + React 19 + Zustand v5 (Zero-Bloat, строгая типизация, запрет any).
-   - Monaco Editor Core (Zero-Leak утилизация моделей) + xterm.js WebGL (с Canvas fallback).
-   - Дизайн-система: палитра OKLCH «Bright & Balanced Dark», запрет чистого #000000.
-2. **Системное ядро и безопасность:**
-   - Rust 1.82+ и Tauri v2 IPC (типизированные CamelCase DTO, Path Traversal Guard).
-   - Win32 JobObject для изоляции процессов-сайдкаров (llama-server).
-   - Атомарная запись через tempfile и MoveFileExW.
-3. **Хранилище данных и векторная память:**
-   - SQLite с PRAGMA WAL, Soft Delete, финансовые микродоллары \`cost_micros INTEGER\`.
-   - Локальный KNN-поиск через нативное расширение sqlite-vec.
-4. **Локальный AI-инференс:**
-   - llama-server sidecar (Vulkan / ROCm / CPU).
-   - Эмбеддинги nomic-embed strictly на CPU Xeon (0 МБ VRAM).
-
-### Шаг 3. Фильтр сложности ТРИЗ и Zero-Bloat
-Перед добавлением любой зависимости ответить на 4 вопроса:
-1. Какую измеримую сложность она устраняет?
-2. Какой новый failure mode создает?
-3. Как изолируется и тестируется в Vitest / Cargo?
-4. Как удаляется или заменяется при отказе?
-
-### Шаг 4. Оформление Architectural Decision Record (ADR)
-1. Создать ADR в docs/Develop/Stack/ с матрицей компромиссов.
-2. Зафиксировать точные версии зависимостей lock-файлами.
-3. Провести Risk-First Technical Spike перед боевой разработкой.
-
-## 5. Критерии приёмки (Acceptance Criteria)
-- [ ] Стек на 100% автономен и не требует внешнего сетевого подключения.
-- [ ] Согласованы аппаратные бюджеты (GPU VRAM, CPU AVX2, RAM).
-- [ ] Оформлен ADR и утвержден пользователем без молчаливых допущений.`,
-    };
+  const commandName = slashCmdMatch[1];
+  const existingSkill = useCustomizationsStore.getState().findSkillByCommand(commandName);
+  if (!existingSkill) {
+    // Unknown slash tokens (e.g. "/api упал", "/health возвращает 500") pass straight through to Rust/LLM.
+    return finalPrompt;
   }
-
-  // 2. Testing / QA
-  if (/тест|тестирован|vitest/i.test(lower)) {
-    return {
-      description:
-        'Автоматизированное тестирование, покрытие логики и мутационный аудит (Zero Untested Code)',
-      instructions: `## 1. Назначение и ценность навыка
-
-Гарантирует соблюдение норматива «Ни строчки кода без тестов». Предотвращает появление фиктивных тестов и регрессий в кодовой базе.
-
-## 2. Когда активировать
-- Написание нового функционала или калькуляторов
-- Рефакторинг существующих сторов и DAL-сервисов
-- Подготовка к сдаче задачи ревьюеру
-
-## 3. Входные параметры и контекст (@file)
-- Исходные файлы логики и компонентов
-- Существующие тестовые файлы (*.test.ts, *.test.tsx)
-
-## 4. Пошаговый протокол для ИИ-агента
-1. **Анализ состояний:** Сформировать матрицу UI-состояний (idle, loading, error, success, empty).
-2. **Unit-тесты:** Покрыть 100% веток бизнес-логики и сторов Zustand.
-3. **RTL-тесты:** Проверить компонентные сценарии взаимодействия пользователя.
-4. **Интеграционные тесты Rust:** Проверить DAL SQLite в tempdir.
-5. **Мутационный аудит:** Проверить устойчивость ассертов к инверсии условий.
-
-## 5. Критерии приёмки (Acceptance Criteria)
-- [ ] Все тесты в Vitest и Cargo зеленые (0 ошибок).
-- [ ] Отсутствуют фиктивные ассерты (Zero Fake Tests).`,
-    };
+  const normalizedCmd = existingSkill.command.startsWith('/')
+    ? existingSkill.command
+    : `/${existingSkill.name}`;
+  if (normalizedCmd !== `/${commandName}`) {
+    return finalPrompt.replace(`/${commandName}`, normalizedCmd);
   }
-
-  // 3. Code Review
-  if (/ревью|review|аудит кода/i.test(lower)) {
-    return {
-      description: 'Независимый аудит качества кода, цикломатической сложности и правил 01–14',
-      instructions: `## 1. Назначение и ценность навыка
-
-Обеспечивает независимый контроль качества, пресекает дефекты архитектуры, утечки памяти Monaco/xterm и скрытые баги до слияния.
-
-## 2. Пошаговый протокол для ИИ-агента
-1. Проверить отсутствие типа any и unwrap().
-2. Проверить освобождение ресурсов: dispose() для Monaco и xterm, unlisten() для событий Tauri.
-3. Проверить цикломатическую сложность (CC <= 12, длина функций <= 50 строк).
-4. Запустить тестовые наборы Vitest и Cargo test.
-5. Вынести структурированный вердикт REVIEW PASSED или REVIEW FAILED.`,
-    };
-  }
-
-  // 4. Universal / Fallback
-  const titleTopic = cleanIntent.charAt(0).toUpperCase() + cleanIntent.slice(1);
-  return {
-    description: `Регламент и пошаговый протокол для задачи: ${cleanIntent}`,
-    instructions: `## 1. Назначение и ценность навыка
-
-Специализированный навык регламентирует выполнение задачи: **${titleTopic}** в соответствии со стандартами качества LocalGhost IDE и Road Map 3.0.
-
-## 2. Когда активировать
-- При получении пользовательской задачи по направлению: ${cleanIntent}
-- При вызове слэш-команды /${slug}
-
-## 3. Входные параметры и контекст (@file)
-- Текст запроса пользователя и прикрепленные файлы рабочего пространства
-- Нефункциональные требования (NFR) и связанные схемы данных
-
-## 4. Пошаговый протокол для ИИ-агента
-1. **Аудит требований:** Проверить граничные условия, ограничения среды и отсутствие скрытых допущений.
-2. **Проектирование решения:** Сформировать минимальный достаточный план действий без избыточных абстракций.
-3. **Реализация:** Написать чистый код с типизацией и соблюдением принципов DRY и KISS.
-4. **Верификация и тесты:** Написать автотесты, подтверждающие корректность решения.
-5. **Сдача результата:** Предоставить пользователю структурированный отчет и diff изменений.
-
-## 5. Критерии приёмки (Acceptance Criteria)
-- [ ] Задача полностью выполнена без ошибок.
-- [ ] 100% автотестов пройдены успешно.
-- [ ] Результат проверен и зафиксирован в системе.`,
-  };
-}
-
-function parseSkillRequest(prompt: string): {
-  skillName: string;
-  description: string;
-  instructions: string;
-} | null {
-  const match = prompt.match(
-    /^(?:создай|создать|добавь)\s+скилл(?:а|ом)?\s*(?:для\s+|по\s+|:)?\s*([\s\S]+)$/i,
-  );
-  if (!match) return null;
-
-  const raw = match[1].trim();
-  if (!raw) return null;
-
-  let skillName = '';
-  let customInstructions = '';
-
-  if (raw.includes(':')) {
-    const [left, ...rest] = raw.split(':');
-    const right = rest.join(':').trim();
-    const cleanLeft = left.trim();
-
-    if (/^[a-zA-Z0-9_\-]+$/.test(cleanLeft)) {
-      skillName = cleanLeft.toLowerCase();
-    } else {
-      skillName = slugify(cleanLeft);
-    }
-    customInstructions = right;
-  } else {
-    const words = raw.split(/\s+/);
-    if (words.length === 1 && /^[a-zA-Z0-9_\-]+$/.test(words[0])) {
-      skillName = words[0].toLowerCase();
-    } else {
-      skillName = slugify(raw);
-    }
-  }
-
-  skillName = skillName.replace(/^-+|-+$/g, '') || 'custom-skill';
-
-  const { description, instructions } = generateSkillInstructions(raw, skillName);
-
-  const finalInstructions = customInstructions
-    ? `${instructions}\n\n## Дополнительные указания пользователя\n\n${customInstructions}`
-    : instructions;
-
-  return {
-    skillName,
-    description,
-    instructions: finalInstructions,
-  };
+  return finalPrompt;
 }
 
 export const useChatStore = create<ChatState>((set, get) => {
+  const abortActivePipelineIfLoading = () => {
+    const { isLoading, currentSessionId } = get();
+    if (isLoading && currentSessionId) {
+      void Promise.resolve(invoke('cmd_pipeline_abort', { sessionId: currentSessionId })).catch(
+        () => {},
+      );
+    }
+  };
+
   const drainNextQueuedMessage = () => {
     const pending = get().queuedMessages;
     if (pending.length === 0) return;
@@ -583,10 +329,12 @@ export const useChatStore = create<ChatState>((set, get) => {
           (m): m is AgentMessage & { role: 'user' | 'assistant' } =>
             m.role === 'user' || m.role === 'assistant',
         )
-        .slice(-12)
+        .slice(-24)
         .map((m) => ({ role: m.role, content: m.content }));
       const sessionId = get().currentSessionId || generateId();
       const userMsgId = generateId();
+
+      finalPrompt = normalizeSlashCommandPrompt(trimmed, finalPrompt);
 
       const userMessage: AgentMessage = {
         id: userMsgId,
@@ -596,152 +344,6 @@ export const useChatStore = create<ChatState>((set, get) => {
         timestamp: Date.now(),
         attachments: [...effectiveAttachments],
       };
-
-      // Human-First: Intercept explicit project code-rule creation requests
-      // e.g. "Создай правило: делай все кнопки закругленными"
-      // Natural "Запомни ..." phrases pass through to Rust global behavioral memory.
-      const ruleMatch = trimmed.match(/^(?:создай|создать|добавь)\s+правило[:\s]+(.*)$/i);
-
-      if (ruleMatch?.[1]?.trim()) {
-        const ruleText = ruleMatch[1].trim();
-        let ruleTitle = ruleText;
-        if (ruleTitle.length > 45) {
-          ruleTitle = `${ruleTitle.slice(0, 42)}...`;
-        }
-        ruleTitle = ruleTitle.charAt(0).toUpperCase() + ruleTitle.slice(1);
-
-        try {
-          const { useRulesStore } = await import('./rulesStore');
-          const activeProjectId = useWorkspaceStore.getState().projectPath || 'default-project';
-          const created = await useRulesStore.getState().createRule(activeProjectId, {
-            title: ruleTitle,
-            instruction: ruleText,
-            category: 'code_style',
-            priority: 'STRICT',
-            scopeGlob: '**/*',
-            scopeKeywordsJson: [],
-          });
-
-          const confirmMsgId = generateId();
-          const confirmMessage: AgentMessage = {
-            id: confirmMsgId,
-            sessionId,
-            role: 'system',
-            content: `✨ **Я запомнил новое правило:**\n\n📌 **${created?.title || ruleTitle}**\n\n> «${ruleText}»\n\nЯ буду строго следовать этому правилу во всех последующих ответах и задачах. Вы можете в любой момент изменить или отключить его в меню базы знаний (\`Ctrl+Shift+M\`).`,
-            timestamp: Date.now(),
-          };
-
-          set((state) => ({
-            currentSessionId: sessionId,
-            messages: [...state.messages, userMessage, confirmMessage],
-            ...draftResetPatch,
-            pipelineStatus: 'idle',
-            isLoading: false,
-            error: null,
-          }));
-          drainNextQueuedMessage();
-          return;
-        } catch {
-          // Fallback to normal execution if rule creation fails
-        }
-      }
-
-      // Human-First: Intercept natural language skill creation requests
-      // e.g. "Создай скилл для правильного определения стека для разработки" or "Создай скилл orchestrator"
-      const parsedSkill = parseSkillRequest(trimmed);
-
-      if (parsedSkill) {
-        const { skillName, description: desc, instructions } = parsedSkill;
-
-        try {
-          const { useCustomizationsStore } = await import('./customizationsStore');
-          const customizationsStore = useCustomizationsStore.getState();
-          const activeProjectPath = useWorkspaceStore.getState().projectPath || null;
-
-          const saved = await customizationsStore.saveNewSkill(
-            activeProjectPath,
-            skillName,
-            desc,
-            instructions,
-          );
-
-          if (saved) {
-            // Open newly created SKILL.md directly in Monaco Editor
-            try {
-              await useWorkspaceStore.getState().openFile(saved.path);
-            } catch (e) {
-              console.error('Failed to auto-open created skill in Monaco:', e);
-            }
-
-            const fileUrl = `file:///${saved.path.replace(/\\/g, '/')}`;
-            const confirmMsgId = generateId();
-            const confirmMessage: AgentMessage = {
-              id: confirmMsgId,
-              sessionId,
-              role: 'system',
-              content: `✨ **Навык успешно создан и зарегистрирован!**\n\n📌 **Команда вызова:** \`/${skillName}\`  \n📁 **Файл инструкции:** [${saved.path}](${fileUrl})\n\n[📝 Открыть SKILL.md в Monaco Editor](${fileUrl})\n\n### Сводка навыка (Summary)\n- **Назначение:** ${desc}\n- **Входные параметры:** Текст запроса и файлы рабочего пространства (@file)\n- **Ожидаемый результат:** Качественное пошаговое выполнение задачи с тестами\n\nИнструкция открыта в Monaco Editor. Вы можете сразу прочесть или отредактировать её, а также вызывать навык в чате через \`/${skillName}\` с автодополнением по клавише \`/\`.`,
-              timestamp: Date.now(),
-            };
-
-            set((state) => ({
-              currentSessionId: sessionId,
-              messages: [...state.messages, userMessage, confirmMessage],
-              ...draftResetPatch,
-              pipelineStatus: 'idle',
-              isLoading: false,
-              error: null,
-            }));
-            drainNextQueuedMessage();
-            return;
-          }
-        } catch (err) {
-          console.error('Skill creation error:', err);
-        }
-      }
-
-      // Slash command processing: e.g. "/dev-doc-guide сделай фичу"
-      const slashCmdMatch = /^\/([a-zA-Z0-9_\-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
-      if (slashCmdMatch) {
-        const commandName = slashCmdMatch[1];
-        const taskBody = slashCmdMatch[2]?.trim() || '';
-
-        try {
-          const { useCustomizationsStore } = await import('./customizationsStore');
-          const customizationsStore = useCustomizationsStore.getState();
-          const existingSkill = customizationsStore.findSkillByCommand(commandName);
-
-          if (existingSkill) {
-            // Skill exists -> keep user's concise `/command task` prompt; Rust's
-            // `resolve_invoked_customizations` injects the compact compiled skill profile
-            // safely inside the 8K context budget (avoiding 10K+ token overflow).
-            finalPrompt = taskBody ? `/${commandName} ${taskBody}` : `/${commandName}`;
-          } else {
-            // Skill does NOT exist -> Do NOT silently create a dummy skill!
-            // Alert user and suggest /skill-creator or natural language creation
-            const notFoundMsgId = generateId();
-            const notFoundMessage: AgentMessage = {
-              id: notFoundMsgId,
-              sessionId,
-              role: 'system',
-              content: `⚠️ **Команда \`/${commandName}\` не найдена в списке зарегистрированных навыков.**\n\n- Чтобы увидеть список всех доступных навыков и правил, начните ввод со знака \`/\`.\n- Чтобы создать этот навык с полными инструкциями, напишите в чат:  \n  *«Создай скилл ${commandName}: <подробные инструкции>»*,  \n  воспользуйтесь командой \`/skill-creator\` или кнопкой «+ Create» в меню Customizations (\`Ctrl+Shift+M\`).`,
-              timestamp: Date.now(),
-            };
-
-            set((state) => ({
-              currentSessionId: sessionId,
-              messages: [...state.messages, userMessage, notFoundMessage],
-              ...draftResetPatch,
-              pipelineStatus: 'idle',
-              isLoading: false,
-              error: null,
-            }));
-            drainNextQueuedMessage();
-            return;
-          }
-        } catch (e) {
-          console.error('Skill command processing error:', e);
-        }
-      }
 
       const runId = ++activeRunSeq;
 
@@ -876,6 +478,8 @@ export const useChatStore = create<ChatState>((set, get) => {
             },
           ],
         }));
+        get().syncCurrentSession();
+        drainNextQueuedMessage();
       }
     },
 
@@ -967,6 +571,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         activeToolStatus: null,
         toolActivityLog: [],
       });
+      get().syncCurrentSession();
     },
 
     toggleSidebar: () => {
@@ -1191,6 +796,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     createNewSession: (projectPath?: string | null, projectName?: string | null) => {
+      abortActivePipelineIfLoading();
       get().syncCurrentSession();
       const newId = generateId();
       const wsPath = projectPath ?? useWorkspaceStore.getState().projectPath ?? null;
@@ -1233,10 +839,11 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     switchSession: (sessionId: string) => {
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (!target) return;
+      abortActivePipelineIfLoading();
       get().syncCurrentSession();
       const sessions = get().sessions;
-      const target = sessions.find((s) => s.id === sessionId);
-      if (!target) return;
       const nextSessions = target.isUnread
         ? sessions.map((s) => (s.id === sessionId ? { ...s, isUnread: false } : s))
         : sessions;
@@ -1293,6 +900,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     forkSession: (sessionId: string) => {
+      const existingSource = get().sessions.find((s) => s.id === sessionId);
+      if (!existingSource) return null;
+      abortActivePipelineIfLoading();
       get().syncCurrentSession();
       const source = get().sessions.find((s) => s.id === sessionId);
       if (!source) return null;
@@ -1321,6 +931,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     splitSession: (sessionId: string) => {
+      const existingSource = get().sessions.find((s) => s.id === sessionId);
+      if (!existingSource) return null;
+      abortActivePipelineIfLoading();
       get().syncCurrentSession();
       const source = get().sessions.find((s) => s.id === sessionId);
       if (!source) return null;
@@ -1372,6 +985,9 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     deleteSession: (sessionId: string) => {
       const { currentSessionId, sessions } = get();
+      if (currentSessionId === sessionId) {
+        abortActivePipelineIfLoading();
+      }
       const nextSessions = sessions.filter((s) => s.id !== sessionId);
       savePersistedSessions(nextSessions);
       if (currentSessionId === sessionId) {
@@ -1395,6 +1011,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     clearChat: () => {
+      abortActivePipelineIfLoading();
       get().syncCurrentSession();
       activeRunSeq += 1;
       set({

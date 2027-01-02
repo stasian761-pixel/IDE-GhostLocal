@@ -26,65 +26,19 @@ import { saveUserMemory } from '../../core/ipc/userMemory';
 import { useChatStore } from '../../stores/chatStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { MarkdownViewer } from '../customizations/MarkdownViewer';
+import {
+  type ExtractedThinkingResult,
+  extractThinkingAndMainContent,
+  sanitizeToolTagsForDisplay,
+} from './thinkingParser';
+
+export { type ExtractedThinkingResult, extractThinkingAndMainContent, sanitizeToolTagsForDisplay };
 
 interface AgentMessagesFeedProps {
   messages: AgentMessage[];
-}
-
-/**
- * Strips raw internal LLM tool-call XML tags (`<write_file>`, `<create_dir>`, `<delete_file>`,
- * `<read_file>`, `<list_dir>`) — including attribute-form or unclosed streaming tags — so the
- * user never sees raw XML markup or duplicated file bodies in the chat feed.
- */
-export function sanitizeToolTagsForDisplay(raw: string): string {
-  const hasBackendSummary = raw.includes('Выполненные действия в проекте');
-  const formatPlaceholder = (rawPath: string): string => {
-    if (hasBackendSummary) return '';
-    const fileName = rawPath.split(/[/\\]/).pop() || rawPath;
-    return `\n\n📝 *Запись файла \`${fileName}\` в проект...*\n`;
-  };
-
-  let out = raw;
-  // 1. Standard closed `<write_file path="...">...</write_file>`
-  out = out.replace(
-    /<write_file\s+(?:path|file_path|filename)=["']([^"']+)["'][^>]*>[\s\S]*?<\/write_file>/gi,
-    (_m, p: string) => formatPlaceholder(p),
-  );
-  // 2. Self-closing `<write_file path="..." content="..." />`
-  out = out.replace(
-    /<write_file\s+(?:path|file_path|filename)=["']([^"']+)["'][\s\S]*?\/>/gi,
-    (_m, p: string) => formatPlaceholder(p),
-  );
-  // 3. Unclosed streaming or malformed `<write_file path="..." ...` up to backend summary or end
-  out = out.replace(
-    /<write_file\s+(?:path|file_path|filename)=["']([^"']+)["'][\s\S]*?(?=\n---\n\*\*Выполненные действия в проекте|$)/gi,
-    (_m, p: string) => formatPlaceholder(p),
-  );
-  // 4. Surgical `<edit_file path="...">...</edit_file>` (closed or streaming)
-  out = out.replace(
-    /<edit_file\s+(?:path|file_path|filename)=["']([^"']+)["'][^>]*>[\s\S]*?(?:<\/edit_file>|(?=\n---\n\*\*Выполненные действия в проекте)|$)/gi,
-    (_m, p: string) => formatPlaceholder(p),
-  );
-  // 5. Skill registration `<create_skill name="...">...</create_skill>` (closed or streaming)
-  out = out.replace(
-    /<create_skill\s+[^>]*name=["']([^"']+)["'][^>]*>[\s\S]*?(?:<\/create_skill>|(?=\n---\n\*\*Выполненные действия в проекте)|$)/gi,
-    (_m, n: string) => (hasBackendSummary ? '' : `\n\n✨ *Создаю скилл \`/${n}\`...*\n`),
-  );
-  // 5b. Autonomous memory tags `<remember .../>` (strip self-closing first!) and `<remember ...>...</remember>`
-  // Attribute-safe group handles `>` inside quoted attribute values (e.g. `rule="Code -> Test -> Docs"`).
-  out = out.replace(/<remember\s+(?:"[^"]*"|'[^']*'|[^>"'])*?\/>/gi, '');
-  out = out.replace(
-    /<remember\s+(?:"[^"]*"|'[^']*'|[^>"'/]|\/+[^>"'/])*>[\s\S]*?<\/remember>/gi,
-    '',
-  );
-  out = out.replace(/<remember\s+(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '');
-  // 6. Other internal tool tags
-  out = out.replace(
-    /<(?:create_dir|delete_file|delete_dir|remove_file|remove_dir|move_file|rename_file|read_file|read_file_lines|grep_search|list_dir|ssh_exec|web_search|web_fetch|run_command)\s+[^>]*\/?>/gi,
-    '',
-  );
-
-  return out.replace(/\n{3,}/g, '\n\n').trim();
+  scrollToMessageId?: string | null;
+  scrollNonce?: number;
+  onActiveCheckpointChange?: (msgId: string | null) => void;
 }
 
 /**
@@ -175,7 +129,12 @@ function formatExactClock(ts: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }) => {
+export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({
+  messages,
+  scrollToMessageId = null,
+  scrollNonce = 0,
+  onActiveCheckpointChange,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const openDiffForLastPassedRun = useChatStore((state) => state.openDiffForLastPassedRun);
@@ -190,8 +149,6 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [savedMemoryMsgIds, setSavedMemoryMsgIds] = useState<Record<string, boolean>>({});
   const [savingMemoryMsgId, setSavingMemoryMsgId] = useState<string | null>(null);
-  const [hoveredCheckpointIdx, setHoveredCheckpointIdx] = useState<number | null>(null);
-  const [activeCheckpointId, setActiveCheckpointId] = useState<string | null>(null);
   // Track open/collapsed state for "Worked for Xs" sections
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
   // Track open/collapsed state for assistant <think> reasoning spoilers (collapsed by default)
@@ -428,11 +385,17 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
     [messages, savedMemoryMsgIds, savingMemoryMsgId],
   );
 
-  const scrollToCheckpoint = useCallback((msgId: string) => {
-    setActiveCheckpointId(msgId);
-    const el = containerRef.current?.querySelector<HTMLElement>(`[data-checkpoint-id="${msgId}"]`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, []);
+  useEffect(() => {
+    if (!scrollToMessageId || scrollNonce < 0) return;
+    autoFollowRef.current = false;
+    const el = containerRef.current?.querySelector<HTMLElement>(
+      `[data-checkpoint-id="${scrollToMessageId}"]`,
+    );
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    onActiveCheckpointChange?.(scrollToMessageId);
+  }, [scrollToMessageId, scrollNonce, onActiveCheckpointChange]);
 
   if (messages.length === 0 && !isLoading && pipelineStatus !== 'coder_generating') {
     return (
@@ -510,83 +473,8 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
     );
   };
 
-  // Build Antigravity-style user turn checkpoints (each user message + paired assistant summary)
-  const checkpoints = messages
-    .map((m, idx) => ({ msg: m, idx }))
-    .filter((entry) => entry.msg.role === 'user')
-    .map((entry, cpIndex) => {
-      const nextAssistant = messages
-        .slice(entry.idx + 1)
-        .find((m) => m.role === 'assistant' || m.role === 'coder');
-      const rawReply = nextAssistant ? sanitizeToolTagsForDisplay(nextAssistant.content) : '';
-      const replyPreview = rawReply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-      return {
-        id: entry.msg.id,
-        stepNumber: cpIndex + 1,
-        prompt: entry.msg.content,
-        replyPreview: replyPreview.slice(0, 140),
-        timestamp: entry.msg.timestamp,
-      };
-    });
-
   return (
     <div className="flex flex-1 min-h-0">
-      {/* Antigravity-style Floating Left-Edge Checkpoint Minimap Rail (no border, docked to canvas left edge) */}
-      {checkpoints.length > 0 && (
-        <nav
-          aria-label="Навигация по контрольным точкам диалога"
-          className="absolute left-2.5 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center justify-center gap-1.5 py-2 select-none"
-        >
-          {checkpoints.map((cp, i) => {
-            const isActive =
-              activeCheckpointId === cp.id || (!activeCheckpointId && i === checkpoints.length - 1);
-            const isOlderCompact = checkpoints.length > 8 && i < checkpoints.length - 8;
-            return (
-              <div
-                key={cp.id}
-                className="relative flex items-center justify-center"
-                onMouseEnter={() => setHoveredCheckpointIdx(i)}
-                onMouseLeave={() => setHoveredCheckpointIdx((prev) => (prev === i ? null : prev))}
-              >
-                <button
-                  type="button"
-                  onClick={() => scrollToCheckpoint(cp.id)}
-                  aria-label={`Перейти к шагу ${cp.stepNumber}: ${cp.prompt.slice(0, 40)}`}
-                  className={`rounded-full transition-all cursor-pointer ${
-                    isActive
-                      ? 'h-2 w-2 bg-[var(--foreground)]/80 shadow-xs scale-110'
-                      : isOlderCompact
-                        ? 'h-2.5 w-1 bg-[var(--muted-foreground)]/30 hover:bg-[var(--foreground)]/60'
-                        : 'h-1.5 w-1.5 bg-[var(--muted-foreground)]/35 hover:bg-[var(--foreground)]/70 hover:scale-125'
-                  }`}
-                />
-                {hoveredCheckpointIdx === i && (
-                  <div
-                    role="tooltip"
-                    className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 z-50 w-64 rounded-xl border border-[var(--border)] bg-[var(--card)]/95 p-3 shadow-xl backdrop-blur-md text-left"
-                  >
-                    <div className="text-xs font-semibold text-[var(--foreground)] line-clamp-2 leading-snug">
-                      {cp.prompt}
-                    </div>
-                    {cp.replyPreview && (
-                      <div className="mt-1.5 text-[11px] text-[var(--muted-foreground)] line-clamp-3 leading-relaxed">
-                        {cp.replyPreview}
-                      </div>
-                    )}
-                    <div className="mt-2 flex items-center justify-between text-[10px] font-mono text-[var(--muted-foreground)]/80 border-t border-[var(--border)]/60 pt-1.5">
-                      <span>
-                        Шаг {cp.stepNumber} из {checkpoints.length}
-                      </span>
-                      <span>{formatExactClock(cp.timestamp)}</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </nav>
-      )}
-
       <div
         ref={containerRef}
         role="feed"
@@ -608,27 +496,23 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
           // Default: expanded if active/latest or has test report/patch
           const isStepExpanded = collapsedTurns[turnKey] ?? true;
 
-          // Extract thinking cleanly: always split on the LAST `</think>` so even if the model
-          // quotes `<think>...</think>` inside its own thoughts (or omits opening `<think>`),
-          // zero internal thinking text or stray `</think>` tags can ever leak into the visible reply!
-          let mainContent = msg.content;
-          let thinkingContent: string | null = null;
-          let isThinkingStreaming = false;
-          const lastCloseIdx = msg.content.lastIndexOf('</think>');
-          const firstOpenIdx = msg.content.indexOf('<think>');
-          if (lastCloseIdx !== -1) {
-            const rawThought = msg.content.slice(0, lastCloseIdx);
-            thinkingContent = rawThought.replace(/<\/?think>/gi, '').trim();
-            mainContent = msg.content.slice(lastCloseIdx + '</think>'.length).trim();
-          } else if (firstOpenIdx !== -1) {
-            isThinkingStreaming = true;
-            thinkingContent = msg.content.slice(firstOpenIdx + '<think>'.length).trim();
-            mainContent = msg.content.slice(0, firstOpenIdx).trim();
-          }
+          const isMessageStreaming = isLoading && index === messages.length - 1;
+          const extracted = isUser
+            ? { mainContent: msg.content, thinkingContent: null, isThinkingStreaming: false }
+            : extractThinkingAndMainContent(msg.content, isMessageStreaming);
+          const thinkingContent = extracted.thinkingContent;
+          const isThinkingStreaming = extracted.isThinkingStreaming;
+          const mainContent = isUser
+            ? extracted.mainContent
+            : sanitizeToolTagsForDisplay(extracted.mainContent);
           const isThinkingOpen = expandedThinking[msg.id] ?? isThinkingStreaming;
-          if (isAssistantOrSystem) {
-            mainContent = sanitizeToolTagsForDisplay(mainContent);
-          }
+          const showEmptyActionFallback =
+            !isUser &&
+            !mainContent &&
+            !isMessageStreaming &&
+            !thinkingContent &&
+            !msg.testReport &&
+            !msg.patchDiff;
 
           // Format duration for "Worked for Xs" (Antigravity reference Screenshots 2 & 3)
           const durationSec = msg.testReport?.executionTimeMs
@@ -734,7 +618,7 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
           return (
             <div key={msg.id} className="flex flex-col items-start w-full group">
               {/* Dedicated Collapsible Thinking Spoiler for Assistant messages */}
-              {isAssistantOrSystem && thinkingContent && (
+              {isAssistantOrSystem && (thinkingContent || isThinkingStreaming) && (
                 <div className="mb-2 w-full" data-testid="agent-thinking-spoiler">
                   <button
                     type="button"
@@ -752,7 +636,7 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
                       <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" />
                     )}
                   </button>
-                  {isThinkingOpen && (
+                  {isThinkingOpen && thinkingContent && (
                     <div
                       data-testid="agent-thinking-content"
                       className="mt-1.5 rounded-lg bg-[#0E141C] border border-[#1E293B] border-l-2 border-l-[#9B77F5]/60 px-3 py-2 text-[11px] text-[#94A3B8] italic whitespace-pre-wrap leading-relaxed"
@@ -863,10 +747,19 @@ export const AgentMessagesFeed: React.FC<AgentMessagesFeedProps> = ({ messages }
 
               {/* Solid text response (Сплошной текст без рамок, Screenshot 2) */}
               <div className="w-full text-xs text-[#E2E8F0] leading-relaxed pt-1">
-                {isAssistantOrSystem ? (
-                  <div className="relative">
-                    <MarkdownViewer content={mainContent} />
-                  </div>
+                {showEmptyActionFallback ? (
+                  <span
+                    data-testid="empty-tool-action-fallback"
+                    className="italic text-[var(--muted-foreground)]"
+                  >
+                    Действие выполнено
+                  </span>
+                ) : isAssistantOrSystem ? (
+                  mainContent ? (
+                    <div className="relative">
+                      <MarkdownViewer content={mainContent} />
+                    </div>
+                  ) : null
                 ) : (
                   /* For coder/reviewer messages that have plain text descriptions */
                   mainContent && (

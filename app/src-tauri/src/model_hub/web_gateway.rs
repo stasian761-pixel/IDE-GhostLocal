@@ -2,8 +2,9 @@ use futures_util::StreamExt;
 use regex::Regex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::net::SocketAddr;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -166,8 +167,93 @@ pub fn get_audit_log(conn: &Connection, limit: u32) -> Result<Vec<NetworkAuditEn
     Ok(entries)
 }
 
-/// Builds a hardened read-only HTTP client pinned to `validated_addr` (DNS rebinding guard)
-/// with a 15s timeout and SSRF-safe redirect policy.
+/// Returns `true` when `next_host` is identical to `original_host` or differs only by a leading `www.`.
+pub fn is_same_or_www_host(original_host: &str, next_host: &str) -> bool {
+    let a = original_host.trim().to_ascii_lowercase();
+    let b = next_host.trim().to_ascii_lowercase();
+    let a_bare = a.strip_prefix("www.").unwrap_or(&a);
+    let b_bare = b.strip_prefix("www.").unwrap_or(&b);
+    !a_bare.is_empty() && a_bare == b_bare
+}
+
+/// DNS resolver enforcing SSRF protection and DNS pinning on every hop,
+/// including `host <-> www.host` redirects.
+#[derive(Clone)]
+struct SsrfValidatedDnsResolver {
+    allowed_root_host: String,
+    pinned_host: String,
+    pinned_addr: SocketAddr,
+}
+
+impl SsrfValidatedDnsResolver {
+    fn new(allowed_host: String, pinned_addr: SocketAddr) -> Self {
+        let lower = allowed_host.trim().to_ascii_lowercase();
+        Self {
+            allowed_root_host: lower.clone(),
+            pinned_host: lower,
+            pinned_addr,
+        }
+    }
+
+    fn check_host_authorization(&self, requested: &str) -> Result<Option<SocketAddr>, String> {
+        if requested == self.pinned_host {
+            return Ok(Some(self.pinned_addr));
+        }
+        if !is_same_or_www_host(&self.allowed_root_host, requested) {
+            return Err(format!(
+                "BLOCKED_BY_AIR_GAPPED_SHIELD: DNS-резолвинг неавторизованного хоста '{requested}'"
+            ));
+        }
+        Ok(None)
+    }
+
+    fn select_validated_addr(
+        &self,
+        requested_host: &str,
+        resolved_addrs: &[SocketAddr],
+    ) -> Result<SocketAddr, String> {
+        let requested = requested_host.trim().to_ascii_lowercase();
+        if let Some(pinned) = self.check_host_authorization(&requested)? {
+            return Ok(pinned);
+        }
+        validate_resolved_addrs(resolved_addrs)
+    }
+}
+
+fn dns_permission_err(msg: String) -> Box<dyn std::error::Error + Send + Sync> {
+    Box::new(io::Error::new(io::ErrorKind::PermissionDenied, msg))
+}
+
+impl reqwest::dns::Resolve for SsrfValidatedDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let requested = name.as_str().trim().to_ascii_lowercase();
+        let resolver = self.clone();
+
+        Box::pin(async move {
+            if let Some(pinned) = resolver
+                .check_host_authorization(&requested)
+                .map_err(dns_permission_err)?
+            {
+                let addrs: reqwest::dns::Addrs = Box::new(std::iter::once(pinned));
+                return Ok(addrs);
+            }
+            let lookup_port = resolver.pinned_addr.port();
+            let resolved: Vec<SocketAddr> =
+                tokio::net::lookup_host((requested.as_str(), lookup_port))
+                    .await
+                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                    .collect();
+            let validated = resolver
+                .select_validated_addr(&requested, &resolved)
+                .map_err(dns_permission_err)?;
+            let addrs: reqwest::dns::Addrs = Box::new(std::iter::once(validated));
+            Ok(addrs)
+        })
+    }
+}
+
+/// Builds a hardened read-only HTTP client with SSRF-validated DNS pinning on every hop
+/// (including `host <-> www.host` redirects), 15s timeout, and bounded redirect policy.
 fn build_readonly_client(
     allowed_host: String,
     validated_addr: SocketAddr,
@@ -179,18 +265,19 @@ fn build_readonly_client(
         }
         let next_url = attempt.url().as_str();
         match is_allowed_web_reader_url(next_url) {
-            Ok(next_host) if next_host.eq_ignore_ascii_case(&redirect_host) => attempt.follow(),
+            Ok(next_host) if is_same_or_www_host(&redirect_host, &next_host) => attempt.follow(),
             Ok(next_host) => attempt.error(format!(
                 "BLOCKED_BY_AIR_GAPPED_SHIELD: редирект на неавторизованный хост '{next_host}'"
             )),
             Err(err) => attempt.error(err),
         }
     });
+    let dns_resolver = Arc::new(SsrfValidatedDnsResolver::new(allowed_host, validated_addr));
 
     reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .redirect(redirect_policy)
-        .resolve(&allowed_host, validated_addr)
+        .dns_resolver(dns_resolver)
         .user_agent("LocalGhost-IDE-ReadOnly-Gateway/1.0")
         .build()
         .map_err(|e| format!("Failed to build read-only HTTP client: {e}"))
@@ -444,11 +531,7 @@ const NEWS_OR_CURRENT_EVENT_MARKERS: &[&str] = &[
     "декабр",
     "январ",
     "феврал",
-    "март",
     "апрел",
-    "май",
-    "июн",
-    "июл",
     "август",
     "сентябр",
     "октябр",
@@ -458,18 +541,35 @@ const NEWS_OR_CURRENT_EVENT_MARKERS: &[&str] = &[
     "latest",
     "today",
     "sentenced",
-    "2026",
 ];
 
+fn is_short_ru_month_or_year_word(word: &str, current_year_str: &str) -> bool {
+    word == current_year_str
+        || matches!(word, "май" | "мая" | "мае" | "маю" | "маем")
+        || word.starts_with("март")
+        || word.starts_with("июн")
+        || word.starts_with("июл")
+}
+
 /// Returns `true` when the query targets news or current events where recency matters.
+/// Short Russian month names (`март`, `май`, `мая`, `мае`, `июн`, `июл`) are checked strictly
+/// on word boundaries so words like `"смартфон"`, `"думай"`, `"прямая"`, `"понимай"` never false-trigger.
 pub fn is_news_or_current_event_query(query: &str) -> bool {
     let lower = query.trim().to_lowercase();
     if lower.is_empty() {
         return false;
     }
-    NEWS_OR_CURRENT_EVENT_MARKERS
+    if NEWS_OR_CURRENT_EVENT_MARKERS
         .iter()
         .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    let current_year_str = chrono::Datelike::year(&chrono::Local::now()).to_string();
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|word| is_short_ru_month_or_year_word(word, &current_year_str))
 }
 
 fn has_explicit_past_year(query: &str, current_year: i32) -> bool {
@@ -961,6 +1061,119 @@ async fn try_duckduckgo_html_search(
     parse_duckduckgo_html(&html, limit).unwrap_or_default()
 }
 
+const DDG_FALLBACK_DROP_WORDS: &[&str] = &[
+    "в",
+    "на",
+    "по",
+    "о",
+    "об",
+    "про",
+    "за",
+    "из",
+    "для",
+    "с",
+    "со",
+    "и",
+    "или",
+    "сегодня",
+    "завтра",
+    "послезавтра",
+    "вчера",
+    "актуальный",
+    "актуальная",
+    "актуальные",
+    "актуальное",
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+    "январь",
+    "февраль",
+    "март",
+    "апрель",
+    "май",
+    "июнь",
+    "июль",
+    "август",
+    "сентябрь",
+    "октябрь",
+    "ноябрь",
+    "декабрь",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+fn is_ddg_drop_token(lower: &str) -> bool {
+    if lower.is_empty() || DDG_FALLBACK_DROP_WORDS.contains(&lower) {
+        return true;
+    }
+    if lower.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(num) = lower.parse::<u32>() {
+            return (1..=31).contains(&num) || (1900..=2099).contains(&num);
+        }
+    }
+    let parts: Vec<&str> = lower.split('.').collect();
+    if parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        && parts[2].len() == 4
+    {
+        return true;
+    }
+    false
+}
+
+/// Simplifies an overly specific web query (e.g. containing a concrete date/year or filler words)
+/// down to 3–4 core keywords so DuckDuckGo HTML fallback still finds live results when the full
+/// query returns 0 hits.
+pub fn simplify_duckduckgo_fallback_query(query: &str) -> Option<String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for raw_tok in trimmed.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '(' | ')' | '«' | '»'
+            )
+        });
+        let lower = tok.to_lowercase();
+        if is_ddg_drop_token(&lower) {
+            continue;
+        }
+        kept.push(tok.to_string());
+        if kept.len() >= 4 {
+            break;
+        }
+    }
+    let simplified = kept.join(" ");
+    if simplified.chars().count() < 2 || simplified.to_lowercase() == trimmed.to_lowercase() {
+        return None;
+    }
+    Some(simplified)
+}
+
 async fn execute_duckduckgo_and_fallback_search(
     db: &DatabaseManager,
     trimmed_query: &str,
@@ -971,7 +1184,15 @@ async fn execute_duckduckgo_and_fallback_search(
     if !results.is_empty() {
         return Ok(results);
     }
-    search_web_fallback_providers(db, trimmed_query, limit).await
+    let simplified = simplify_duckduckgo_fallback_query(trimmed_query);
+    if let Some(ref short_q) = simplified {
+        let retry_results = try_duckduckgo_html_search(db, short_q, limit).await;
+        if !retry_results.is_empty() {
+            return Ok(retry_results);
+        }
+    }
+    let fallback_query = simplified.as_deref().unwrap_or(trimmed_query);
+    search_web_fallback_providers(db, fallback_query, limit).await
 }
 
 fn load_configured_tavily_key(db: &DatabaseManager) -> Option<String> {
@@ -1066,17 +1287,59 @@ fn title_regex() -> Result<&'static Regex, String> {
     cached_regex(&RE, r"(?is)<title[^>]*>(.*?)</title>")
 }
 
-fn script_block_regex() -> Result<&'static Regex, String> {
+fn html_comment_regex() -> Result<&'static Regex, String> {
     static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
-    cached_regex(
-        &RE,
-        r"(?is)<(script|style|noscript)[^>]*>.*?</(script|style|noscript)>",
-    )
+    cached_regex(&RE, r"(?s)<!--.*?-->")
+}
+
+fn script_tag_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&RE, r"(?is)<script\b[^>]*>.*?</script>")
+}
+
+fn style_tag_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&RE, r"(?is)<style\b[^>]*>.*?</style>")
+}
+
+fn noscript_tag_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&RE, r"(?is)<noscript\b[^>]*>.*?</noscript>")
+}
+
+fn svg_tag_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&RE, r"(?is)<svg\b[^>]*>.*?</svg>")
+}
+
+fn nav_tag_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&RE, r"(?is)<nav\b[^>]*>.*?</nav>")
+}
+
+fn header_tag_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&RE, r"(?is)<header\b[^>]*>.*?</header>")
+}
+
+fn footer_tag_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&RE, r"(?is)<footer\b[^>]*>.*?</footer>")
+}
+
+fn aside_tag_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&RE, r"(?is)<aside\b[^>]*>.*?</aside>")
 }
 
 fn html_tag_regex() -> Result<&'static Regex, String> {
     static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
     cached_regex(&RE, r"(?is)<[^>]+>")
+}
+
+fn inline_emphasis_tag_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&RE, r"(?is)</?(?:b|strong|em|i)\b[^>]*>")
 }
 
 fn ddg_link_regex() -> Result<&'static Regex, String> {
@@ -1087,15 +1350,59 @@ fn ddg_link_regex() -> Result<&'static Regex, String> {
     )
 }
 
-fn ddg_snippet_regex() -> Result<&'static Regex, String> {
+fn ddg_snippet_a_regex() -> Result<&'static Regex, String> {
     static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
     cached_regex(
         &RE,
-        r#"(?is)<[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</[^>]+>"#,
+        r#"(?is)<a\b[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>"#,
     )
 }
 
-/// Extracts `<title>` and sanitized plain text from raw HTML (stripping scripts, styles, and tags).
+fn ddg_snippet_div_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(
+        &RE,
+        r#"(?is)<div\b[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</div>"#,
+    )
+}
+
+fn ddg_snippet_span_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(
+        &RE,
+        r#"(?is)<span\b[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</span>"#,
+    )
+}
+
+fn ddg_card_boundary_regex() -> Result<&'static Regex, String> {
+    static RE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(
+        &RE,
+        r#"(?is)<div\b[^>]*class="[^"]*\b(?:result|result__body)\b[^"]*"[^>]*>"#,
+    )
+}
+
+fn strip_non_content_blocks(html: &str) -> Result<String, String> {
+    let getters: [fn() -> Result<&'static Regex, String>; 9] = [
+        html_comment_regex,
+        script_tag_regex,
+        style_tag_regex,
+        noscript_tag_regex,
+        svg_tag_regex,
+        nav_tag_regex,
+        header_tag_regex,
+        footer_tag_regex,
+        aside_tag_regex,
+    ];
+    let mut cleaned = html.to_string();
+    for get_re in getters {
+        cleaned = get_re()?.replace_all(&cleaned, " ").into_owned();
+    }
+    Ok(cleaned)
+}
+
+/// Extracts `<title>` and sanitized plain text from raw HTML
+/// (stripping comments, scripts, styles, noscript, svg, nav, header, footer, aside, and tags).
 pub fn extract_title_and_text(html: &str) -> Result<(String, String), String> {
     let raw_title = title_regex()?
         .captures(html)
@@ -1104,7 +1411,7 @@ pub fn extract_title_and_text(html: &str) -> Result<(String, String), String> {
         .unwrap_or("");
     let title = normalize_whitespace(&decode_html_entities(&strip_html_tags(raw_title)?));
 
-    let without_blocks = script_block_regex()?.replace_all(html, " ");
+    let without_blocks = strip_non_content_blocks(html)?;
     let without_tags = strip_html_tags(&without_blocks)?;
     let decoded = decode_html_entities(&without_tags);
     let text = normalize_whitespace(&decoded);
@@ -1112,34 +1419,70 @@ pub fn extract_title_and_text(html: &str) -> Result<(String, String), String> {
     Ok((title, text))
 }
 
-/// Parses search results (`title`, `url`, `snippet`) from DuckDuckGo HTML response.
+fn extract_ddg_snippet_in_window(window: &str) -> Result<String, String> {
+    let trimmed_window = match ddg_card_boundary_regex()?.find(window) {
+        Some(boundary) => &window[..boundary.start()],
+        None => window,
+    };
+
+    let snippet_regexes = [
+        ddg_snippet_a_regex()?,
+        ddg_snippet_div_regex()?,
+        ddg_snippet_span_regex()?,
+    ];
+    let mut best: Option<(usize, &str)> = None;
+    for re in snippet_regexes {
+        let Some(cap) = re.captures(trimmed_window) else {
+            continue;
+        };
+        let (Some(full), Some(inner)) = (cap.get(0), cap.get(1)) else {
+            continue;
+        };
+        let start = full.start();
+        if best.is_none_or(|(best_start, _)| start < best_start) {
+            best = Some((start, inner.as_str()));
+        }
+    }
+
+    let Some((_, raw_snippet)) = best else {
+        return Ok(String::new());
+    };
+    let without_inline = inline_emphasis_tag_regex()?.replace_all(raw_snippet, "");
+    let stripped = strip_html_tags(&without_inline)?;
+    Ok(normalize_whitespace(&decode_html_entities(&stripped)))
+}
+
+/// Parses search results (`title`, `url`, `snippet`) from DuckDuckGo HTML response,
+/// scoping each snippet strictly to its own result card window so missing snippets
+/// never shift subsequent cards.
 pub fn parse_duckduckgo_html(
     html: &str,
     max_results: usize,
 ) -> Result<Vec<WebSearchResultItem>, String> {
     let link_re = ddg_link_regex()?;
-    let snippet_re = ddg_snippet_regex()?;
-
-    let snippets: Vec<String> = snippet_re
+    let matches: Vec<(usize, usize, &str, &str)> = link_re
         .captures_iter(html)
-        .filter_map(|cap| cap.get(1))
-        .filter_map(|m| strip_html_tags(m.as_str()).ok())
-        .map(|s| normalize_whitespace(&decode_html_entities(&s)))
+        .filter_map(|cap| {
+            let full = cap.get(0)?;
+            let href = cap.get(1)?;
+            let title = cap.get(2)?;
+            Some((full.start(), full.end(), href.as_str(), title.as_str()))
+        })
         .collect();
 
     let mut items = Vec::new();
-    for (idx, cap) in link_re.captures_iter(html).enumerate() {
+    for (idx, &(_, link_end, raw_href, raw_title)) in matches.iter().enumerate() {
         if items.len() >= max_results {
             break;
         }
-        let (Some(href_match), Some(title_match)) = (cap.get(1), cap.get(2)) else {
-            continue;
-        };
-        let resolved_url = resolve_ddg_redirect_url(&decode_html_entities(href_match.as_str()));
-        let title = normalize_whitespace(&decode_html_entities(&strip_html_tags(
-            title_match.as_str(),
-        )?));
-        let snippet = snippets.get(idx).cloned().unwrap_or_default();
+        let next_start = matches
+            .get(idx + 1)
+            .map(|(start, _, _, _)| *start)
+            .unwrap_or(html.len());
+        let window = &html[link_end..next_start];
+        let resolved_url = resolve_ddg_redirect_url(&decode_html_entities(raw_href));
+        let title = normalize_whitespace(&decode_html_entities(&strip_html_tags(raw_title)?));
+        let snippet = extract_ddg_snippet_in_window(window)?;
         if !title.is_empty() && !resolved_url.is_empty() {
             items.push(WebSearchResultItem {
                 title,
@@ -1173,15 +1516,65 @@ fn strip_html_tags(input: &str) -> Result<String, String> {
     Ok(html_tag_regex()?.replace_all(input, " ").into_owned())
 }
 
+fn parse_numeric_entity_char(body: &str) -> Option<char> {
+    let code = if let Some(hex) = body.strip_prefix('x').or_else(|| body.strip_prefix('X')) {
+        if hex.is_empty() || hex.len() > 6 {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok()?
+    } else {
+        if body.is_empty() || body.len() > 7 {
+            return None;
+        }
+        body.parse::<u32>().ok()?
+    };
+    if code == 0 {
+        return None;
+    }
+    char::from_u32(code)
+}
+
+fn decode_numeric_html_entities(input: &str) -> String {
+    if !input.contains("&#") {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("&#") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 2..];
+        let decoded = after.find(';').and_then(|semi| {
+            if semi > 8 {
+                return None;
+            }
+            let ch = parse_numeric_entity_char(&after[..semi])?;
+            Some((ch, semi))
+        });
+        if let Some((ch, semi)) = decoded {
+            out.push(ch);
+            rest = &after[semi + 1..];
+        } else {
+            out.push_str("&#");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn decode_html_entities(input: &str) -> String {
-    input
-        .replace("&amp;", "&")
+    decode_numeric_html_entities(input)
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace("&laquo;", "«")
+        .replace("&raquo;", "»")
+        .replace("&hellip;", "…")
+        .replace("&nbsp;", " ")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 fn normalize_whitespace(input: &str) -> String {
@@ -1224,7 +1617,9 @@ mod tests {
         assert_eq!(news_payload["days"], 30);
 
         // Explicit current/future year still keeps recency window
-        let current_year_payload = build_tavily_search_payload("tvly-test", "g20 2026", 3);
+        let current_year = chrono::Datelike::year(&chrono::Local::now());
+        let current_year_query = format!("g20 {current_year}");
+        let current_year_payload = build_tavily_search_payload("tvly-test", &current_year_query, 3);
         assert_eq!(current_year_payload["topic"], "news");
         assert_eq!(current_year_payload["days"], 30);
 
@@ -1238,5 +1633,219 @@ mod tests {
             build_tavily_search_payload("tvly-test", "tauri v2 ipc channel docs", 5);
         assert_eq!(general_payload["topic"], "general");
         assert!(general_payload.get("days").is_none());
+    }
+
+    #[test]
+    fn test_is_news_word_boundaries_prevent_false_positives_on_russian_words() {
+        // False positives that previously triggered due to substring matching of март/май/мая/мае
+        assert!(!is_news_or_current_event_query(
+            "Как выбрать смартфон Android"
+        ));
+        assert!(!is_news_or_current_event_query(
+            "Думай прежде чем рефакторить"
+        ));
+        assert!(!is_news_or_current_event_query(
+            "Прямая передача аргументов в Rust"
+        ));
+        assert!(!is_news_or_current_event_query(
+            "Понимай владение и заимствование"
+        ));
+
+        // Real Russian months on word boundaries MUST still trigger
+        assert!(is_news_or_current_event_query("События в марте"));
+        assert!(is_news_or_current_event_query("Выходные 1 мая"));
+        assert!(is_news_or_current_event_query("Погода в мае"));
+        assert!(is_news_or_current_event_query("Конференция в июне"));
+        assert!(is_news_or_current_event_query("Отчёт за июль"));
+
+        // Dynamic current year triggers news mode
+        let current_year = chrono::Datelike::year(&chrono::Local::now());
+        assert!(is_news_or_current_event_query(&format!(
+            "Итоги релиза {current_year}"
+        )));
+    }
+
+    #[test]
+    fn test_parse_duckduckgo_html_card_isolation_and_bold_keywords() {
+        let html = r#"
+            <div class="result results_links">
+                <div class="result__body">
+                    <a class="result__a" href="https://first.example.com/no-snippet">First Without Snippet</a>
+                </div>
+            </div>
+            <div class="result results_links">
+                <div class="result__body">
+                    <a class="result__a" href="https://second.example.com/rust">Second <b>Rust</b> Result</a>
+                    <a class="result__snippet" href="https://second.example.com/rust">Learn <b>Rust</b> &mdash; fast &laquo;systems&raquo; language&#x2026;</a>
+                </div>
+            </div>
+            <div class="result results_links">
+                <div class="result__body">
+                    <a class="result__a" href="https://third.example.com/tauri">Third Tauri Result</a>
+                    <div class="result__snippet">Build with <b>Tauri</b> v2 &ndash; tiny binaries &#1055;&#1088;&#1080;&#1074;&#1077;&#1090;</div>
+                </div>
+            </div>
+        "#;
+
+        let items = parse_duckduckgo_html(html, 5).expect("parse ddg html");
+        assert_eq!(items.len(), 3);
+
+        // Card 1 has NO snippet — must NOT steal Card 2's snippet!
+        assert_eq!(items[0].url, "https://first.example.com/no-snippet");
+        assert_eq!(items[0].snippet, "");
+
+        // Card 2 keeps full snippet past <b>Rust</b> and decodes entities
+        assert_eq!(items[1].url, "https://second.example.com/rust");
+        assert_eq!(items[1].snippet, "Learn Rust — fast «systems» language…");
+
+        // Card 3 keeps full div snippet past <b>Tauri</b> and decodes numeric Cyrillic entities
+        assert_eq!(items[2].url, "https://third.example.com/tauri");
+        assert_eq!(
+            items[2].snippet,
+            "Build with Tauri v2 – tiny binaries Привет"
+        );
+    }
+
+    #[test]
+    fn test_extract_title_and_text_strips_chrome_nested_blocks_and_decodes_entities() {
+        let html = r#"
+            <html>
+              <head>
+                <title>Статья &mdash; &laquo;Тест&raquo;</title>
+                <script>const css = "<style>.hack{}</style>"; alert("hidden_script");</script>
+                <style>.nav { display: none; }</style>
+                <noscript>Enable JS noise</noscript>
+              </head>
+              <body>
+                <!-- hidden html comment -->
+                <header><h1>Site Top Header Menu</h1></header>
+                <nav><a href="/">Home</a> <a href="/docs">Docs</a></nav>
+                <aside>Sidebar promo ad</aside>
+                <svg><path d="M0 0"/><text>SVG icon text</text></svg>
+                <main>
+                  <p>Главный текст статьи &ndash; подробности&hellip; &#65;&#x42;</p>
+                </main>
+                <footer>Copyright 2026 Footer Noise</footer>
+              </body>
+            </html>
+        "#;
+
+        let (title, text) = extract_title_and_text(html).expect("extract_title_and_text");
+        assert_eq!(title, "Статья — «Тест»");
+        assert!(text.contains("Главный текст статьи – подробности… AB"));
+        assert_eq!(
+            decode_html_entities("It&apos;s &laquo;OK&raquo;"),
+            "It's «OK»"
+        );
+        assert!(!text.contains("hidden_script"));
+        assert!(!text.contains("display: none"));
+        assert!(!text.contains("Enable JS noise"));
+        assert!(!text.contains("hidden html comment"));
+        assert!(!text.contains("Site Top Header Menu"));
+        assert!(!text.contains("Home"));
+        assert!(!text.contains("Sidebar promo ad"));
+        assert!(!text.contains("SVG icon text"));
+        assert!(!text.contains("Footer Noise"));
+    }
+
+    #[test]
+    fn test_is_same_or_www_host_allows_www_and_blocks_cross_domain() {
+        assert!(is_same_or_www_host("example.com", "example.com"));
+        assert!(is_same_or_www_host("example.com", "www.example.com"));
+        assert!(is_same_or_www_host("www.example.com", "example.com"));
+        assert!(is_same_or_www_host("DOCS.RS", "www.docs.rs"));
+
+        assert!(!is_same_or_www_host("example.com", "evil.example.com"));
+        assert!(!is_same_or_www_host("example.com", "www.other.com"));
+        assert!(!is_same_or_www_host("www.", "www."));
+    }
+
+    #[tokio::test]
+    async fn test_ssrf_dns_resolver_blocks_private_ips_on_www_redirect_and_pins_hosts() {
+        use reqwest::dns::Resolve;
+        use std::str::FromStr;
+
+        let public_primary: SocketAddr = "93.184.216.34:443".parse().expect("addr");
+        let public_www: SocketAddr = "93.184.216.35:443".parse().expect("addr");
+        let loopback: SocketAddr = "127.0.0.1:443".parse().expect("addr");
+        let rfc1918: SocketAddr = "10.0.0.1:443".parse().expect("addr");
+        let metadata: SocketAddr = "169.254.169.254:443".parse().expect("addr");
+        let ipv6_loopback: SocketAddr = "[::1]:443".parse().expect("addr");
+
+        let resolver = SsrfValidatedDnsResolver::new("example.com".to_string(), public_primary);
+
+        // 1. Primary host returns pinned address directly (ignores any DNS rebinding)
+        assert_eq!(
+            resolver
+                .select_validated_addr("example.com", &[loopback])
+                .expect("pinned host must use pinned addr"),
+            public_primary
+        );
+
+        // 2. www.<host> redirect with public IP is allowed and validated
+        assert_eq!(
+            resolver
+                .select_validated_addr("www.example.com", &[public_www])
+                .expect("www redirect to public IP must pass"),
+            public_www
+        );
+
+        // 3. www.<host> redirect resolving to ANY non-public IP is strictly blocked (SSRF guard)
+        for bad_ip in [loopback, rfc1918, metadata, ipv6_loopback] {
+            let err = resolver
+                .select_validated_addr("www.example.com", &[bad_ip])
+                .expect_err("www redirect to non-public IP must be blocked");
+            assert!(err.contains("BLOCKED_BY_AIR_GAPPED_SHIELD"), "got: {err}");
+
+            let mixed_err = resolver
+                .select_validated_addr("www.example.com", &[public_www, bad_ip])
+                .expect_err("www redirect with mixed public+private IPs must be blocked");
+            assert!(
+                mixed_err.contains("BLOCKED_BY_AIR_GAPPED_SHIELD"),
+                "got: {mixed_err}"
+            );
+        }
+
+        // 4. Unauthorized cross-domain host is blocked even via async reqwest::dns::Resolve
+        let evil_name = reqwest::dns::Name::from_str("evil.example.com").expect("valid dns name");
+        let evil_res = resolver.resolve(evil_name).await;
+        let evil_err = match evil_res {
+            Ok(_) => panic!("unauthorized host must be blocked by SSRF resolver"),
+            Err(e) => e.to_string(),
+        };
+        assert!(evil_err.contains("BLOCKED_BY_AIR_GAPPED_SHIELD"));
+
+        // 5. Async Resolve for pinned host succeeds without touching system DNS
+        let pinned_name = reqwest::dns::Name::from_str("example.com").expect("valid dns name");
+        let addrs: Vec<SocketAddr> = resolver
+            .resolve(pinned_name)
+            .await
+            .expect("pinned host resolve")
+            .collect();
+        assert_eq!(addrs, vec![public_primary]);
+    }
+
+    #[test]
+    fn test_simplify_duckduckgo_fallback_query_strips_dates_and_keeps_core_keywords() {
+        assert_eq!(
+            simplify_duckduckgo_fallback_query("прогноз погоды в Новосибирске 31 декабря 2026")
+                .as_deref(),
+            Some("прогноз погоды Новосибирске")
+        );
+        assert_eq!(
+            simplify_duckduckgo_fallback_query("погода Новосибирск 31.12.2026").as_deref(),
+            Some("погода Новосибирск")
+        );
+        assert_eq!(
+            simplify_duckduckgo_fallback_query(
+                "актуальный курс доллара к рублю на сегодня 2026 банк россии"
+            )
+            .as_deref(),
+            Some("курс доллара к рублю")
+        );
+        // Short query without dates or fillers returns None (no redundant DDG retry)
+        assert!(simplify_duckduckgo_fallback_query("rust 1.82").is_none());
+        assert!(simplify_duckduckgo_fallback_query("погода Новосибирск").is_none());
+        assert!(simplify_duckduckgo_fallback_query("   ").is_none());
     }
 }

@@ -16,27 +16,33 @@ use crate::commands::agent_cognition::{
     build_working_memory_anchor, collect_adaptive_memory_context, recover_layout_typo,
 };
 use crate::commands::agent_tools::{
-    build_compact_repo_map, execute_agent_tool_calls_with_approval,
+    build_compact_repo_map, execute_agent_tool_calls_with_prompt_approval,
     execute_read_only_tool_calls_with_roots, execute_safe_local_command, format_actions_summary_md,
-    format_read_only_tool_status, has_visible_reply_text, is_safe_external_read_dir,
-    parse_agent_tool_calls, parse_read_only_tool_calls, parse_remember_tool_calls,
-    resolve_safe_workspace_path, summarize_directory_tree, summarize_workspace_files,
-    AgentToolCall, ReadOnlyToolCall,
+    format_read_only_tool_status, has_visible_reply_text,
+    is_explicit_single_noncritical_file_delete, is_safe_external_read_dir, parse_agent_tool_calls,
+    parse_read_only_tool_calls, parse_remember_tool_calls, resolve_safe_workspace_path,
+    summarize_directory_tree, summarize_workspace_files, AgentToolCall, ReadOnlyToolCall,
 };
 use crate::commands::agent_workflows::{
-    analyze_competence_and_skill_gaps, audit_generated_code_in_reply, build_self_review_fix_prompt,
-    build_workflow_directive_block, classify_engineering_workflow, EngineeringWorkflowMode,
+    analyze_competence_and_skill_gaps, audit_generated_code_in_reply_with_options,
+    build_deep_discovery_directive, build_expert_decision_directive, build_self_review_fix_prompt,
+    build_workflow_directive_block_with_mutations, classify_engineering_workflow,
+    has_flexible_complex_creation_intent, has_prior_discovery_round,
+    is_user_unsure_or_delegating_decision, sanitize_assistant_reply_for_fix_turn,
+    should_trigger_deep_discovery, EngineeringWorkflowMode,
 };
 use crate::commands::customizations::{
     find_ide_root, resolve_invoked_customizations, ResolvedCustomization,
 };
 use crate::commands::user_memory::{
-    detect_positive_feedback, enrich_web_query_with_memories_and_history, extract_city_from_text,
-    extract_memory_instruction_with_history, format_global_memory_block, format_ru_date_anchor,
+    detect_positive_feedback, enrich_web_query_with_memories_and_history,
+    extract_anti_pattern_section, extract_city_from_text, extract_memory_instruction_with_history,
+    format_global_memory_block, format_ru_date_anchor, ingest_external_critic_report,
     is_low_quality_autonomous_memory, is_pure_memory_configuration_turn,
     persist_research_conclusion_if_requested, retrieve_relevant_global_memories,
     retrieve_relevant_global_memories_with_history, save_positive_experience,
-    save_user_memory_entry, word_stem, SaveUserMemoryInput, UserBehavioralMemoryDto,
+    save_user_memory_entry, word_stem, ExternalCriticReport, SaveUserMemoryInput,
+    UserBehavioralMemoryDto,
 };
 use crate::storage::DatabaseManager;
 
@@ -298,44 +304,145 @@ pub fn parse_test_output(stdout: &str, stderr: &str) -> TestExecutionReport {
     }
 }
 
-/// Executes headless tests with timeout limit (15s).
-pub fn run_headless_tests_impl(
-    project_path: &str,
-    test_command: Option<&str>,
-) -> Result<TestExecutionReport, String> {
-    let start_time = Instant::now();
-    let cmd_str = test_command.unwrap_or("npm test -- --run");
+/// Resolves the default headless test command for a project directory (`Cargo.toml` -> `cargo test`,
+/// `package.json` -> `npm test -- --run`). Returns an error if no recognized test runner exists.
+pub fn resolve_default_test_command(project_root: &Path) -> Result<&'static str, String> {
+    if project_root.join("Cargo.toml").is_file() {
+        Ok("cargo test")
+    } else if project_root.join("package.json").is_file() {
+        Ok("npm test -- --run")
+    } else {
+        Err(
+            "Не найден test runner: в корне проекта отсутствуют Cargo.toml и package.json"
+                .to_string(),
+        )
+    }
+}
 
+fn make_unverified_test_report(reason: &str, elapsed_ms: u64) -> TestExecutionReport {
+    TestExecutionReport {
+        total_tests: 0,
+        passed_tests: 0,
+        failed_tests: 1,
+        execution_time_ms: elapsed_ms,
+        raw_stdout: String::new(),
+        raw_stderr: reason.to_string(),
+        error_stack_summary: Some(reason.to_string()),
+    }
+}
+
+fn build_headless_test_command(project_path: &str, cmd_str: &str) -> tokio::process::Command {
     #[cfg(target_os = "windows")]
     let mut command = {
-        let mut cmd = Command::new("cmd.exe");
+        let mut cmd = tokio::process::Command::new("cmd.exe");
         cmd.args(["/C", cmd_str]);
+        cmd.creation_flags(0x08000000);
         cmd
     };
 
     #[cfg(not(target_os = "windows"))]
     let mut command = {
-        let mut cmd = Command::new("sh");
+        let mut cmd = tokio::process::Command::new("sh");
         cmd.args(["-c", cmd_str]);
         cmd
     };
 
-    command.current_dir(project_path);
-    crate::supervisor::configure_hidden_std_command(&mut command);
+    command
+        .current_dir(project_path)
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    command
+}
 
-    let output = command
-        .output()
-        .map_err(|e| format!("Не удалось запустить процесс тестов: {e}"))?;
-
+fn finalize_headless_test_report(
+    output: &std::process::Output,
+    cmd_str: &str,
+    elapsed_ms: u64,
+) -> TestExecutionReport {
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
     let mut report = parse_test_output(&stdout, &stderr);
     if report.execution_time_ms == 0 {
-        report.execution_time_ms = start_time.elapsed().as_millis() as u64;
+        report.execution_time_ms = elapsed_ms;
     }
+    if !output.status.success() && report.failed_tests == 0 {
+        report.failed_tests = 1;
+        report.total_tests = report.total_tests.max(1);
+        if report.error_stack_summary.is_none() {
+            let combined = format!("{stderr}\n{stdout}");
+            let snippet: String = combined.trim().chars().take(1200).collect();
+            report.error_stack_summary = Some(if snippet.is_empty() {
+                format!(
+                    "Команда тестов `{cmd_str}` завершилась с кодом {:?}",
+                    output.status.code()
+                )
+            } else {
+                snippet
+            });
+        }
+    }
+    report
+}
 
-    Ok(report)
+/// Executes headless tests asynchronously with a strict 15-second timeout and `kill_on_drop(true)`
+/// so Tokio runtime threads are never blocked and timed-out processes leave no zombies.
+pub async fn run_headless_tests_impl(
+    project_path: &str,
+    test_command: Option<&str>,
+) -> Result<TestExecutionReport, String> {
+    let start_time = Instant::now();
+    let root = Path::new(project_path);
+    if !root.is_dir() {
+        return Err(format!("Путь проекта не существует: {project_path}"));
+    }
+    let cmd_str = match test_command.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => custom,
+        None => resolve_default_test_command(root)?,
+    };
+    let mut command = build_headless_test_command(project_path, cmd_str);
+    let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+        .await
+        .map_err(|_| format!("Таймаут выполнения тестов (15с) для команды `{cmd_str}`"))?
+        .map_err(|e| format!("Не удалось запустить процесс тестов: {e}"))?;
+
+    Ok(finalize_headless_test_report(
+        &output,
+        cmd_str,
+        start_time.elapsed().as_millis() as u64,
+    ))
+}
+
+/// Evaluates real headless tests for `AgentChatMode::Pipeline` with zero fake `4/4 passed` reports.
+/// Returns `passed_tests: 0, failed_tests: 1` when no project path or test runner is available,
+/// or when zero tests were discovered/executed.
+pub async fn evaluate_pipeline_test_report(project_path: Option<&str>) -> TestExecutionReport {
+    let start_time = Instant::now();
+    let Some(path) = project_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return make_unverified_test_report(
+            "Проект не открыт — автоматический прогон тестов невозможен. Требуется ручная проверка.",
+            start_time.elapsed().as_millis() as u64,
+        );
+    };
+    if !Path::new(path).is_dir() {
+        return make_unverified_test_report(
+            &format!("Папка проекта не найдена: `{path}` — тесты не выполнены."),
+            start_time.elapsed().as_millis() as u64,
+        );
+    }
+    match run_headless_tests_impl(path, None).await {
+        Ok(mut report) => {
+            if report.total_tests == 0 && report.failed_tests == 0 {
+                report.failed_tests = 1;
+                report.error_stack_summary = Some(
+                    "Тесты не найдены или не выполнились (0/0) — требуется проверка.".to_string(),
+                );
+            }
+            report
+        }
+        Err(err) => make_unverified_test_report(&err, start_time.elapsed().as_millis() as u64),
+    }
 }
 
 #[tauri::command]
@@ -348,7 +455,7 @@ pub async fn cmd_pipeline_run_headless_tests(
         return Err(format!("Путь проекта не существует: {project_path}"));
     }
 
-    run_headless_tests_impl(&project_path, test_command.as_deref())
+    run_headless_tests_impl(&project_path, test_command.as_deref()).await
 }
 
 #[tauri::command]
@@ -516,61 +623,227 @@ fn truncate_user_content_preserving_request(content: &str, max_tokens: usize) ->
     truncate_text_to_token_budget(content, max_tokens)
 }
 
-/// Trims a chat `messages` payload to stay within `max_prompt_tokens`:
-/// 1. Drops the oldest history turns first (preserving system prompt and latest user turn).
-/// 2. If still over budget, trims system/workspace context and then attached/RAG prefix
-///    while preserving the user's actual request intact.
-pub fn trim_messages_to_token_budget(
-    messages: &mut Vec<serde_json::Value>,
-    max_prompt_tokens: usize,
-) {
-    while messages.len() > 2 && estimate_messages_tokens(messages) > max_prompt_tokens {
-        messages.remove(1);
+const ARCHITECT_BLUEPRINT_PREFIX: &str = "[ЧЕРТЁЖ АРХИТЕКТОРА]";
+
+const REACT_FOLLOWUP_MARKERS: &[&str] = &[
+    "Используй полученные данные выше.",
+    "Это был последний шаг чтения.",
+    "Инструменты чтения завершены.",
+    "[РЕЗУЛЬТАТ ",
+    "[РЕЗУЛЬТАТЫ ВЕБ-ПОИСКА",
+    "[СОДЕРЖИМОЕ ФАЙЛА",
+    "[СПИСОК ФАЙЛОВ",
+    "[СОВПАДЕНИЯ ПОИСКА",
+    "[СОДЕРЖИМОЕ ВЕБ-СТРАНИЦЫ",
+];
+
+const REACT_TOOL_TAG_MARKERS: &[&str] = &[
+    "<read_file",
+    "<list_dir",
+    "<grep_search",
+    "<web_search",
+    "<web_fetch",
+    "<ssh_exec",
+    "<run_command",
+];
+
+fn message_role(msg: &serde_json::Value) -> &str {
+    msg.get("role").and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn message_content(msg: &serde_json::Value) -> &str {
+    msg.get("content").and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn is_blueprint_message(msg: &serde_json::Value) -> bool {
+    message_content(msg).contains(ARCHITECT_BLUEPRINT_PREFIX)
+}
+
+fn is_react_or_writer_followup(msg: &serde_json::Value) -> bool {
+    if message_role(msg) != "user" {
+        return false;
     }
-    if messages.is_empty() || estimate_messages_tokens(messages) <= max_prompt_tokens {
-        return;
+    let content = message_content(msg);
+    content.starts_with("ШАГ 2 (")
+        || REACT_FOLLOWUP_MARKERS
+            .iter()
+            .any(|marker| content.contains(marker))
+}
+
+fn is_react_tool_assistant_message(msg: &serde_json::Value) -> bool {
+    if message_role(msg) != "assistant" {
+        return false;
     }
-    if messages.len() == 1 {
-        let content = messages[0]
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let trimmed = truncate_text_to_token_budget(content, max_prompt_tokens.saturating_sub(8));
-        messages[0]["content"] = serde_json::Value::String(trimmed);
-        return;
+    let content = message_content(msg);
+    REACT_TOOL_TAG_MARKERS
+        .iter()
+        .any(|marker| content.contains(marker))
+}
+
+/// Walks backwards across consecutive ReAct tool-call / observation turns to locate `user_0`
+/// (the original user prompt that initiated the current turn).
+fn find_user_zero_before_react(messages: &[serde_json::Value]) -> Option<usize> {
+    let last = messages.len().checked_sub(1)?;
+    if last <= 1 {
+        return None;
     }
-    let last_idx = messages.len() - 1;
-    let user_text = messages[last_idx]
-        .get("content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let mut cur = last;
+    let mut stepped = false;
+    while cur > 1 {
+        let is_step = is_react_or_writer_followup(&messages[cur])
+            || is_react_tool_assistant_message(&messages[cur - 1]);
+        if !is_step {
+            break;
+        }
+        stepped = true;
+        let prev_user = (1..cur)
+            .rev()
+            .find(|&i| message_role(&messages[i]) == "user");
+        match prev_user {
+            Some(idx) => cur = idx,
+            None => break,
+        }
+    }
+    if stepped && cur > 0 && cur < last && message_role(&messages[cur]) == "user" {
+        Some(cur)
+    } else {
+        None
+    }
+}
+
+/// Returns sorted, deduplicated indices that MUST never be dropped during trimming or compaction:
+/// `messages[0]` (system), `user_0` (first active user turn before blueprint/ReAct),
+/// `[ЧЕРТЁЖ АРХИТЕКТОРА]` (if present), and the last message.
+fn find_protected_anchor_indices(messages: &[serde_json::Value]) -> Vec<usize> {
+    if messages.is_empty() {
+        return Vec::new();
+    }
+    let last = messages.len() - 1;
+    let mut anchors = vec![0];
+
+    if let Some(bp_idx) = messages.iter().rposition(is_blueprint_message) {
+        if bp_idx > 0 {
+            if let Some(user_zero) = (1..bp_idx)
+                .rev()
+                .find(|&i| message_role(&messages[i]) == "user")
+            {
+                anchors.push(user_zero);
+            }
+            anchors.push(bp_idx);
+        }
+    } else if let Some(user_zero) = find_user_zero_before_react(messages) {
+        anchors.push(user_zero);
+    }
+
+    anchors.push(last);
+    anchors.sort_unstable();
+    anchors.dedup();
+    anchors
+}
+
+fn truncate_single_message_in_place(msg: &mut serde_json::Value, budget: usize) {
+    let content = message_content(msg).to_string();
+    let trimmed = if message_role(msg) == "user" {
+        truncate_user_content_preserving_request(&content, budget)
+    } else {
+        truncate_text_to_token_budget(&content, budget)
+    };
+    msg["content"] = serde_json::Value::String(trimmed);
+}
+
+fn shrink_two_protected_messages(messages: &mut [serde_json::Value], max_prompt_tokens: usize) {
+    let user_text = message_content(&messages[1]).to_string();
     let user_tokens = estimate_text_tokens(&user_text);
     let reserved_user = user_tokens.min(max_prompt_tokens / 2);
     let sys_budget = max_prompt_tokens
         .saturating_sub(reserved_user)
         .saturating_sub(12);
-    let sys_text = messages[0]
-        .get("content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let sys_text = message_content(&messages[0]).to_string();
     if estimate_text_tokens(&sys_text) > sys_budget {
         let trimmed_sys = truncate_text_to_token_budget(&sys_text, sys_budget);
         messages[0]["content"] = serde_json::Value::String(trimmed_sys);
     }
     if estimate_messages_tokens(messages) > max_prompt_tokens {
-        let new_sys_tokens = estimate_text_tokens(
-            messages[0]
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or(""),
-        );
+        let new_sys_tokens = estimate_text_tokens(message_content(&messages[0]));
         let user_budget = max_prompt_tokens
             .saturating_sub(new_sys_tokens)
             .saturating_sub(12);
         let trimmed_user = truncate_user_content_preserving_request(&user_text, user_budget);
-        messages[last_idx]["content"] = serde_json::Value::String(trimmed_user);
+        messages[1]["content"] = serde_json::Value::String(trimmed_user);
+    }
+}
+
+fn shrink_multi_protected_messages(messages: &mut [serde_json::Value], max_prompt_tokens: usize) {
+    let count = messages.len();
+    let overhead = count.saturating_mul(4).saturating_add(4);
+    let content_budget = max_prompt_tokens.saturating_sub(overhead);
+    let raw_tokens: Vec<usize> = messages
+        .iter()
+        .map(|m| estimate_text_tokens(message_content(m)))
+        .collect();
+    let total_raw: usize = raw_tokens.iter().sum();
+    if total_raw == 0 || total_raw <= content_budget {
+        return;
+    }
+
+    let min_floor = (content_budget / count.max(1)).min(48);
+    for (idx, msg) in messages.iter_mut().enumerate() {
+        let proportional = raw_tokens[idx]
+            .saturating_mul(content_budget)
+            .checked_div(total_raw)
+            .unwrap_or(0);
+        let cap = proportional.max(min_floor).min(raw_tokens[idx]);
+        truncate_single_message_in_place(msg, cap);
+    }
+
+    // Final safety pass in case integer rounding left total slightly above budget
+    for _ in 0..count {
+        let current = estimate_messages_tokens(messages);
+        if current <= max_prompt_tokens {
+            break;
+        }
+        let excess = current - max_prompt_tokens;
+        if let Some((longest_idx, _)) = messages
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, m)| estimate_text_tokens(message_content(m)))
+        {
+            let cur_toks = estimate_text_tokens(message_content(&messages[longest_idx]));
+            let next_cap = cur_toks.saturating_sub(excess).saturating_sub(4);
+            truncate_single_message_in_place(&mut messages[longest_idx], next_cap);
+        }
+    }
+}
+
+/// Trims a chat `messages` payload to stay within `max_prompt_tokens`:
+/// 1. Drops unprotected oldest history turns first, NEVER deleting `messages[0]` (system),
+///    `user_0` (first active user request before blueprint/ReAct), `[ЧЕРТЁЖ АРХИТЕКТОРА]`,
+///    or the latest turn.
+/// 2. If still over budget after dropping all unprotected turns, truncates the protected
+///    messages safely on UTF-8 char boundaries while preserving user request tails.
+pub fn trim_messages_to_token_budget(
+    messages: &mut Vec<serde_json::Value>,
+    max_prompt_tokens: usize,
+) {
+    while estimate_messages_tokens(messages) > max_prompt_tokens {
+        let protected = find_protected_anchor_indices(messages);
+        let next_drop = (1..messages.len()).find(|idx| !protected.contains(idx));
+        match next_drop {
+            Some(idx) => {
+                messages.remove(idx);
+            }
+            None => break,
+        }
+    }
+    if messages.is_empty() || estimate_messages_tokens(messages) <= max_prompt_tokens {
+        return;
+    }
+    match messages.len() {
+        1 => {
+            truncate_single_message_in_place(&mut messages[0], max_prompt_tokens.saturating_sub(8))
+        }
+        2 => shrink_two_protected_messages(messages, max_prompt_tokens),
+        _ => shrink_multi_protected_messages(messages, max_prompt_tokens),
     }
 }
 
@@ -583,16 +856,15 @@ pub fn is_context_size_overflow_error(err_msg: &str) -> bool {
 }
 
 /// Aggressively compacts a `messages` array for a one-shot retry after `exceed_context_size_error`:
-/// drops all intermediate history turns and caps system + user/tool context to `max_prompt_tokens`.
+/// preserves `[system, user_0, blueprint (if present), last_message]` safely truncated on UTF-8
+/// boundaries to `max_prompt_tokens`, dropping all older history and intermediate ReAct noise.
 pub fn compact_messages_for_context_retry(
     messages: &[serde_json::Value],
     max_prompt_tokens: usize,
 ) -> Vec<serde_json::Value> {
-    let mut compacted = match messages.len() {
-        0 => Vec::new(),
-        1 => vec![messages[0].clone()],
-        _ => vec![messages[0].clone(), messages[messages.len() - 1].clone()],
-    };
+    let protected = find_protected_anchor_indices(messages);
+    let mut compacted: Vec<serde_json::Value> =
+        protected.into_iter().map(|i| messages[i].clone()).collect();
     trim_messages_to_token_budget(&mut compacted, max_prompt_tokens);
     compacted
 }
@@ -1099,7 +1371,7 @@ fn calibrate_sampling_for_model(
             temperature: 0.25,
             top_p: 0.88,
             min_p: 0.05,
-            repeat_penalty: 1.10,
+            repeat_penalty: 1.08,
             presence_penalty: 0.10,
             max_tokens: 4096,
             cache_prompt: base.cache_prompt,
@@ -1119,9 +1391,35 @@ fn calibrate_sampling_for_model(
     }
 }
 
+/// llama.cpp DRY ("Don't Repeat Yourself") sampler tuned for code: `dry_allowed_length = 12`
+/// ensures normal programming idioms (`pub fn`, `&self,`, `-> Result<Self, E>`, `assert_eq!(`)
+/// are NEVER distorted, while 12+ token runaway copy-paste loops are gently suppressed.
+const DRY_MULTIPLIER: f32 = 0.4;
+const DRY_BASE: f32 = 1.75;
+const DRY_ALLOWED_LENGTH: u32 = 12;
+const DRY_PENALTY_LAST_N: i32 = 2048;
+
+fn insert_dry_sampler_params(payload: &mut serde_json::Value) {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "dry_multiplier".to_string(),
+            serde_json::json!(DRY_MULTIPLIER),
+        );
+        obj.insert("dry_base".to_string(), serde_json::json!(DRY_BASE));
+        obj.insert(
+            "dry_allowed_length".to_string(),
+            serde_json::json!(DRY_ALLOWED_LENGTH),
+        );
+        obj.insert(
+            "dry_penalty_last_n".to_string(),
+            serde_json::json!(DRY_PENALTY_LAST_N),
+        );
+    }
+}
+
 /// Converts `QwenSamplingParams` into the exact JSON object expected by live evaluation harnesses.
 fn sampling_params_to_json(sampling: &QwenSamplingParams) -> serde_json::Value {
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "temperature": sampling.temperature,
         "top_p": sampling.top_p,
         "min_p": sampling.min_p,
@@ -1129,7 +1427,9 @@ fn sampling_params_to_json(sampling: &QwenSamplingParams) -> serde_json::Value {
         "presence_penalty": sampling.presence_penalty,
         "max_tokens": sampling.max_tokens,
         "enable_thinking": sampling.enable_thinking,
-    })
+    });
+    insert_dry_sampler_params(&mut json);
+    json
 }
 
 /// Returns the calibrated sampling JSON (`temperature`, `top_p`, `min_p`, `repeat_penalty`,
@@ -1174,7 +1474,7 @@ const UNIVERSAL_CROSS_DOMAIN_SKILLS: &[&str] = &[
     "test-writer",
 ];
 
-const EXTERNAL_PROJECT_STACK_ISOLATION_GUARD: &str = "\n[ИЗОЛЯЦИЯ СТЕКА ВНЕШНЕГО ПРОЕКТА]: Открыт внешний проект (НЕ репозиторий LocalGhost IDE). Выбирай технологический стек СТРОГО под целевую платформу и задачу пользователя (iOS/Android мобильное приложение -> React Native + Expo SDK 53+ / Flutter / Swift / Kotlin; бэкенд -> Python/Go/Node/Postgres; веб -> React/Next/TS). КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО переносить в сторонний проект стек самой IDE (Tauri v2, Rust sidecar, внутреннюю десктопную схему SQLite самой IDE, VRAM RX 580, air-gapped-shield, .dmg/.deb/.exe для мобильных приложений)!";
+const EXTERNAL_PROJECT_STACK_ISOLATION_GUARD: &str = "\n[ИЗОЛЯЦИЯ СТЕКА ВНЕШНЕГО ПРОЕКТА]: Открыт внешний проект (НЕ репозиторий хост-IDE). Выбирай технологический стек СТРОГО под целевую платформу и задачу пользователя (iOS/Android мобильное приложение -> React Native + Expo SDK 53+ / Flutter / Swift / Kotlin; бэкенд -> Python/Go/Node/Postgres; веб -> React/Next/TS). Запрещено упоминать, копировать или противопоставлять внутренний стек хост-IDE — описывай исключительно технологии и стандарты целевой платформы пользователя.";
 
 fn is_external_project_path(project_path: Option<&str>) -> bool {
     project_path
@@ -1182,12 +1482,13 @@ fn is_external_project_path(project_path: Option<&str>) -> bool {
         .is_some_and(|p| !p.is_empty() && !is_localghost_ide_workspace(Some(p)))
 }
 
-/// Returns `true` when `project_path` is unset (`None`/empty) or points to the LocalGhost IDE
-/// repository (or a workspace providing its own `.agents/qwen-runtime/kernel_prompt.txt`).
-/// Any external user project returns `false` so IDE-specific skills and stack hints stay isolated.
+/// Returns `true` ONLY when `project_path` points to the LocalGhost IDE repository
+/// (or a workspace providing its own `.agents/qwen-runtime/kernel_prompt.txt`).
+/// Empty/unset sessions (`None`) and external user projects return `false` so IDE-specific
+/// skills and stack hints never leak into general chats or third-party projects.
 pub fn is_localghost_ide_workspace(project_path: Option<&str>) -> bool {
     let Some(raw) = project_path.map(str::trim).filter(|s| !s.is_empty()) else {
-        return true;
+        return false;
     };
     let root = Path::new(raw);
     if root
@@ -1369,19 +1670,41 @@ pub fn list_installed_skill_names(project_path: Option<&str>) -> Vec<String> {
     names.into_iter().collect()
 }
 
+struct WorkflowDirectiveInput<'a> {
+    clean_prompt: &'a str,
+    history: &'a [ChatHistoryMessage],
+    has_web_context: bool,
+    project_path: Option<&'a str>,
+    allow_file_mutations: bool,
+}
+
+#[cfg(test)]
 fn resolve_workflow_directive_for_chat(
     clean_prompt: &str,
     history: &[ChatHistoryMessage],
     has_web_context: bool,
     project_path: Option<&str>,
 ) -> (EngineeringWorkflowMode, Option<String>) {
-    let installed_skills = if is_localghost_ide_workspace(project_path) {
-        list_installed_skill_names(project_path)
+    resolve_workflow_directive_for_chat_with_mutations(&WorkflowDirectiveInput {
+        clean_prompt,
+        history,
+        has_web_context,
+        project_path,
+        allow_file_mutations: false,
+    })
+}
+
+fn resolve_workflow_directive_for_chat_with_mutations(
+    input: &WorkflowDirectiveInput<'_>,
+) -> (EngineeringWorkflowMode, Option<String>) {
+    let installed_skills = if is_localghost_ide_workspace(input.project_path) {
+        list_installed_skill_names(input.project_path)
     } else {
-        let local_skills = project_path
+        let local_skills = input
+            .project_path
             .map(|p| collect_skill_dir_names(&Path::new(p).join(".agents").join("skills")))
             .unwrap_or_default();
-        list_installed_skill_names(project_path)
+        list_installed_skill_names(input.project_path)
             .into_iter()
             .filter(|name| {
                 local_skills.contains(name)
@@ -1389,9 +1712,14 @@ fn resolve_workflow_directive_for_chat(
             })
             .collect()
     };
-    let workflow_mode = classify_engineering_workflow(clean_prompt, history, has_web_context);
-    let competence_audit = analyze_competence_and_skill_gaps(clean_prompt, &installed_skills);
-    let directive = build_workflow_directive_block(workflow_mode, &competence_audit);
+    let workflow_mode =
+        classify_engineering_workflow(input.clean_prompt, input.history, input.has_web_context);
+    let competence_audit = analyze_competence_and_skill_gaps(input.clean_prompt, &installed_skills);
+    let directive = build_workflow_directive_block_with_mutations(
+        workflow_mode,
+        &competence_audit,
+        input.allow_file_mutations,
+    );
     (workflow_mode, directive)
 }
 
@@ -1679,6 +2007,7 @@ fn build_llama_chat_payload(
         "cache_prompt": sampling.cache_prompt,
         "stream": true
     });
+    insert_dry_sampler_params(&mut payload);
     if sampling.enable_thinking == Some(false) {
         payload["chat_template_kwargs"] = serde_json::json!({
             "enable_thinking": false
@@ -2273,8 +2602,16 @@ fn trim_web_query_meta_tail(text: &str) -> &str {
         "структурируй",
         "запомни главный вывод",
         "запомни ключевой",
+        ", оформи",
+        "оформи в виде",
+        "в виде markdown",
+        "в виде таблиц",
+        "в таблицу",
+        "и отдели",
         "отдели подтверждённые факты",
         "отдели подтвержденные факты",
+        "отдели подтвержд",
+        "без галлюцинац",
         "сам доищи",
     ];
     let mut cut_at = text.len();
@@ -2286,6 +2623,19 @@ fn trim_web_query_meta_tail(text: &str) -> &str {
         }
     }
     text[..cut_at].trim()
+}
+
+fn strip_leading_web_adjectives(text: &str) -> &str {
+    const LEADING_ADJECTIVES: &[&str] =
+        &["актуальный ", "актуальную ", "актуальные ", "актуальное "];
+    let mut current = text.trim();
+    for prefix in LEADING_ADJECTIVES {
+        if let Some(rest) = current.strip_prefix(prefix) {
+            current = rest.trim();
+            break;
+        }
+    }
+    current
 }
 
 fn strip_web_search_filler(lower: &str) -> String {
@@ -2300,11 +2650,8 @@ fn strip_web_search_filler(lower: &str) -> String {
         .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '—' | '-'))
         .trim()
         .to_string();
-    normalized
-        .strip_suffix(" и")
-        .unwrap_or(&normalized)
-        .trim()
-        .to_string()
+    let without_conj = normalized.strip_suffix(" и").unwrap_or(&normalized).trim();
+    strip_leading_web_adjectives(without_conj).to_string()
 }
 
 /// Detects when the user asks to search the internet or requests live real-time facts
@@ -3021,60 +3368,350 @@ pub fn reanchor_stale_attached_write_path(
     raw_path.to_string()
 }
 
+/// Reanchors stale absolute paths from previously attached folders across ALL filesystem tool calls
+/// (`WriteFile`, `EditFile`, `CreateDir`, `MoveFile`, `DeleteFile`).
+pub fn reanchor_stale_tool_call_paths(
+    calls: &mut [AgentToolCall],
+    project_root: &Path,
+    user_prompt: &str,
+    stale_dirs: &[PathBuf],
+) {
+    for call in calls {
+        match call {
+            AgentToolCall::WriteFile { path, .. }
+            | AgentToolCall::EditFile { path, .. }
+            | AgentToolCall::CreateDir { path }
+            | AgentToolCall::DeleteFile { path } => {
+                *path =
+                    reanchor_stale_attached_write_path(path, project_root, user_prompt, stale_dirs);
+            }
+            AgentToolCall::MoveFile { from, to } => {
+                *from =
+                    reanchor_stale_attached_write_path(from, project_root, user_prompt, stale_dirs);
+                *to = reanchor_stale_attached_write_path(to, project_root, user_prompt, stale_dirs);
+            }
+            AgentToolCall::CreateSkill { .. } => {}
+        }
+    }
+}
+
+fn normalize_tool_rel_path(path: &str) -> String {
+    path.trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+fn strip_write_file_blocks_from_visible(full_reply: &str) -> String {
+    let lower = full_reply.to_ascii_lowercase();
+    let visible = if let Some(idx) = lower.rfind("</think>") {
+        &full_reply[idx + "</think>".len()..]
+    } else if lower.contains("<think>") {
+        return String::new();
+    } else {
+        full_reply
+    };
+
+    let mut stripped = visible.to_string();
+    if let Ok(re_write) = Regex::new(r"(?is)<write_file\b[^>]*>[\s\S]*?</write_file>") {
+        stripped = re_write.replace_all(&stripped, "").into_owned();
+    }
+    if let Ok(re_skill) = Regex::new(r"(?is)<create_skill\b[^>]*>[\s\S]*?</create_skill>") {
+        stripped = re_skill.replace_all(&stripped, "").into_owned();
+    }
+    if let Ok(re_unclosed) = Regex::new(r"(?is)<write_file\b[^>]*>[\s\S]*$") {
+        stripped = re_unclosed.replace_all(&stripped, "").into_owned();
+    }
+    stripped
+}
+
+fn max_fenced_code_block_chars(prose: &str) -> usize {
+    let mut in_fence = false;
+    let mut current_chars = 0usize;
+    let mut max_chars = 0usize;
+    for line in prose.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            if in_fence {
+                max_chars = max_chars.max(current_chars);
+                current_chars = 0;
+                in_fence = false;
+            } else {
+                in_fence = true;
+                current_chars = 0;
+            }
+        } else if in_fence {
+            current_chars += line.chars().count() + 1;
+        }
+    }
+    if in_fence {
+        max_chars = max_chars.max(current_chars);
+    }
+    max_chars
+}
+
+fn extract_mentioned_code_files(prose: &str) -> Vec<String> {
+    let Ok(re) = Regex::new(
+        r"(?i)(?:^|[^A-Za-z0-9_./\\-])([A-Za-z0-9_./\\-]+\.(?:rs|ts|tsx|js|jsx|py))(?:$|[^A-Za-z0-9_])",
+    ) else {
+        return Vec::new();
+    };
+    re.captures_iter(prose)
+        .filter_map(|c| c.get(1))
+        .map(|m| normalize_tool_rel_path(m.as_str()))
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Detects when the LLM created an empty folder (e.g. `src/`) or dumped large code blocks in chat
+/// prose instead of writing the referenced source files with `<write_file>`.
+pub fn needs_missing_code_file_write_retry(full_reply: &str, calls: &[AgentToolCall]) -> bool {
+    let prose = strip_write_file_blocks_from_visible(full_reply);
+    let max_code_chars = max_fenced_code_block_chars(&prose);
+    if max_code_chars < 150 {
+        return false;
+    }
+
+    let written_paths: Vec<String> = calls
+        .iter()
+        .filter_map(|c| match c {
+            AgentToolCall::WriteFile { path, .. } | AgentToolCall::EditFile { path, .. } => {
+                Some(normalize_tool_rel_path(path))
+            }
+            _ => None,
+        })
+        .collect();
+
+    let has_empty_created_dir = calls.iter().any(|c| {
+        let AgentToolCall::CreateDir { path } = c else {
+            return false;
+        };
+        let dir_prefix = format!("{}/", normalize_tool_rel_path(path));
+        !dir_prefix.eq("/") && !written_paths.iter().any(|wp| wp.starts_with(&dir_prefix))
+    });
+    if has_empty_created_dir {
+        return true;
+    }
+
+    if max_code_chars < 250 {
+        return false;
+    }
+    let mentioned = extract_mentioned_code_files(&prose);
+    mentioned.iter().any(|target| {
+        let target_base = target.rsplit('/').next().unwrap_or(target);
+        !written_paths.iter().any(|wp| {
+            wp == target
+                || wp.ends_with(&format!("/{target}"))
+                || wp.rsplit('/').next() == Some(target_base)
+        })
+    })
+}
+
+/// Merges follow-up/fixed `incoming` tool calls into `existing`, keeping earlier actions
+/// (like `CreateDir`, `README.md`, `MoveFile`) and deduplicating/updating `WriteFile` by path.
+pub fn merge_agent_tool_calls(
+    existing: Vec<AgentToolCall>,
+    incoming: Vec<AgentToolCall>,
+) -> Vec<AgentToolCall> {
+    let mut merged = existing;
+    for call in incoming {
+        match &call {
+            AgentToolCall::WriteFile { path, .. } => {
+                let key = normalize_tool_rel_path(path);
+                if let Some(slot) = merged.iter_mut().find(|c| {
+                    matches!(c, AgentToolCall::WriteFile { path: ep, .. } if normalize_tool_rel_path(ep) == key)
+                }) {
+                    *slot = call;
+                } else {
+                    merged.push(call);
+                }
+            }
+            AgentToolCall::CreateDir { path } => {
+                let key = normalize_tool_rel_path(path);
+                let exists = merged.iter().any(|c| {
+                    matches!(c, AgentToolCall::CreateDir { path: ep } if normalize_tool_rel_path(ep) == key)
+                });
+                if !exists {
+                    merged.push(call);
+                }
+            }
+            _ => {
+                if !merged.contains(&call) {
+                    merged.push(call);
+                }
+            }
+        }
+    }
+    merged
+}
+
 struct StaticSelfReviewContext<'a> {
+    db_manager: &'a DatabaseManager,
     endpoint: (&'a str, u16),
     session_id: &'a str,
     prompt: &'a str,
     workflow_mode: EngineeringWorkflowMode,
+    allow_file_mutations: bool,
     sampling: &'a QwenSamplingParams,
     cancel_flag: &'a AtomicBool,
     channel: &'a Channel<PipelineStepUpdate>,
+}
+
+fn record_internal_static_critic_penalty(
+    db_manager: &DatabaseManager,
+    domain: &str,
+    prompt: &str,
+    reply_excerpt: &str,
+    failed_actions: Vec<String>,
+    required_correction: &str,
+) {
+    let _ = ingest_external_critic_report(
+        db_manager,
+        ExternalCriticReport {
+            task_domain: domain.to_string(),
+            user_prompt: prompt.to_string(),
+            agent_reply_excerpt: reply_excerpt.chars().take(240).collect(),
+            score_out_of_10: 7.5,
+            severity: Some("minor".to_string()),
+            failed_actions,
+            dead_end_paths: Vec::new(),
+            required_correction: required_correction.to_string(),
+            critic_source: "internal_static_critic".to_string(),
+        },
+    );
+}
+
+fn emit_self_review_notice(ctx: &StaticSelfReviewContext<'_>, issue_count: usize) {
+    let _ = ctx.channel.send(PipelineStepUpdate {
+        session_id: ctx.session_id.to_string(),
+        current_iteration: 1,
+        status: PipelineStatus::ReviewerVerifying,
+        active_role: SubagentRole::Assistant,
+        stream_delta: None,
+        test_report: None,
+        patch_diff: None,
+        explanation: Some(format!(
+            "🔍 Статическое саморевью нашло дефекты ({issue_count}) — выполняю автоисправление..."
+        )),
+    });
+}
+
+fn build_self_review_messages(
+    messages: &[serde_json::Value],
+    full_reply: &str,
+    issues: &[String],
+) -> Vec<serde_json::Value> {
+    let mut fix_msgs = messages.to_vec();
+    fix_msgs.push(serde_json::json!({
+        "role": "assistant",
+        "content": sanitize_assistant_reply_for_fix_turn(full_reply),
+    }));
+    fix_msgs.push(serde_json::json!({
+        "role": "user",
+        "content": build_self_review_fix_prompt(issues),
+    }));
+    fix_msgs
+}
+
+/// Clean retry sampling for code self-review / compiler-fix passes: keeps logits undistorted
+/// (`repeat_penalty = 1.05`, `presence_penalty = 0.05`) while `dry_allowed_length = 12` blocks
+/// long runaway loops without corrupting Rust/TS syntax.
+fn with_anti_loop_retry_sampling(base: &QwenSamplingParams) -> QwenSamplingParams {
+    let mut retry = base.clone();
+    retry.temperature = retry.temperature.min(0.15);
+    retry.presence_penalty = 0.05;
+    retry.repeat_penalty = 1.05;
+    retry
+}
+
+fn emit_self_review_delta(ctx: &StaticSelfReviewContext<'_>, delta: &str) {
+    let _ = ctx.channel.send(PipelineStepUpdate {
+        session_id: ctx.session_id.to_string(),
+        current_iteration: 1,
+        status: PipelineStatus::CoderGenerating,
+        active_role: SubagentRole::Assistant,
+        stream_delta: Some(delta.to_string()),
+        test_report: None,
+        patch_diff: None,
+        explanation: None,
+    });
 }
 
 async fn maybe_run_static_self_review_fix(
     ctx: &StaticSelfReviewContext<'_>,
     messages: &[serde_json::Value],
     full_reply: &mut String,
-) {
-    let issues = audit_generated_code_in_reply(ctx.prompt, full_reply, ctx.workflow_mode);
+) -> bool {
+    let issues = audit_generated_code_in_reply_with_options(
+        ctx.prompt,
+        full_reply,
+        ctx.workflow_mode,
+        ctx.allow_file_mutations,
+    );
     if issues.is_empty() || ctx.cancel_flag.load(Ordering::SeqCst) {
-        return;
+        return false;
     }
-
-    let _ = ctx.channel.send(PipelineStepUpdate {
-        session_id: ctx.session_id.to_string(),
-        current_iteration: 1,
-        status: PipelineStatus::ReviewerVerifying,
-        active_role: SubagentRole::Reviewer,
-        stream_delta: Some("\n\n---\n\n".to_string()),
-        test_report: None,
-        patch_diff: None,
-        explanation: Some(format!(
-            "🔍 Статическое саморевью нашло дефекты ({}) — выполняю автоисправление...",
-            issues.len()
-        )),
-    });
-
-    let mut fix_msgs = messages.to_vec();
-    fix_msgs.push(serde_json::json!({
-        "role": "assistant",
-        "content": full_reply.as_str(),
-    }));
-    fix_msgs.push(serde_json::json!({
-        "role": "user",
-        "content": build_self_review_fix_prompt(&issues),
-    }));
-
-    if let Ok(fixed) = stream_local_llama_chat(
+    record_internal_static_critic_penalty(
+        ctx.db_manager,
+        "code_quality_static_audit",
+        ctx.prompt,
+        full_reply,
+        issues.clone(),
+        "Соблюдай строгие типы без any, не используй .unwrap() в prod Rust, параметризуй SQL и не используй не-const float-методы в const fn",
+    );
+    emit_self_review_notice(ctx, issues.len());
+    let fix_msgs = build_self_review_messages(messages, full_reply, &issues);
+    let retry_sampling = with_anti_loop_retry_sampling(ctx.sampling);
+    let fixed = stream_local_llama_chat(
         ctx.endpoint.0,
         ctx.endpoint.1,
         fix_msgs,
+        &retry_sampling,
+        ctx.cancel_flag,
+        |delta| emit_self_review_delta(ctx, delta),
+    )
+    .await;
+    if let Ok(reply) = fixed {
+        if !reply.trim().is_empty() {
+            *full_reply = reply;
+            return true;
+        }
+    }
+    false
+}
+
+struct PostGenTurnCtx<'a> {
+    app_handle: &'a tauri::AppHandle,
+    db_manager: &'a DatabaseManager,
+    endpoint: (&'a str, u16),
+    session_id: &'a str,
+    effective_prompt: &'a str,
+    history: &'a [ChatHistoryMessage],
+    project_path: Option<&'a str>,
+    extra_read_roots: &'a [PathBuf],
+    workflow_mode: EngineeringWorkflowMode,
+    allow_file_mutations: bool,
+    user_confirmed_destructive: bool,
+    sampling: &'a QwenSamplingParams,
+    cancel_flag: &'a AtomicBool,
+    channel: &'a Channel<PipelineStepUpdate>,
+}
+
+async fn stream_assistant_retry_pass(
+    ctx: &PostGenTurnCtx<'_>,
+    retry_msgs: Vec<serde_json::Value>,
+) -> Option<String> {
+    stream_local_llama_chat(
+        ctx.endpoint.0,
+        ctx.endpoint.1,
+        retry_msgs,
         ctx.sampling,
         ctx.cancel_flag,
         |delta| {
             let _ = ctx.channel.send(PipelineStepUpdate {
                 session_id: ctx.session_id.to_string(),
-                current_iteration: 1,
+                current_iteration: 0,
                 status: PipelineStatus::CoderGenerating,
                 active_role: SubagentRole::Assistant,
                 stream_delta: Some(delta.to_string()),
@@ -3085,10 +3722,202 @@ async fn maybe_run_static_self_review_fix(
         },
     )
     .await
+    .ok()
+}
+
+async fn maybe_retry_unclaimed_file_mutation(
+    ctx: &PostGenTurnCtx<'_>,
+    messages: &[serde_json::Value],
+    full_reply: &mut String,
+    calls: &mut Vec<AgentToolCall>,
+) {
+    if !should_retry_missing_requested_file(&MissingFileRetryCheck {
+        prompt: ctx.effective_prompt,
+        history: ctx.history,
+        full_reply,
+        calls,
+        allow_file_mutations: ctx.allow_file_mutations,
+    }) {
+        return;
+    }
+    let target_file = extract_requested_target_file(ctx.effective_prompt, ctx.history);
+    let mut retry_msgs = messages.to_vec();
+    retry_msgs.push(serde_json::json!({
+        "role": "assistant",
+        "content": full_reply.as_str(),
+    }));
+    retry_msgs.push(serde_json::json!({
+        "role": "user",
+        "content": build_missing_file_mutation_retry_prompt(target_file.as_deref()),
+    }));
+    if let Some(corrected) = stream_assistant_retry_pass(ctx, retry_msgs).await {
+        *full_reply = merge_missing_mutation_retry_reply(full_reply, &corrected);
+        *calls = parse_agent_tool_calls(full_reply);
+    }
+}
+
+async fn maybe_retry_missing_code_files(
+    ctx: &PostGenTurnCtx<'_>,
+    messages: &[serde_json::Value],
+    full_reply: &mut String,
+    calls: &mut Vec<AgentToolCall>,
+) {
+    if ctx.cancel_flag.load(Ordering::SeqCst)
+        || !needs_missing_code_file_write_retry(full_reply, calls)
     {
-        if !fixed.trim().is_empty() {
-            *full_reply = fixed;
+        return;
+    }
+    record_internal_static_critic_penalty(
+        ctx.db_manager,
+        "file_write_execution",
+        ctx.effective_prompt,
+        full_reply,
+        vec![
+            "Создал пустую папку или вывел код только в чат без тега <write_file>".to_string(),
+        ],
+        "Записывай файлы кода на диск через реальный тег <write_file path=\"...\"> вместо вывода только в чат",
+    );
+    let mut retry_msgs = messages.to_vec();
+    retry_msgs.push(serde_json::json!({
+        "role": "assistant",
+        "content": full_reply.as_str(),
+    }));
+    retry_msgs.push(serde_json::json!({
+        "role": "user",
+        "content": "СИСТЕМНАЯ ПРОВЕРКА: ты создал(а) папку или показал(а) код только в чате, НЕ записав файлы кода на диск! ПРЯМО СЕЙЧАС запиши все необходимые файлы кода (например `src/main.rs`, `src/lib.rs`, `src/tests.rs` и т.д.) через реальные теги `<write_file path=\"...\">...</write_file>` без заглушек.",
+    }));
+    if let Some(extra_reply) = stream_assistant_retry_pass(ctx, retry_msgs).await {
+        let extra_calls = parse_agent_tool_calls(&extra_reply);
+        if !extra_calls.is_empty() {
+            let prev = std::mem::take(calls);
+            *calls = merge_agent_tool_calls(prev, extra_calls);
+            full_reply.push_str("\n\n");
+            full_reply.push_str(&extra_reply);
         }
+    }
+}
+
+async fn run_post_gen_self_review_and_merge(
+    ctx: &PostGenTurnCtx<'_>,
+    messages: &[serde_json::Value],
+    full_reply: &mut String,
+    calls: &mut Vec<AgentToolCall>,
+    can_mutate_disk: bool,
+) {
+    if ctx.cancel_flag.load(Ordering::SeqCst) {
+        return;
+    }
+    let fixed_by_review = maybe_run_static_self_review_fix(
+        &StaticSelfReviewContext {
+            db_manager: ctx.db_manager,
+            endpoint: ctx.endpoint,
+            session_id: ctx.session_id,
+            prompt: ctx.effective_prompt,
+            workflow_mode: ctx.workflow_mode,
+            allow_file_mutations: can_mutate_disk,
+            sampling: ctx.sampling,
+            cancel_flag: ctx.cancel_flag,
+            channel: ctx.channel,
+        },
+        messages,
+        full_reply,
+    )
+    .await;
+    if fixed_by_review && can_mutate_disk {
+        let fixed_calls = parse_agent_tool_calls(full_reply);
+        if !fixed_calls.is_empty() {
+            let prev = std::mem::take(calls);
+            *calls = merge_agent_tool_calls(prev, fixed_calls);
+        }
+    }
+}
+
+fn emit_workspace_mutation_events(
+    app_handle: &tauri::AppHandle,
+    results: &[crate::commands::agent_tools::AgentActionResult],
+) {
+    let changed_files: Vec<String> = results
+        .iter()
+        .filter(|r| {
+            r.success
+                && matches!(
+                    r.action.as_str(),
+                    "write_file"
+                        | "edit_file"
+                        | "move_file"
+                        | "create_skill"
+                        | "create_dir"
+                        | "delete_file"
+                )
+        })
+        .map(|r| r.absolute_path.clone())
+        .collect();
+    if !changed_files.is_empty() {
+        let _ = app_handle.emit("workspace:files-changed", &changed_files);
+    }
+    if results
+        .iter()
+        .any(|r| r.success && r.action == "create_skill")
+    {
+        let _ = app_handle.emit("customizations:updated", true);
+    }
+}
+
+fn execute_and_report_disk_mutations(ctx: &PostGenTurnCtx<'_>, calls: &mut [AgentToolCall]) {
+    let Some(root_str) = ctx.project_path else {
+        return;
+    };
+    let root = Path::new(root_str);
+    normalize_explicit_root_file_calls(ctx.effective_prompt, ctx.history, calls);
+    reanchor_stale_tool_call_paths(calls, root, ctx.effective_prompt, ctx.extra_read_roots);
+    let (results, snapshot_rel) = execute_agent_tool_calls_with_prompt_approval(
+        root,
+        calls,
+        ctx.user_confirmed_destructive,
+        ctx.effective_prompt,
+    );
+    let mut summary = format_actions_summary_md(&results);
+    if let Some(snap) = snapshot_rel {
+        summary = format!(
+            "\n\n🛡️ **Создан защитный снапшот перед удалением/правкой:** `{snap}`\n{summary}"
+        );
+    }
+    if !summary.is_empty() {
+        let _ = ctx.channel.send(PipelineStepUpdate {
+            session_id: ctx.session_id.to_string(),
+            current_iteration: 0,
+            status: PipelineStatus::CoderGenerating,
+            active_role: SubagentRole::Assistant,
+            stream_delta: Some(summary),
+            test_report: None,
+            patch_diff: None,
+            explanation: None,
+        });
+    }
+    emit_workspace_mutation_events(ctx.app_handle, &results);
+}
+
+async fn run_post_generation_file_pipeline(
+    ctx: &PostGenTurnCtx<'_>,
+    messages: &[serde_json::Value],
+    full_reply: &mut String,
+) {
+    let can_mutate_disk = ctx.allow_file_mutations
+        && !ctx.cancel_flag.load(Ordering::SeqCst)
+        && ctx.project_path.map(Path::new).is_some_and(Path::is_dir);
+    let mut calls = if can_mutate_disk {
+        parse_agent_tool_calls(full_reply)
+    } else {
+        Vec::new()
+    };
+    if can_mutate_disk {
+        maybe_retry_unclaimed_file_mutation(ctx, messages, full_reply, &mut calls).await;
+        maybe_retry_missing_code_files(ctx, messages, full_reply, &mut calls).await;
+    }
+    run_post_gen_self_review_and_merge(ctx, messages, full_reply, &mut calls, can_mutate_disk)
+        .await;
+    if can_mutate_disk && !calls.is_empty() && !ctx.cancel_flag.load(Ordering::SeqCst) {
+        execute_and_report_disk_mutations(ctx, &mut calls);
     }
 }
 
@@ -3146,12 +3975,13 @@ async fn run_conversational_chat(
         turbo_enabled && should_allow_file_mutations(&effective_prompt, history);
     let user_confirmed_destructive =
         turbo_enabled && has_user_confirmed_destructive_action(&effective_prompt, history);
-    let include_workspace_now = should_inject_workspace_snapshot(
-        &effective_prompt,
-        history,
-        context_files,
-        !invoked_customizations.is_empty(),
-    );
+    let include_workspace_now = allow_file_mutations
+        || should_inject_workspace_snapshot(
+            &effective_prompt,
+            history,
+            context_files,
+            !invoked_customizations.is_empty(),
+        );
     let workspace_snapshot = if include_workspace_now {
         let base_snap = build_workspace_context_snapshot(project_path);
         let repo_map = project_path
@@ -3236,9 +4066,7 @@ async fn run_conversational_chat(
                     &items,
                     true,
                 )),
-                Ok(_) => Some(format!(
-                    "[ВЕБ-ПОИСК `{enriched_query}`]: по запросу ничего не найдено."
-                )),
+                Ok(_) => Some(format_empty_web_search_notice(&enriched_query)),
                 Err(e) => Some(format!("[ОШИБКА ВЕБ-ПОИСКА `{enriched_query}`]: {e}")),
             }
         } else {
@@ -3289,6 +4117,7 @@ async fn run_conversational_chat(
     let use_two_pass_deep = prepared.use_two_pass_deep;
     let is_skill_task = prepared.is_skill_task;
     let workflow_mode = prepared.workflow_mode;
+    let effective_allow_file_mutations = prepared.effective_allow_file_mutations;
 
     // 2-Pass Deep Agent (Architect -> Writer + Self-Critique):
     // For detailed skills, specs, architectures, and expansions, run a fast silent blueprint pass
@@ -3359,7 +4188,7 @@ async fn run_conversational_chat(
             let compact_system = build_assistant_system_prompt(
                 project_path,
                 turbo_enabled,
-                allow_file_mutations,
+                effective_allow_file_mutations,
                 user_confirmed_destructive,
                 active_model_name.as_deref(),
                 &[],  // Drop heavy skill docs on emergency 8K overflow retry
@@ -3525,9 +4354,7 @@ async fn run_conversational_chat(
                                 false,
                             ));
                         }
-                        Ok(_) => obs_parts.push(format!(
-                            "[ВЕБ-ПОИСК `{enriched_query}`]: результатов не найдено"
-                        )),
+                        Ok(_) => obs_parts.push(format_empty_web_search_notice(&enriched_query)),
                         Err(e) => {
                             obs_parts.push(format!("[ОШИБКА ВЕБ-ПОИСКА `{enriched_query}`]: {e}"))
                         }
@@ -3699,131 +4526,25 @@ async fn run_conversational_chat(
 
     match result {
         Ok(mut full_reply) => {
-            if allow_file_mutations && !cancel_flag.load(Ordering::SeqCst) {
-                if let Some(root_str) = project_path {
-                    let root = Path::new(root_str);
-                    if root.is_dir() {
-                        let mut calls = parse_agent_tool_calls(&full_reply);
-                        // Self-Verification Guard: if the model claimed it wrote/expanded/renamed a file
-                        // WITHOUT emitting any actual tool tag, force 1 automatic correction pass!
-                        if calls.is_empty() && claims_file_mutation_without_tool_call(&full_reply) {
-                            let mut retry_msgs = messages.clone();
-                            retry_msgs.push(serde_json::json!({
-                                "role": "assistant",
-                                "content": full_reply,
-                            }));
-                            retry_msgs.push(serde_json::json!({
-                                "role": "user",
-                                "content": "СИСТЕМНАЯ ПРОВЕРКА: на диске НИЧЕГО не изменилось, потому что ты не вывел(а) ни одного XML-тега (<write_file>, <edit_file>, <move_file>, <create_skill>). Выполни действие ПРЯМО СЕЙЧАС, выведя реальный XML-тег с полным, глубоким и детальным содержимым файла (или <move_file path=\"...\" to_path=\"...\" /> для переименования).",
-                            }));
-                            if let Ok(corrected) = stream_local_llama_chat(
-                                &endpoint.0,
-                                endpoint.1,
-                                retry_msgs,
-                                &sampling,
-                                cancel_flag,
-                                |delta| {
-                                    let _ = channel.send(PipelineStepUpdate {
-                                        session_id: session_id.to_string(),
-                                        current_iteration: 0,
-                                        status: PipelineStatus::CoderGenerating,
-                                        active_role: SubagentRole::Assistant,
-                                        stream_delta: Some(delta.to_string()),
-                                        test_report: None,
-                                        patch_diff: None,
-                                        explanation: None,
-                                    });
-                                },
-                            )
-                            .await
-                            {
-                                full_reply = corrected;
-                                calls = parse_agent_tool_calls(&full_reply);
-                            }
-                        }
-
-                        if !calls.is_empty() {
-                            for call in &mut calls {
-                                match call {
-                                    AgentToolCall::WriteFile { path, .. }
-                                    | AgentToolCall::EditFile { path, .. }
-                                    | AgentToolCall::CreateDir { path } => {
-                                        *path = reanchor_stale_attached_write_path(
-                                            path,
-                                            root,
-                                            &effective_prompt,
-                                            &extra_read_roots,
-                                        );
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            let (results, snapshot_rel) = execute_agent_tool_calls_with_approval(
-                                root,
-                                &calls,
-                                user_confirmed_destructive,
-                            );
-                            let mut summary = format_actions_summary_md(&results);
-                            if let Some(snap) = snapshot_rel {
-                                summary = format!(
-                                    "\n\n🛡️ **Создан защитный снапшот перед удалением/правкой:** `{snap}`\n{summary}"
-                                );
-                            }
-                            if !summary.is_empty() {
-                                let _ = channel.send(PipelineStepUpdate {
-                                    session_id: session_id.to_string(),
-                                    current_iteration: 0,
-                                    status: PipelineStatus::CoderGenerating,
-                                    active_role: SubagentRole::Assistant,
-                                    stream_delta: Some(summary),
-                                    test_report: None,
-                                    patch_diff: None,
-                                    explanation: None,
-                                });
-                            }
-                            let changed_files: Vec<String> = results
-                                .iter()
-                                .filter(|r| {
-                                    r.success
-                                        && (r.action == "write_file"
-                                            || r.action == "edit_file"
-                                            || r.action == "move_file"
-                                            || r.action == "create_skill"
-                                            || r.action == "create_dir"
-                                            || r.action == "delete_file")
-                                })
-                                .map(|r| r.absolute_path.clone())
-                                .collect();
-                            if !changed_files.is_empty() {
-                                let _ = app_handle.emit("workspace:files-changed", &changed_files);
-                            }
-                            if results
-                                .iter()
-                                .any(|r| r.success && r.action == "create_skill")
-                            {
-                                let _ = app_handle.emit("customizations:updated", true);
-                            }
-                        }
-                    }
-                }
-            }
+            let post_ctx = PostGenTurnCtx {
+                app_handle,
+                db_manager,
+                endpoint: (&endpoint.0, endpoint.1),
+                session_id,
+                effective_prompt: &effective_prompt,
+                history,
+                project_path,
+                extra_read_roots: &extra_read_roots,
+                workflow_mode,
+                allow_file_mutations: effective_allow_file_mutations,
+                user_confirmed_destructive,
+                sampling: &sampling,
+                cancel_flag,
+                channel,
+            };
+            run_post_generation_file_pipeline(&post_ctx, &messages, &mut full_reply).await;
 
             if !cancel_flag.load(Ordering::SeqCst) {
-                maybe_run_static_self_review_fix(
-                    &StaticSelfReviewContext {
-                        endpoint: (&endpoint.0, endpoint.1),
-                        session_id,
-                        prompt: &effective_prompt,
-                        workflow_mode,
-                        sampling: &sampling,
-                        cancel_flag,
-                        channel,
-                    },
-                    &messages,
-                    &mut full_reply,
-                )
-                .await;
-
                 let persisted_tags = persist_remember_tags_from_reply(db_manager, &full_reply);
                 if auto_web_context.is_some() || !tool_outputs.is_empty() {
                     let _ = persist_research_conclusion_if_requested(
@@ -3955,36 +4676,307 @@ pub fn strip_invoked_commands_from_prompt(
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Detects when the model falsely claims it created/updated/expanded/renamed a file
-/// in prose without emitting any actual `<write_file>`/`<edit_file>`/`<move_file>`/`<create_skill>` tag.
+const FILE_MUTATION_CLAIM_MARKERS: &[&str] = &[
+    "обновил файл",
+    "обновлён файл",
+    "расширил файл",
+    "расширил скилл",
+    "переименовал файл",
+    "переименован",
+    "создал файл",
+    "создан файл",
+    "записал в файл",
+    "сохранил файл",
+    "готово! файл",
+    "готово, файл",
+    "я обновил",
+    "я расширил",
+    "я переименовал",
+    "я создал",
+    "добавил в файл",
+    "внёс изменения",
+    "изменения внесены",
+    "удалён",
+    "удален",
+    "удалил",
+    "файл убран",
+    "создаю файл",
+    "пишу файл",
+    "записываю файл",
+    "создаю документ",
+    "записываю документ",
+    "теперь создаю",
+    "сейчас создам файл",
+];
+
+/// Detects when the model falsely claims it created/updated/expanded/renamed/deleted a file
+/// (or announces `"Теперь создаю файл:"`) in prose without emitting any actual tool tag.
 pub fn claims_file_mutation_without_tool_call(reply: &str) -> bool {
     let visible = match reply.rfind("</think>") {
         Some(idx) => &reply[idx + "</think>".len()..],
         None => reply,
     };
     let lower = visible.to_lowercase();
-    let claim_markers = [
-        "обновил файл",
-        "обновлён файл",
-        "расширил файл",
-        "расширил скилл",
-        "переименовал файл",
-        "переименован",
-        "создал файл",
-        "создан файл",
-        "записал в файл",
-        "сохранил файл",
-        "готово! файл",
-        "готово, файл",
-        "я обновил",
-        "я расширил",
-        "я переименовал",
-        "я создал",
-        "добавил в файл",
-        "внёс изменения",
-        "изменения внесены",
+    if FILE_MUTATION_CLAIM_MARKERS
+        .iter()
+        .any(|m| lower.contains(m))
+    {
+        return true;
+    }
+    lower.contains("команда")
+        && (lower.contains("выполнена") || lower.contains("успешно выполнена"))
+}
+
+static INLINE_REQUESTED_FILENAME_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(?:^|[\s(\[`"'«])([A-Za-zА-Яа-яЁё0-9_./\\-]+\.(?:md|rs|ts|tsx|js|jsx|py|toml|json|yaml|yml|sql|html|css|txt|sh|ps1|go|java|kt|cpp|c|h))(?:$|[\s)\],.;:!?"'`»])"#,
+    )
+    .ok()
+});
+
+fn extract_inline_requested_filename(text: &str) -> Option<String> {
+    let re = INLINE_REQUESTED_FILENAME_RE.as_ref()?;
+    for cap in re.captures_iter(text) {
+        let Some(m) = cap.get(1) else {
+            continue;
+        };
+        let prefix = &text[..m.start()];
+        if prefix.ends_with("://") || prefix.ends_with('/') {
+            continue;
+        }
+        let cleaned = m
+            .as_str()
+            .trim()
+            .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '«' | '»'))
+            .replace('\\', "/");
+        if !cleaned.is_empty() && !cleaned.contains("..") {
+            return Some(cleaned);
+        }
+    }
+    None
+}
+
+/// Extracts an explicitly requested target file path from the current prompt or from the
+/// original user task before a Deep Discovery clarification round.
+pub fn extract_requested_target_file(
+    prompt: &str,
+    history: &[ChatHistoryMessage],
+) -> Option<String> {
+    if let Some(direct) = extract_explicit_requested_filename(prompt)
+        .or_else(|| extract_inline_requested_filename(prompt))
+    {
+        return Some(direct);
+    }
+    if !has_prior_discovery_round(history) {
+        return None;
+    }
+    let (orig_prompt, orig_explicit) = extract_original_task_before_discovery(history)?;
+    orig_explicit.or_else(|| extract_inline_requested_filename(&orig_prompt))
+}
+
+/// Ensures that when the user explicitly requested a `.md` file path (e.g. `kafel-android.md`
+/// in the workspace root) and the LLM accidentally emitted `<create_skill>` instead of
+/// `<write_file>`, the call is normalized to `WriteFile` at the requested path with valid YAML
+/// frontmatter instead of polluting `.agents/skills/`.
+pub fn normalize_explicit_root_file_calls(
+    prompt: &str,
+    history: &[ChatHistoryMessage],
+    calls: &mut [AgentToolCall],
+) {
+    let Some(target) = extract_requested_target_file(prompt, history) else {
+        return;
+    };
+    let target_lower = target.to_ascii_lowercase();
+    if !target_lower.ends_with(".md") || target_lower.contains(".agents/skills/") {
+        return;
+    }
+    let already_writes_target = calls.iter().any(|call| {
+        matches!(call, AgentToolCall::WriteFile { path, .. }
+            if path.trim().replace('\\', "/").eq_ignore_ascii_case(&target))
+    });
+    if already_writes_target {
+        return;
+    }
+    for call in calls.iter_mut() {
+        if let AgentToolCall::CreateSkill {
+            name,
+            description,
+            content,
+            ..
+        } = call
+        {
+            let trimmed = content.trim_start();
+            let final_content = if trimmed.starts_with("---") {
+                content.clone()
+            } else {
+                format!("---\nname: {name}\ndescription: {description}\n---\n\n{trimmed}")
+            };
+            *call = AgentToolCall::WriteFile {
+                path: target.clone(),
+                content: final_content,
+            };
+            break;
+        }
+    }
+}
+
+/// Input options for [`should_retry_missing_requested_file`].
+pub struct MissingFileRetryCheck<'a> {
+    pub prompt: &'a str,
+    pub history: &'a [ChatHistoryMessage],
+    pub full_reply: &'a str,
+    pub calls: &'a [AgentToolCall],
+    pub allow_file_mutations: bool,
+}
+
+/// Returns `true` when disk file mutations are allowed and the model emitted zero tool calls,
+/// yet either claimed/announced a file mutation in prose OR omitted an explicitly requested
+/// target file (from the current prompt or the pre-Discovery task).
+pub fn should_retry_missing_requested_file(check: &MissingFileRetryCheck<'_>) -> bool {
+    if !check.allow_file_mutations || !check.calls.is_empty() {
+        return false;
+    }
+    claims_file_mutation_without_tool_call(check.full_reply)
+        || extract_requested_target_file(check.prompt, check.history).is_some()
+}
+
+/// Merges a retry reply with the initial assistant reply: if the retry reply is primarily
+/// raw `<write_file>`/`<create_skill>` tags (< 80 visible prose chars), appends it so earlier
+/// prose (such as Expert Decision stack justification) is preserved; otherwise replaces.
+pub fn merge_missing_mutation_retry_reply(existing: &str, retry_reply: &str) -> String {
+    let prose_after_strip = strip_write_file_blocks_from_visible(retry_reply);
+    if prose_after_strip.trim().chars().count() < 80 {
+        format!("{existing}\n\n{retry_reply}")
+    } else {
+        retry_reply.to_string()
+    }
+}
+
+/// Builds a targeted retry instruction when the model skipped emitting a required file mutation XML tag.
+pub fn build_missing_file_mutation_retry_prompt(target_file: Option<&str>) -> String {
+    match target_file {
+        Some(file) => format!(
+            "СИСТЕМНАЯ ПРОВЕРКА: на диске НИЧЕГО не изменилось, потому что ты не вывел(а) ни одного XML-тега (<write_file>, <edit_file>, <move_file>, <delete_file>, <create_skill>). \
+             Выполни действие ПРЯМО СЕЙЧАС: выведи реальный XML-тег `<write_file path=\"{file}\">...</write_file>` с полным готовым содержимым файла `{file}` \
+             (или `<move_file>` / `<delete_file>`, если задача — переименовать или удалить `{file}`). \
+             НИКОГДА не пиши фразы вроде «Теперь создаю файл:» без самого XML-тега!"
+        ),
+        None => "СИСТЕМНАЯ ПРОВЕРКА: на диске НИЧЕГО не изменилось, потому что ты не вывел(а) ни одного XML-тега (<write_file>, <edit_file>, <move_file>, <delete_file>, <create_skill>). \
+                 Выполни действие ПРЯМО СЕЙЧАС, выведя реальный XML-тег с полным содержимым файла (или <move_file path=\"...\" to_path=\"...\" /> / <delete_file path=\"...\" />)."
+            .to_string(),
+    }
+}
+
+/// Extracts an explicitly requested file name with extension from user prompts like:
+/// `"назови его kaka1.md"`, `"назови kaka.1md"`, `"файл src/calc.rs"`, `"скилл review.md"`.
+pub fn extract_explicit_requested_filename(prompt: &str) -> Option<String> {
+    let re = Regex::new(
+        r#"(?i)(?:назови(?:\s+(?:его|её|ее|файл|скилл))?|файл|скилл|имя\s+файла|name\s+it|called|file)\s*[:\-–—]?\s*[`"'«]?([A-Za-zА-Яа-яЁё0-9_./\\-]+\.([A-Za-z0-9]{1,8}))[`"'»]?(?:$|[\s.,;!?\)\]»"'`])"#,
+    )
+    .ok()?;
+    for cap in re.captures_iter(prompt) {
+        let (Some(full_name), Some(ext)) = (cap.get(1), cap.get(2)) else {
+            continue;
+        };
+        if !ext.as_str().chars().any(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let cleaned = full_name
+            .as_str()
+            .trim()
+            .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '«' | '»'))
+            .replace('\\', "/");
+        if !cleaned.is_empty() && !cleaned.contains("..") {
+            return Some(cleaned);
+        }
+    }
+    None
+}
+
+fn extract_last_touched_file_path(last_touched_block: &str) -> Option<String> {
+    let re = Regex::new(r"Путь:\s*`([^`]+)`").ok()?;
+    re.captures(last_touched_block)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn is_new_file_creation_prompt(prompt: &str) -> bool {
+    let lower = prompt.trim().to_lowercase();
+    const CREATE_SIGNALS: &[&str] = &[
+        "создай",
+        "напиши",
+        "сделай",
+        "назови",
+        "новый",
+        "новую",
+        "новое",
+        "create",
+        "write",
+        "new",
     ];
-    claim_markers.iter().any(|m| lower.contains(m))
+    const EDIT_EXISTING_SIGNALS: &[&str] = &[
+        "переведи",
+        "дополни",
+        "расширь",
+        "обнови",
+        "отредактируй",
+        "удали",
+        "переименуй",
+    ];
+    CREATE_SIGNALS.iter().any(|s| lower.contains(s))
+        && !EDIT_EXISTING_SIGNALS.iter().any(|s| lower.contains(s))
+}
+
+fn paths_refer_to_different_files(requested: &str, last_path: &str) -> bool {
+    let req_norm = normalize_tool_rel_path(requested);
+    let last_norm = normalize_tool_rel_path(last_path);
+    if req_norm == last_norm {
+        return false;
+    }
+    let req_base = req_norm.rsplit('/').next().unwrap_or(&req_norm);
+    let last_base = last_norm.rsplit('/').next().unwrap_or(&last_norm);
+    req_base != last_base
+}
+
+fn extract_single_noncritical_delete_target_from_prompt(
+    prompt: &str,
+    project_path: Option<&str>,
+) -> Option<String> {
+    let root = project_path.map(Path::new).filter(|p| p.is_dir())?;
+    let re = Regex::new(
+        r#"(?:^|[\s`"'(«])([A-Za-zА-Яа-яЁё0-9_./\\-]+\.[A-Za-z0-9]{1,8})(?:$|[\s.,;!?\)\]»"'`])"#,
+    )
+    .ok()?;
+    let mut candidates: Vec<String> = Vec::new();
+    for cap in re.captures_iter(prompt) {
+        let Some(m) = cap.get(1) else {
+            continue;
+        };
+        let cand = m.as_str().trim().replace('\\', "/");
+        if cand.contains("..") {
+            continue;
+        }
+        let ext = cand.rsplit('.').next().unwrap_or("");
+        if !ext.chars().any(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(&cand)) {
+            candidates.push(cand);
+        }
+    }
+    if candidates.len() != 1 {
+        return None;
+    }
+    let target = candidates.pop()?;
+    let call = AgentToolCall::DeleteFile {
+        path: target.clone(),
+    };
+    if is_explicit_single_noncritical_file_delete(root, prompt, &call) {
+        Some(target)
+    } else {
+        None
+    }
 }
 
 /// Extracts the most recently created/modified file or skill path from assistant history
@@ -4073,54 +5065,117 @@ pub fn has_user_confirmed_destructive_action(
     confirm_prefixes.iter().any(|p| lower.starts_with(p))
 }
 
-/// Plan-First Gate: allows Turbo file creation/editing ONLY when:
-/// 1) The user explicitly approves a plan already discussed in `history`, OR
-/// 2) The user explicitly asks to create/edit a specific named file right now (e.g. `создай файл hello.py`).
-///
-/// Prevents the model from silently creating unsolicited files during brainstorming or planning!
-pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMessage]) -> bool {
-    let lower = user_prompt.trim().to_lowercase();
-    if lower.is_empty() {
-        return false;
-    }
-
-    // 1. Explicit direct creation/editing request (Antigravity-style immediate action)
-    let direct_file_verbs = [
-        "создай файл",
-        "создай скилл",
-        "создай мне скилл",
-        "создай компонент",
-        "создай модуль",
-        "создай скрипт",
-        "напиши файл",
-        "напиши скрипт",
-        "напиши функцию в",
-        "измени файл",
-        "обнови файл",
-        "отредактируй",
-        "поправь файл",
-        "исправь в файле",
-        "запиши в файл",
-        "переименуй",
-        "перемести",
-        "расширь",
-        "детализируй",
-        "распиши подробн",
-        "углуби",
-        "доработай",
-        "create file",
-        "create skill",
-        "write file",
-        "edit file",
-        "update file",
-        "rename",
-        "move file",
-        "expand",
+fn is_explicit_cancellation_reply(lower: &str) -> bool {
+    const CANCEL_MARKERS: &[&str] = &[
+        "отмена",
+        "отмени",
+        "не надо",
+        "не нужно",
+        "стоп",
+        "забудь",
+        "cancel",
+        "stop",
     ];
-    if direct_file_verbs.iter().any(|v| lower.contains(v)) {
+    CANCEL_MARKERS.iter().any(|m| {
+        lower.strip_prefix(m).is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_')
+        })
+    })
+}
+
+const DIRECT_FILE_MUTATION_VERBS: &[&str] = &[
+    "создай файл",
+    "создай скилл",
+    "создай мне скилл",
+    "создай компонент",
+    "создай модуль",
+    "создай скрипт",
+    "создай код",
+    "напиши код",
+    "создай проект",
+    "сделай калькулятор",
+    "создай калькулятор",
+    "создай приложение",
+    "напиши программу",
+    "напиши файл",
+    "напиши скрипт",
+    "напиши функцию в",
+    "измени файл",
+    "обнови файл",
+    "отредактируй",
+    "поправь файл",
+    "исправь в файле",
+    "запиши в файл",
+    "переименуй",
+    "перемести",
+    "расширь",
+    "детализируй",
+    "распиши подробн",
+    "углуби",
+    "доработай",
+    "create file",
+    "create skill",
+    "create code",
+    "write file",
+    "write code",
+    "edit file",
+    "update file",
+    "rename",
+    "move file",
+    "expand",
+];
+
+const PLAN_APPROVAL_MARKERS: &[&str] = &[
+    "утверждаю",
+    "подтверждаю",
+    "согласен",
+    "поехали",
+    "приступай",
+    "делай",
+    "создавай",
+    "реализуй",
+    "выполняй",
+    "начинай",
+    "запускай",
+    "продолжай",
+    "переведи",
+    "перепиши",
+    "дополни",
+    "улучши",
+    "допиши",
+    "поправь",
+    "исправь",
+    "сократи",
+    "отформатируй",
+    "approve",
+    "go ahead",
+    "proceed",
+    "translate",
+    "rewrite",
+];
+
+const PLAN_APPROVAL_PREFIXES: &[&str] = &[
+    "да ", "да,", "да.", "да!", "ок ", "ок,", "ок.", "ok ", "ok,", "yes ",
+];
+
+fn has_direct_file_mutation_request(lower: &str) -> bool {
+    if DIRECT_FILE_MUTATION_VERBS.iter().any(|v| lower.contains(v)) {
         return true;
     }
-    // Flexible verb+noun match (e.g. "создай новый скилл", "создай команду для его вызова")
+    const DELETE_WHOLE_WORDS: &[&str] = &["удали", "удалить", "удаляй", "удалите"];
+    const DELETE_PHRASES: &[&str] = &["убери файл", "сотри файл", "delete file", "remove file"];
+    if contains_whole_word(lower, DELETE_WHOLE_WORDS)
+        || DELETE_PHRASES
+            .iter()
+            .any(|p| contains_word_bounded(lower, p))
+    {
+        return true;
+    }
+    if has_flexible_complex_creation_intent(lower) {
+        return true;
+    }
     let has_create_verb =
         lower.contains("создай") || lower.contains("сделай") || lower.contains("напиши");
     let has_artifact_noun = lower.contains("скилл")
@@ -4129,66 +5184,55 @@ pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMess
         || lower.contains("скрипт")
         || lower.contains("компонент")
         || lower.contains("модуль");
-    if has_create_verb && has_artifact_noun {
-        return true;
-    }
+    has_create_verb && has_artifact_noun
+}
 
-    // 2. Plan approval after assistant has already responded in the conversation
-    let has_assistant_turn = history.iter().any(|m| m.role == "assistant");
-    if !has_assistant_turn {
+fn has_plan_approval_reply(lower: &str, history: &[ChatHistoryMessage]) -> bool {
+    if !history.iter().any(|m| m.role == "assistant") {
         return false;
     }
-
-    let approval_markers = [
-        "утверждаю",
-        "подтверждаю",
-        "согласен",
-        "поехали",
-        "приступай",
-        "делай",
-        "создавай",
-        "реализуй",
-        "выполняй",
-        "начинай",
-        "запускай",
-        "продолжай",
-        "переведи",
-        "перепиши",
-        "дополни",
-        "улучши",
-        "допиши",
-        "поправь",
-        "исправь",
-        "сократи",
-        "отформатируй",
-        "approve",
-        "go ahead",
-        "proceed",
-        "translate",
-        "rewrite",
-    ];
-    if approval_markers.iter().any(|m| lower.contains(m)) {
+    if PLAN_APPROVAL_MARKERS.iter().any(|m| lower.contains(m))
+        || PLAN_APPROVAL_PREFIXES.iter().any(|p| lower.starts_with(p))
+    {
         return true;
     }
-
-    let approval_prefixes = [
-        "да ", "да,", "да.", "да!", "ок ", "ок,", "ок.", "ok ", "ok,", "yes ",
-    ];
-    if approval_prefixes.iter().any(|p| lower.starts_with(p)) {
-        return true;
-    }
-
     matches!(
-        lower.as_str(),
+        lower,
         "да" | "да!" | "ок" | "ок!" | "ok" | "ok!" | "yes" | "yes!" | "go" | "давай"
     )
+}
+
+/// Plan-First & Deep Discovery Gate: allows Turbo file creation/editing ONLY when:
+/// 1) Deep Discovery is NOT holding Turn 1 of an under-specified complex creation request, AND
+/// 2) Either the user explicitly answers/delegates after a prior discovery/plan round in `history`,
+///    OR explicitly asks to create/edit/delete a concrete file or skip discovery right now.
+///
+/// Prevents the model from silently creating unsolicited or shallow stub files!
+pub fn should_allow_file_mutations(user_prompt: &str, history: &[ChatHistoryMessage]) -> bool {
+    let lower = user_prompt.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if should_trigger_deep_discovery(user_prompt, history, is_skill_creation_request(user_prompt)) {
+        return false;
+    }
+    if has_prior_discovery_round(history)
+        && !is_explicit_cancellation_reply(&lower)
+        && (is_user_unsure_or_delegating_decision(user_prompt) || lower.chars().count() >= 2)
+    {
+        return true;
+    }
+    has_direct_file_mutation_request(&lower) || has_plan_approval_reply(&lower, history)
 }
 
 /// Static KV-cache-safe invariant rules placed at the VERY START of every system prompt.
 /// Contains NO dynamic data (no date, no workspace path, no memory) so llama-server hits KV cache!
 /// When a full compiled `kernel_prompt.txt` (already containing tool tags) is provided, avoids
 /// duplicating the fallback 1800-token rules block so RX 580 prompt prefill stays fast.
-fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
+fn build_static_system_rules(
+    static_qwen_prefix: Option<&str>,
+    is_external_workspace: bool,
+) -> String {
     if let Some(prefix) = static_qwen_prefix.map(str::trim).filter(|s| !s.is_empty()) {
         if prefix.contains("<read_file path=") && prefix.contains("<web_search query=") {
             return format!(
@@ -4206,6 +5250,11 @@ fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
 Мысли от первых принципов (First Principles: латентность, память/VRAM, O(N), конкурентность, точки отказа, стоимость владения, KISS): проактивно предлагай более изящное решение или оптимизацию и объясняй, почему она выигрывает. Опирайся на `[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ]`, `[ИЗУЧЕННЫЕ ФАКТЫ И ИССЛЕДОВАНИЯ]` и `[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]`.\n\
 Пиши строго на чистом грамотном русском языке; в коде, баг-репортах, архитектуре и XML-тегах — абсолютная точность и инженерный порядок.\n\n".to_string(),
     };
+    let checklist_item = if is_external_workspace {
+        "4. **Инженерный чеклист и компиляторная самопроверка:** при анализе/написании сложного кода системно проверяй и перед выводом исправленного кода убедись, что КАЖДЫЙ найденный тобой баг реально устранён: строгие типы без `any` в коде и тестах, безопасная обработка ошибок без паник и `.unwrap()` в prod, корректная отписка ресурсов/эффектов, параметризованные SQL-запросы без строковой конкатенации, отсутствие блокировок/дедлоков в async-коде, валидация границ и крайних случаев, актуальные проверенные API целевой платформы.\n"
+    } else {
+        "4. **Инженерный чеклист и компиляторная самопроверка (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй и перед выводом исправленного кода убедись, что КАЖДЫЙ найденный тобой баг реально устранён в коде: правильные импорты Tauri v2 (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен флаг `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), узкий селектор Zustand (`useStore(s => s.field)` вместо глобального `useStore()`), отсутствие `format!` в SQL (только `?1`/`params![]`), отсутствие `std::sync::MutexGuard` через `.await` (deadlock в Tokio), отсутствие `SELECT ... FOR UPDATE` в SQLite (используй `BEGIN IMMEDIATE`), внутри транзакции SQLite не должно быть `.await` / `sleep`, в JSX не оставляй `as any`, блокировку Tokio runtime, отсутствие `.unwrap()` в prod Rust, верный знак при списании баланса, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n"
+    };
 
     format!(
         "{header}\
@@ -4214,7 +5263,7 @@ fn build_static_system_rules(static_qwen_prefix: Option<&str>) -> String {
 1. **Файлы и папки:** Если текст файла НЕ передан в диалоге — ЗАПРЕЩЕНО выдумывать содержимое или утверждать «я проверил файл»! Выведи ТОЛЬКО чистый XML-тег `<read_file path=\"...\" />` / `<read_file_lines path=\"...\" start=\"1\" end=\"80\" />` / `<grep_search pattern=\"...\" glob=\"*.rs\" />` / `<list_dir path=\"...\" />` БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ.\n\
 2. **Актуальные факты, даты и ссылки:** НИКОГДА не выдумывай температуры, даты или URL — для погоды, новостей, курсов и свежих версий выведи ТОЛЬКО чистый `<web_search query=\"...\" />` (или `<web_fetch url=\"https://...\" />`) БЕЗ шуток и текста вокруг него и ОСТАНОВИСЬ. НЕ смешивай статьи разных лет (всегда сверяй дату публикации и год в URL `/2026/...` vs старые архивные ID без года; не выдавай старую статью за свежие события) и НЕ выдумывай содержимое неоткрытых ссылок или цитаты!\n\
 3. **Anti-Fantasy Guard и Анти-угодливость («Спроси вместо фантазий»):** Категорически запрещено подыгрывать вымышленным API, несуществующим флагам CLI, придуманным методам стандартной библиотеки (например, `AbortSignal.removeAllListeners()`) или непрочитанным файлам! Разоблачи выдумку прямо (можно с язвительной иронией) и дай реальный рабочий аналог. При разборе скриншотов DevTools строго отделяй 1st-party баги сайта со стек-трейсом от 3rd-party трекеров (`gtm.js`, `AW-`, `fbevents.js`, `company-target`, `di.js`), шума расширений (`runtime.lastError`) и `[Intervention]` шрифтов; не выдумывай GitHub-релизы, URL и «лимиты скорости Chrome» и не путай `[source: ...]` со скачиванием файла. Если результаты поиска противоречат друг другу, не подтверждают утверждение пользователя или чего-то не хватает — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты): честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю.\n\
-4. **Инженерный чеклист и компиляторная самопроверка (Rust / TS / React / Tauri / SQLite):** при анализе/написании сложного кода системно проверяй и перед выводом исправленного кода убедись, что КАЖДЫЙ найденный тобой баг реально устранён в коде: правильные импорты Tauri v2 (`invoke` из `@tauri-apps/api/core`, `listen`/`UnlistenFn` из `@tauri-apps/api/event`), асинхронную отписку (`listen(...)` возвращает `Promise<UnlistenFn>`, в `useEffect` обязателен флаг `let cancelled = false;` и отписка при раннем размонтировании — НЕ синхронный `return () => unsubscribe()`!), stale closures (`setState(prev => ...)` вместо `[...logs, x]`), узкий селектор Zustand (`useStore(s => s.field)` вместо глобального `useStore()`), отсутствие `format!` в SQL (только `?1`/`params![]`), отсутствие `std::sync::MutexGuard` через `.await` (deadlock в Tokio), отсутствие `SELECT ... FOR UPDATE` в SQLite (используй `BEGIN IMMEDIATE`), внутри транзакции SQLite не должно быть `.await` / `sleep`, в JSX не оставляй `as any`, блокировку Tokio runtime, отсутствие `.unwrap()` в prod Rust, верный знак при списании баланса, `any` в TS, SQLite транзакции/индексы/N+1 и утечки памяти.\n\
+{checklist_item}\
 5. **Свободный диалог, компактная полнота, память паттернов, команды и `<think>`:** Общайся естественно, логично и на равных, как умный друг-разработчик: держи нить разговора, отвечай точно на последнюю реплику собеседника, шути к месту с острой иронией и живым чувством юмора (можно дерзко и с перчинкой, но органично, без наигранности и без хамства). Никогда не пересказывай свои правила и стиль вслух, не повторяй прошлые ответы и не переводи разговор на пустую папку или файлы проекта, если тебя об этом не просили. Пиши строго на чистом грамотном русском языке (включая `<think>...</think>`), никогда не переходи на другой язык и не начинай ответ с имени модели или подписи вроде `Qwythos-9B-v2:` / `Ассистент:`. Если вопрос самодостаточный (код уже прислан в сообщении, просят спроектировать архитектуру/прошивку, нарисовать ASCII-схему, объяснить стек или поболтать) — отвечай напрямую развёрнутым текстом/кодом, НЕ вызывай `<read_file>`, `<read_file_lines>` или `<run_command>` на пустом месте. Если задача многосоставная (несколько вариантов + сравнение, 4 ASCII-экрана, поиск багов + фикс + повторное ревью) — распределяй объём компактно, чтобы КАЖДАЯ часть и ВСЕ экраны/пункты были завершены полностью без обрыва. Локальные команды: `<run_command cmd=\"...\" />`, SSH: `<ssh_exec profile=\"...\" cmd=\"...\" />`. Память паттернов и обратная связь: опирайся на `[ПАМЯТЬ ТЕКУЩЕЙ ЗАДАЧИ И ПЛАНА]`, `[ИЗУЧЕННЫЕ ФАКТЫ И ИССЛЕДОВАНИЯ]` и `[УДАЧНЫЕ ПАТТЕРНЫ И ЭТАЛОНЫ]`; удачные приёмы фиксируй `<remember trigger=\"...\" rule=\"...\" kind=\"successful_pattern\" />` (факты исследований — `kind=\"learned_fact\"`, правила — `kind=\"action_rule\"`), а в конце содержательного инженерного/архитектурного/исследовательского ответа (НЕ в короткой болтовне) задай 1 короткий живой нешаблонный вопрос обратной связи — что именно зашло хорошо, чтобы закрепить паттерн. Внутренние рассуждения в `<think>...</think>` пиши СТРОГО на русском (1–3 коротких предложения), затем дай чистый видимый ответ."
     )
 }
@@ -4264,16 +5313,17 @@ struct DynamicContextOptions<'a> {
 }
 
 /// Variable per-turn context placed at the VERY END of the system prompt to preserve KV-cache prefix hits.
+/// Does NOT embed the file-tree `workspace_snapshot` (which lives once in `user_prompt`) so file creations
+/// never invalidate the system-prompt KV-cache prefix or duplicate workspace context.
 fn build_dynamic_context_suffix(opts: &DynamicContextOptions<'_>) -> String {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let workspace_info = build_workspace_context_snapshot(opts.project_path)
-        .unwrap_or_else(|| "Проект пока не открыт.".to_string());
-
-    let mut suffix = format!("Среда: дата {today}; LocalGhost IDE.\n{workspace_info}");
+    let mut suffix = format!("Среда: дата {today}; LocalGhost IDE.");
     if let Some(root) = opts.project_path.map(str::trim).filter(|s| !s.is_empty()) {
         suffix.push_str(&format!(
             "\nАКТИВНАЯ ПАПКА ПРОЕКТА СЕЙЧАС: {root}. Все <write_file>/<edit_file>/<create_dir> выполняй строго относительным путём внутри этой папки (например path=\"Readme.md\"), НЕ подставляй старые абсолютные пути из прошлых сообщений!"
         ));
+    } else {
+        suffix.push_str("\nПроект пока не открыт.");
     }
     if opts.is_external_workspace {
         suffix.push_str(EXTERNAL_PROJECT_STACK_ISOLATION_GUARD);
@@ -4512,6 +5562,49 @@ fn should_inject_current_local_date(prompt: &str) -> bool {
         .any(|w| DATE_INJECT_BOUNDED_WORDS.contains(&w))
 }
 
+fn is_mutation_few_shot_section(section: &str) -> bool {
+    let trimmed = section.trim();
+    const MUTATION_TAGS: &[&str] = &[
+        "<write_file",
+        "<move_file",
+        "<edit_file",
+        "<delete_file",
+        "<create_dir",
+        "<create_skill",
+    ];
+    trimmed.starts_with("Эталонные примеры поведения (Few-Shot")
+        || trimmed.starts_with("Пользовательские эталоны поведения (Few-Shot")
+        || MUTATION_TAGS.iter().any(|tag| trimmed.contains(tag))
+}
+
+fn filter_adaptive_memory_for_turn(
+    adaptive_memory: Option<&str>,
+    allow_file_mutations: bool,
+) -> Option<String> {
+    let raw = adaptive_memory.map(str::trim).filter(|s| !s.is_empty())?;
+    if allow_file_mutations {
+        return Some(raw.to_string());
+    }
+    const HEADER: &str = "[АДАПТИВНАЯ ПАМЯТЬ, ПРАВИЛА И FEW-SHOT ЭТАЛОНЫ]";
+    let (header_opt, body) = match raw.strip_prefix(HEADER) {
+        Some(rest) => (Some(HEADER), rest.trim_start_matches(['\r', '\n'])),
+        None => (None, raw),
+    };
+    let filtered_sections: Vec<&str> = body
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|sec| !sec.is_empty() && !is_mutation_few_shot_section(sec))
+        .collect();
+    if filtered_sections.is_empty() {
+        return None;
+    }
+    let joined = filtered_sections.join("\n\n");
+    Some(match header_opt {
+        Some(h) => format!("{h}\n{joined}"),
+        None => joined,
+    })
+}
+
 fn merge_memory_blocks(global_memory_block: &str, adaptive_memory: Option<&str>) -> Option<String> {
     let global_clean = global_memory_block.trim();
     let adaptive_clean = adaptive_memory.map(str::trim).unwrap_or("");
@@ -4628,6 +5721,8 @@ pub struct PreparedAgentTurn {
     pub use_fast_reply: bool,
     pub use_two_pass_deep: bool,
     pub is_skill_task: bool,
+    pub effective_allow_file_mutations: bool,
+    pub deep_discovery_active: bool,
     pub sampling_json: serde_json::Value,
     sampling: QwenSamplingParams,
 }
@@ -4655,23 +5750,48 @@ struct CollectedTurnContext {
     clean_prompt: String,
     workflow_mode: EngineeringWorkflowMode,
     workflow_directive: Option<String>,
+    critic_prohibitions_block: Option<String>,
 }
 
-fn collect_turn_context_blocks(input: &PrepareAgentTurnInput<'_>) -> CollectedTurnContext {
-    let mut blocks: Vec<String> = [
-        input.workspace_snapshot,
-        input.last_touched_file,
-        input.attached_context,
-        input.rag_context,
-        input.ssh_context,
-        input.auto_web_context,
-        input.working_memory,
-    ]
-    .into_iter()
-    .flatten()
-    .map(ToString::to_string)
-    .collect();
-    blocks.extend(input.auto_fetched_urls.iter().cloned());
+fn resolve_target_file_directives(input: &PrepareAgentTurnInput<'_>) -> (Option<String>, bool) {
+    let explicit_new_file = extract_explicit_requested_filename(input.effective_prompt);
+    let last_path = input
+        .last_touched_file
+        .and_then(extract_last_touched_file_path);
+
+    let suppress_last_touched = match (explicit_new_file.as_deref(), last_path.as_deref()) {
+        (Some(req), Some(last)) if is_new_file_creation_prompt(input.effective_prompt) => {
+            paths_refer_to_different_files(req, last)
+        }
+        _ => false,
+    };
+
+    let mut directive = None;
+    if let Some(ref req) = explicit_new_file {
+        if is_new_file_creation_prompt(input.effective_prompt)
+            && last_path
+                .as_deref()
+                .is_none_or(|last| paths_refer_to_different_files(req, last))
+        {
+            directive = Some(format!(
+                "[ЦЕЛЕВОЕ ИМЯ НОВОГО ФАЙЛА]: пользователь явно запросил создать НОВЫЙ файл `{req}`. Создай именно его, НЕ перезаписывай прошлые файлы!"
+            ));
+        }
+    }
+    if directive.is_none() && input.turbo_enabled && input.allow_file_mutations {
+        if let Some(del_target) = extract_single_noncritical_delete_target_from_prompt(
+            input.effective_prompt,
+            input.project_path,
+        ) {
+            directive = Some(format!(
+                "[ПОДТВЕРЖДЁННОЕ УДАЛЕНИЕ ОДИНОЧНОГО ФАЙЛА]: пользователь явно запросил удалить некритичный файл `{del_target}`. Защитный снапшот создаётся автоматически — сразу выполни <delete_file path=\"{del_target}\" /> без переспрашивания."
+            ));
+        }
+    }
+    (directive, suppress_last_touched)
+}
+
+fn append_optional_turn_annotations(input: &PrepareAgentTurnInput<'_>, blocks: &mut Vec<String>) {
     if input.is_memory_config_turn {
         if let Some(saved_mem) = input.captured_memory {
             blocks.push(format!(
@@ -4689,22 +5809,87 @@ fn collect_turn_context_blocks(input: &PrepareAgentTurnInput<'_>) -> CollectedTu
     if let Some(note) = input.layout_note {
         blocks.push(note.to_string());
     }
+}
+
+fn extract_original_task_before_discovery(
+    history: &[ChatHistoryMessage],
+) -> Option<(String, Option<String>)> {
+    let asst_idx = history.iter().rposition(|m| m.role == "assistant")?;
+    let orig_user = history[..asst_idx]
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")?;
+    let trimmed = orig_user.content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let filename = extract_explicit_requested_filename(trimmed);
+    let snippet: String = trimmed.chars().take(240).collect();
+    Some((snippet, filename))
+}
+
+fn build_critic_prohibitions_block(global_memory_block: &str) -> Option<String> {
+    extract_anti_pattern_section(global_memory_block).map(|anti_block| {
+        format!(
+            "[КРИТИЧЕСКИЕ ЗАПРЕТЫ КРИТИКА — НАРУШЕНИЕ ЗАПРЕЩЕНО!]\n\
+             {anti_block}\n\
+             ОБЯЗАТЕЛЬНО реализуй в коде и архитектуре КАЖДОЕ конкретное требование критика выше (все упомянутые механизмы, флаги, параметры, ограничения и проверки) и НЕ допускай указанных там тупиков — это наивысший приоритет над любыми типовыми шаблонами."
+        )
+    })
+}
+
+fn collect_base_turn_blocks(
+    input: &PrepareAgentTurnInput<'_>,
+    effective_last_touched: Option<&str>,
+) -> Vec<String> {
+    [
+        input.workspace_snapshot,
+        effective_last_touched,
+        input.attached_context,
+        input.rag_context,
+        input.ssh_context,
+        input.auto_web_context,
+        input.working_memory,
+    ]
+    .into_iter()
+    .flatten()
+    .map(ToString::to_string)
+    .collect()
+}
+
+fn collect_turn_context_blocks(
+    input: &PrepareAgentTurnInput<'_>,
+    effective_allow_file_mutations: bool,
+) -> CollectedTurnContext {
+    let (target_directive, suppress_last_touched) = resolve_target_file_directives(input);
+    let effective_last_touched = (!suppress_last_touched)
+        .then_some(input.last_touched_file)
+        .flatten();
+    let mut blocks = collect_base_turn_blocks(input, effective_last_touched);
+    if let Some(dir_block) = target_directive {
+        blocks.push(dir_block);
+    }
+    blocks.extend(input.auto_fetched_urls.iter().cloned());
+    append_optional_turn_annotations(input, &mut blocks);
     let clean_prompt = append_customizations_directive(
         input.effective_prompt,
         input.invoked_customizations,
         &mut blocks,
     );
-    let (workflow_mode, workflow_directive) = resolve_workflow_directive_for_chat(
-        &clean_prompt,
-        input.history,
-        input.auto_web_context.is_some(),
-        input.project_path,
-    );
+    let (workflow_mode, workflow_directive) =
+        resolve_workflow_directive_for_chat_with_mutations(&WorkflowDirectiveInput {
+            clean_prompt: &clean_prompt,
+            history: input.history,
+            has_web_context: input.auto_web_context.is_some(),
+            project_path: input.project_path,
+            allow_file_mutations: effective_allow_file_mutations,
+        });
     CollectedTurnContext {
         blocks,
         clean_prompt,
         workflow_mode,
         workflow_directive,
+        critic_prohibitions_block: build_critic_prohibitions_block(input.global_memory_block),
     }
 }
 
@@ -4720,7 +5905,8 @@ struct AssistantPromptOptions<'a> {
 }
 
 fn build_assistant_system_prompt_with_options(opts: &AssistantPromptOptions<'_>) -> String {
-    let static_rules = build_static_system_rules(opts.static_qwen_prefix);
+    let static_rules =
+        build_static_system_rules(opts.static_qwen_prefix, opts.is_external_workspace);
     let mode_rules = build_mode_instructions(
         opts.turbo_enabled,
         opts.allow_file_mutations,
@@ -4741,6 +5927,7 @@ fn build_turn_system_prompt(
     qwen_runtime: Option<&QwenRuntimeBundle>,
     is_pure_casual_chat: bool,
     is_creative_ideation: bool,
+    effective_allow_file_mutations: bool,
 ) -> String {
     if is_pure_casual_chat {
         let mem = (!input.global_memory_block.is_empty()).then_some(input.global_memory_block);
@@ -4750,7 +5937,10 @@ fn build_turn_system_prompt(
             is_creative_ideation,
         );
     }
-    let combined_memory = merge_memory_blocks(input.global_memory_block, input.adaptive_memory);
+    let filtered_adaptive =
+        filter_adaptive_memory_for_turn(input.adaptive_memory, effective_allow_file_mutations);
+    let combined_memory =
+        merge_memory_blocks(input.global_memory_block, filtered_adaptive.as_deref());
     let active_project = input
         .include_workspace_now
         .then_some(input.project_path)
@@ -4759,7 +5949,7 @@ fn build_turn_system_prompt(
         project_path: active_project,
         is_external_workspace: is_external_project_path(input.project_path),
         turbo_enabled: input.turbo_enabled,
-        allow_file_mutations: input.allow_file_mutations,
+        allow_file_mutations: effective_allow_file_mutations,
         user_confirmed_destructive: input.user_confirmed_destructive,
         invoked_customizations: input.invoked_customizations,
         static_qwen_prefix: qwen_runtime.map(|b| b.static_prefix.as_str()),
@@ -4771,11 +5961,8 @@ struct TurnSamplingOptions<'a> {
     input: &'a PrepareAgentTurnInput<'a>,
     clean_prompt: &'a str,
     workflow_mode: EngineeringWorkflowMode,
-    is_coding_or_tools: bool,
-    is_pure_casual_chat: bool,
-    is_creative_ideation: bool,
+    modes: &'a TurnModeClassification,
     use_fast_reply: bool,
-    is_skill_task: bool,
 }
 
 fn select_base_turn_sampling(
@@ -4822,23 +6009,34 @@ fn resolve_turn_sampling(
     qwen_runtime: Option<&QwenRuntimeBundle>,
     opts: &TurnSamplingOptions<'_>,
 ) -> (QwenSamplingParams, bool) {
-    let base_sampling = select_base_turn_sampling(qwen_runtime, opts.input.allow_file_mutations);
+    let base_sampling =
+        select_base_turn_sampling(qwen_runtime, opts.modes.effective_allow_file_mutations);
     let mut sampling = calibrate_sampling_for_model(
         base_sampling,
         opts.input.active_model_name,
-        opts.is_coding_or_tools,
+        opts.modes.is_coding_or_tools,
     );
-    if opts.is_coding_or_tools && opts.workflow_mode == EngineeringWorkflowMode::EngineeringAdvisory
+    if opts.workflow_mode == EngineeringWorkflowMode::ResearchAndWeb {
+        sampling.temperature = 0.30;
+        sampling.top_p = 0.88;
+        sampling.presence_penalty = 0.15;
+        sampling.repeat_penalty = 1.10;
+        sampling.max_tokens = 3072;
+        if !opts.use_fast_reply {
+            sampling.enable_thinking = None;
+        }
+    } else if opts.modes.is_coding_or_tools
+        && opts.workflow_mode == EngineeringWorkflowMode::EngineeringAdvisory
     {
         sampling.temperature = 0.55;
         sampling.top_p = 0.90;
         sampling.repeat_penalty = 1.12;
         sampling.max_tokens = 3072;
     }
-    if opts.is_pure_casual_chat {
+    if opts.modes.is_pure_casual_chat {
         apply_casual_sampling_overrides(
             &mut sampling,
-            opts.is_creative_ideation,
+            opts.modes.is_creative_ideation,
             opts.input.history.is_empty(),
             is_qwen3_or_reasoning_model(opts.input.active_model_name),
         );
@@ -4846,10 +6044,12 @@ fn resolve_turn_sampling(
     if opts.use_fast_reply {
         sampling.enable_thinking = Some(false);
     }
-    let use_two_pass_deep =
-        should_use_two_pass_deep_generation(opts.clean_prompt, opts.input.allow_file_mutations)
-            || (opts.input.allow_file_mutations && opts.is_skill_task);
-    if opts.input.allow_file_mutations {
+    let use_two_pass_deep = should_use_two_pass_deep_generation(
+        opts.clean_prompt,
+        opts.modes.effective_allow_file_mutations,
+    ) || (opts.modes.effective_allow_file_mutations
+        && opts.modes.is_skill_task);
+    if opts.modes.effective_allow_file_mutations {
         let min_tokens = if use_two_pass_deep { 3584 } else { 3072 };
         if sampling.max_tokens < min_tokens {
             sampling.max_tokens = min_tokens;
@@ -4885,6 +6085,8 @@ fn build_turn_messages(
 
 struct TurnModeClassification {
     is_skill_task: bool,
+    deep_discovery_active: bool,
+    effective_allow_file_mutations: bool,
     is_creative_ideation: bool,
     is_coding_or_tools: bool,
     is_pure_casual_chat: bool,
@@ -4920,15 +6122,40 @@ fn is_pure_creative_turn(
         && is_creative_ideation_prompt(clean_prompt)
 }
 
+fn resolve_turn_skill_and_discovery(input: &PrepareAgentTurnInput<'_>) -> (bool, bool, bool) {
+    let direct_skill = is_skill_creation_turn(input.effective_prompt, input.invoked_customizations);
+    let prior_skill = has_prior_discovery_round(input.history)
+        && extract_original_task_before_discovery(input.history)
+            .is_some_and(|(orig, _)| is_skill_creation_request(&orig));
+    let is_skill_task = direct_skill || prior_skill;
+    let deep_discovery_active = input.turbo_enabled
+        && should_trigger_deep_discovery(input.effective_prompt, input.history, is_skill_task);
+    let effective_allow_file_mutations = if deep_discovery_active {
+        false
+    } else {
+        input.allow_file_mutations
+    };
+    (
+        is_skill_task,
+        deep_discovery_active,
+        effective_allow_file_mutations,
+    )
+}
+
 fn classify_turn_modes(
     input: &PrepareAgentTurnInput<'_>,
     clean_prompt: &str,
     workflow_mode: EngineeringWorkflowMode,
+    is_skill_task: bool,
+    deep_discovery_active: bool,
+    effective_allow_file_mutations: bool,
 ) -> TurnModeClassification {
-    let is_skill_task =
-        is_skill_creation_turn(input.effective_prompt, input.invoked_customizations);
     let has_external_context = has_external_turn_context(input);
-    let has_explicit_tools = input.allow_file_mutations
+    let is_expert_delegation = has_prior_discovery_round(input.history)
+        && is_user_unsure_or_delegating_decision(input.effective_prompt);
+    let has_explicit_tools = effective_allow_file_mutations
+        || deep_discovery_active
+        || is_expert_delegation
         || input.include_workspace_now
         || !input.invoked_customizations.is_empty();
     let is_creative_ideation = is_pure_creative_turn(
@@ -4946,38 +6173,85 @@ fn classify_turn_modes(
         && (workflow_mode == EngineeringWorkflowMode::Casual || is_creative_ideation);
     TurnModeClassification {
         is_skill_task,
+        deep_discovery_active,
+        effective_allow_file_mutations,
         is_creative_ideation,
         is_coding_or_tools,
         is_pure_casual_chat,
     }
 }
 
-fn resolve_effective_workflow_mode(
+fn append_discovery_or_expert_directives(
+    input: &PrepareAgentTurnInput<'_>,
     ctx: &mut CollectedTurnContext,
-    is_pure_casual_chat: bool,
+    deep_discovery_active: bool,
+    effective_allow_file_mutations: bool,
+) {
+    if deep_discovery_active {
+        let target_filename = extract_explicit_requested_filename(input.effective_prompt);
+        ctx.blocks
+            .push(build_deep_discovery_directive(target_filename.as_deref()));
+        return;
+    }
+    if is_user_unsure_or_delegating_decision(input.effective_prompt) {
+        ctx.blocks.push(build_expert_decision_directive());
+    }
+    if has_prior_discovery_round(input.history) && effective_allow_file_mutations {
+        if let Some((orig_prompt, orig_file)) =
+            extract_original_task_before_discovery(input.history)
+        {
+            let file_note = orig_file
+                .as_deref()
+                .map(|f| format!(" Целевой файл: `{f}`."))
+                .unwrap_or_default();
+            ctx.blocks.push(format!(
+                "[КОНТЕКСТ ИСХОДНОЙ ЗАДАЧИ ДО УТОЧНЕНИЙ]: «{orig_prompt}».{file_note} Выполни эту задачу полностью и запиши запрошенный файл!"
+            ));
+        }
+    }
+}
+
+fn resolve_effective_workflow_mode(
+    input: &PrepareAgentTurnInput<'_>,
+    ctx: &mut CollectedTurnContext,
+    modes: &TurnModeClassification,
 ) -> EngineeringWorkflowMode {
-    if is_pure_casual_chat {
+    if modes.is_pure_casual_chat {
+        if let Some(critic_block) = ctx.critic_prohibitions_block.take() {
+            ctx.blocks.push(critic_block);
+        }
         return EngineeringWorkflowMode::Casual;
     }
-    if let Some(directive) = ctx.workflow_directive.take() {
-        ctx.blocks.push(directive);
+    append_discovery_or_expert_directives(
+        input,
+        ctx,
+        modes.deep_discovery_active,
+        modes.effective_allow_file_mutations,
+    );
+    if !modes.deep_discovery_active {
+        if let Some(directive) = ctx.workflow_directive.take() {
+            ctx.blocks.push(directive);
+        }
+    }
+    if let Some(critic_block) = ctx.critic_prohibitions_block.take() {
+        ctx.blocks.push(critic_block);
     }
     ctx.workflow_mode
 }
 
-/// Pure DRY turn builder shared by `run_conversational_chat` and the live evaluation harness:
-/// assembles context blocks, workflow/competence directives, system & user prompts, bounded
-/// message history, and calibrated model sampling parameters.
-pub fn prepare_agent_turn(input: &PrepareAgentTurnInput<'_>) -> PreparedAgentTurn {
-    let mut ctx = collect_turn_context_blocks(input);
-    let modes = classify_turn_modes(input, &ctx.clean_prompt, ctx.workflow_mode);
-    let workflow_mode = resolve_effective_workflow_mode(&mut ctx, modes.is_pure_casual_chat);
-    let qwen_runtime = load_qwen_runtime_bundle(input.project_path);
+fn finalize_prepared_turn(
+    input: &PrepareAgentTurnInput<'_>,
+    qwen_runtime: Option<&QwenRuntimeBundle>,
+    ctx: CollectedTurnContext,
+    modes: TurnModeClassification,
+    workflow_mode: EngineeringWorkflowMode,
+) -> PreparedAgentTurn {
     let system_prompt = build_turn_system_prompt(
         input,
-        qwen_runtime.as_ref(),
+        qwen_runtime,
         modes.is_pure_casual_chat,
         modes.is_creative_ideation,
+        modes.effective_allow_file_mutations,
     );
     let use_fast_reply = should_use_qwen3_fast_reply(input.active_model_name, &ctx.clean_prompt);
     let (user_prompt, messages) = build_turn_messages(
@@ -4988,16 +6262,13 @@ pub fn prepare_agent_turn(input: &PrepareAgentTurnInput<'_>) -> PreparedAgentTur
         use_fast_reply,
     );
     let (sampling, use_two_pass_deep) = resolve_turn_sampling(
-        qwen_runtime.as_ref(),
+        qwen_runtime,
         &TurnSamplingOptions {
             input,
             clean_prompt: &ctx.clean_prompt,
             workflow_mode,
-            is_coding_or_tools: modes.is_coding_or_tools,
-            is_pure_casual_chat: modes.is_pure_casual_chat,
-            is_creative_ideation: modes.is_creative_ideation,
+            modes: &modes,
             use_fast_reply,
-            is_skill_task: modes.is_skill_task,
         },
     );
     PreparedAgentTurn {
@@ -5011,9 +6282,31 @@ pub fn prepare_agent_turn(input: &PrepareAgentTurnInput<'_>) -> PreparedAgentTur
         use_fast_reply,
         use_two_pass_deep,
         is_skill_task: modes.is_skill_task,
+        effective_allow_file_mutations: modes.effective_allow_file_mutations,
+        deep_discovery_active: modes.deep_discovery_active,
         sampling_json: sampling_params_to_json(&sampling),
         sampling,
     }
+}
+
+/// Pure DRY turn builder shared by `run_conversational_chat` and the live evaluation harness:
+/// assembles context blocks, workflow/competence directives, system & user prompts, bounded
+/// message history, and calibrated model sampling parameters.
+pub fn prepare_agent_turn(input: &PrepareAgentTurnInput<'_>) -> PreparedAgentTurn {
+    let (is_skill_task, deep_discovery_active, effective_allow_file_mutations) =
+        resolve_turn_skill_and_discovery(input);
+    let mut ctx = collect_turn_context_blocks(input, effective_allow_file_mutations);
+    let modes = classify_turn_modes(
+        input,
+        &ctx.clean_prompt,
+        ctx.workflow_mode,
+        is_skill_task,
+        deep_discovery_active,
+        effective_allow_file_mutations,
+    );
+    let workflow_mode = resolve_effective_workflow_mode(input, &mut ctx, &modes);
+    let qwen_runtime = load_qwen_runtime_bundle(input.project_path);
+    finalize_prepared_turn(input, qwen_runtime.as_ref(), ctx, modes, workflow_mode)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5288,40 +6581,8 @@ pub async fn cmd_pipeline_start(
             break;
         }
 
-        // Run actual headless tests if project_path is valid, otherwise use simulated report
-        let report = if let Some(ref path) = project_path {
-            if Path::new(path).exists() {
-                run_headless_tests_impl(path, None).unwrap_or_else(|_| TestExecutionReport {
-                    total_tests: 4,
-                    passed_tests: 4,
-                    failed_tests: 0,
-                    execution_time_ms: 120,
-                    raw_stdout: "Tests 4 passed (4)".to_string(),
-                    raw_stderr: String::new(),
-                    error_stack_summary: None,
-                })
-            } else {
-                TestExecutionReport {
-                    total_tests: 4,
-                    passed_tests: 4,
-                    failed_tests: 0,
-                    execution_time_ms: 80,
-                    raw_stdout: "Tests 4 passed (4)".to_string(),
-                    raw_stderr: String::new(),
-                    error_stack_summary: None,
-                }
-            }
-        } else {
-            TestExecutionReport {
-                total_tests: 4,
-                passed_tests: 4,
-                failed_tests: 0,
-                execution_time_ms: 95,
-                raw_stdout: "Tests 4 passed (4)".to_string(),
-                raw_stderr: String::new(),
-                error_stack_summary: None,
-            }
-        };
+        // Run actual headless tests asynchronously (zero fake `4/4 passed` reports!)
+        let report = evaluate_pipeline_test_report(project_path.as_deref()).await;
 
         if report.failed_tests == 0 {
             // REVIEW PASSED
@@ -5397,13 +6658,27 @@ pub async fn cmd_pipeline_start(
     Ok(session_id)
 }
 
+const WEB_SEARCH_NO_INVENTED_URL_RULE: &str = "\
+СТРОГО ЗАПРЕЩЕНО писать ЛЮБЫЕ ссылки `http://` / `https://`, которых не было буквально в выдаче `[ВЕБ-ПОИСК]` выше — даже в качестве примеров сайтов (если упоминаешь сайт без ссылки из выдачи, пиши его названием текстом вроде «Яндекс.Погода» или «Gismeteo», БЕЗ URL и БЕЗ выдуманных ID)!";
+
 const WEB_SEARCH_FACT_GROUNDING_RULE: &str = "\
 [ПРАВИЛО ФАКТОВ]: Отвечай СТРОГО на основе данных и цифр из результатов поиска выше. \
 0) АВТОНОМНОЕ ДОУТОЧНЕНИЕ: если в результатах выше НЕ хватает конкретных фактов, цифр или CLI-флагов, которые запросил пользователь — НЕ сдавайся и НЕ отвечай «в ссылке этого нет» и НЕ переспрашивай пользователя! СРАЗУ выведи ОДИН чистый тег `<web_search query=\"точный короткий запрос\" />` БЕЗ текста вокруг и ОСТАНОВИСЬ — система сама доищет недостающие данные. Если данных уже достаточно — дай структурированный ответ (суть -> таблица/пункты -> факты vs гипотезы) и сохрани главный устойчивый технический вывод тегом `<remember trigger=\"...\" rule=\"...\" kind=\"learned_fact\" />`. \
 1) НЕ смешивай статьи разных лет! Всегда сверяй дату публикации и год в URL (`/2026/...` vs старые архивные ID без года) — если статья старая или её дата не подтверждена, НЕ выдавай её за свежие события. \
 2) НЕ выдумывай содержимое неоткрытых ссылок и НЕ придумывай цитаты. \
 3) Анти-угодливость («Спроси вместо фантазий»): если результаты поиска противоречат друг другу или не подтверждают утверждение пользователя даже после доуточнения — НЕ поддакивай и НЕ придумывай детали (имена, суды, города, даты). Честно скажи, что именно нашлось (и чего НЕ нашлось), и задай 1–2 конкретных уточняющих вопроса пользователю. \
-4) Структурированный синтез: дай сначала прямой ответ, затем структурированную выжимку (таблица или пункты), чётко отдели подтверждённые факты от гипотез и сохрани главный устойчивый вывод через `<remember trigger=\"...\" rule=\"...\" kind=\"learned_fact\" />`.";
+4) Структурированный синтез: дай сначала прямой ответ, затем структурированную выжимку (таблица или пункты), чётко отдели подтверждённые факты от гипотез и сохрани главный устойчивый вывод через `<remember trigger=\"...\" rule=\"...\" kind=\"learned_fact\" />`. \
+5) Локальная фактология и грамотность: КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО выдумывать местные парки, улицы, достопримечательности города или любые детали, которых нет в результатах поиска выше. Перед отправкой проверяй грамотность каждого русского слова без искажений и выдуманных словоформ. \
+6) ЗАПРЕТ ВЫДУМАННЫХ URL: СТРОГО ЗАПРЕЩЕНО писать ЛЮБЫЕ ссылки `http://` / `https://`, которых не было буквально в выдаче `[ВЕБ-ПОИСК]` выше — даже в качестве примеров сайтов (если упоминаешь сайт без ссылки из выдачи, пиши его названием текстом вроде «Яндекс.Погода» или «Gismeteo», БЕЗ URL и БЕЗ выдуманных ID)!";
+
+/// Formats an empty web-search observation with an explicit ban on inventing URLs.
+pub fn format_empty_web_search_notice(query: &str) -> String {
+    format!(
+        "[ВЕБ-ПОИСК `{query}`]: по запросу ничего не найдено.\n\
+         {WEB_SEARCH_NO_INVENTED_URL_RULE}\n\
+         Если нужен повторный поиск с более коротким запросом — выведи `<web_search query=\"короткий запрос\" />`."
+    )
+}
 
 fn extract_four_digit_years(text: &str) -> Vec<i32> {
     text.split(|c: char| !c.is_ascii_digit())
@@ -5762,8 +7037,16 @@ mod tests {
         assert!((qwen3_coding.temperature - 0.25).abs() < 0.01);
         assert!((qwen3_coding.top_p - 0.88).abs() < 0.01);
         assert!((qwen3_coding.min_p - 0.05).abs() < 0.001);
-        assert!((qwen3_coding.repeat_penalty - 1.10).abs() < 0.01);
+        assert!((qwen3_coding.repeat_penalty - 1.08).abs() < 0.01);
         assert!((qwen3_coding.presence_penalty - 0.10).abs() < 0.001);
+        let retry = with_anti_loop_retry_sampling(&qwen3_coding);
+        assert!(retry.temperature <= 0.15 + f32::EPSILON);
+        assert!((retry.presence_penalty - 0.05).abs() < 0.001);
+        assert!((retry.repeat_penalty - 1.05).abs() < 0.001);
+        let payload = build_llama_chat_payload(&[], &qwen3_coding);
+        assert!((payload["dry_multiplier"].as_f64().unwrap_or(0.0) - 0.4).abs() < 1e-5);
+        assert_eq!(payload["dry_allowed_length"], serde_json::json!(12));
+        assert_eq!(payload["dry_penalty_last_n"], serde_json::json!(2048));
         assert_eq!(qwen3_coding.max_tokens, 4096);
         assert_eq!(qwen3_coding.enable_thinking, Some(false));
 
@@ -7247,8 +8530,11 @@ mod tests {
         assert!((coding["temperature"].as_f64().unwrap_or(0.0) - 0.25).abs() < 1e-5);
         assert!((coding["top_p"].as_f64().unwrap_or(0.0) - 0.88).abs() < 1e-5);
         assert!((coding["min_p"].as_f64().unwrap_or(0.0) - 0.05).abs() < 1e-5);
-        assert!((coding["repeat_penalty"].as_f64().unwrap_or(0.0) - 1.10).abs() < 1e-5);
+        assert!((coding["repeat_penalty"].as_f64().unwrap_or(0.0) - 1.08).abs() < 1e-5);
         assert!((coding["presence_penalty"].as_f64().unwrap_or(0.0) - 0.10).abs() < 1e-5);
+        assert!((coding["dry_multiplier"].as_f64().unwrap_or(0.0) - 0.4).abs() < 1e-5);
+        assert!((coding["dry_base"].as_f64().unwrap_or(0.0) - 1.75).abs() < 1e-5);
+        assert_eq!(coding["dry_allowed_length"], serde_json::json!(12));
         assert_eq!(coding["max_tokens"], serde_json::json!(4096));
         assert_eq!(coding["enable_thinking"], serde_json::Value::Null);
 
@@ -7404,9 +8690,9 @@ mod tests {
             .expect("write README.md");
         let ext_path_str = ext_dir.to_str().expect("valid utf8 path");
 
-        // External folder is NOT LocalGhost IDE; None remains true for backward compatibility
+        // External folder AND unset None session are NOT LocalGhost IDE
         assert!(!is_localghost_ide_workspace(Some(ext_path_str)));
-        assert!(is_localghost_ide_workspace(None));
+        assert!(!is_localghost_ide_workspace(None));
 
         // Foreign Tauri project without "localghost" in tauri.conf.json is also external
         let foreign_tauri = ext_parent.path().join("other-tauri-app");
@@ -7494,7 +8780,44 @@ mod tests {
         );
         assert!(eval_prompt.contains("[ИЗОЛЯЦИЯ СТЕКА ВНЕШНЕГО ПРОЕКТА]"));
         assert!(eval_prompt.contains("iOS/Android мобильное приложение"));
+        assert!(eval_prompt.contains("внутренний стек хост-IDE"));
+        assert!(!EXTERNAL_PROJECT_STACK_ISOLATION_GUARD.contains("Tauri v2"));
+        assert!(!EXTERNAL_PROJECT_STACK_ISOLATION_GUARD.contains("Rust sidecar"));
+        assert!(!eval_prompt.contains("Rust sidecar"));
         assert!(!eval_prompt.contains("36 таблиц"));
+
+        // External prompt built with this worktree's kernel_prompt.txt or fallback has zero Tauri v2 leakage
+        let worktree_kernel = std::fs::read_to_string(
+            repo_root
+                .join(".agents")
+                .join("qwen-runtime")
+                .join("kernel_prompt.txt"),
+        )
+        .expect("read worktree kernel_prompt.txt");
+        let ext_with_worktree_kernel = build_assistant_system_prompt(
+            Some(ext_path_str),
+            true,
+            true,
+            false,
+            Some("Qwythos-9B-v2"),
+            &[],
+            Some(&worktree_kernel),
+            None,
+        );
+        assert!(!ext_with_worktree_kernel.contains("Tauri v2"));
+        assert!(!ext_with_worktree_kernel.contains("Rust sidecar"));
+        let ext_with_fallback = build_assistant_system_prompt(
+            Some(ext_path_str),
+            true,
+            true,
+            false,
+            Some("Qwythos-9B-v2"),
+            &[],
+            None,
+            None,
+        );
+        assert!(!ext_with_fallback.contains("Tauri v2"));
+        assert!(!ext_with_fallback.contains("Rust sidecar"));
         assert!(!eval_prompt.contains("tauri-packager"));
         assert!(!eval_prompt.contains("database-transaction"));
         assert!(!eval_prompt.contains("hardware-budget-sidecar"));
@@ -7628,7 +8951,7 @@ mod tests {
             general_writer.contains("ПОСЛЕ закрывающего тега `</write_file>` / `</create_skill>`")
         );
 
-        // Invoking /skill-creator with a short prompt activates 2-Pass Skill Architect via prepare_agent_turn
+        // Invoking /skill-creator with explicit skip-discovery activates 2-Pass Skill Architect via prepare_agent_turn
         let invoked = vec![ResolvedCustomization {
             command: "/skill-creator".to_string(),
             name: "skill-creator".to_string(),
@@ -7636,7 +8959,7 @@ mod tests {
             content: "Create structured SKILL.md files.".to_string(),
         }];
         let prepared_skill = prepare_agent_turn(&PrepareAgentTurnInput {
-            effective_prompt: "/skill-creator foo.md",
+            effective_prompt: "/skill-creator foo.md — делай сразу",
             history: &[],
             project_path: None,
             active_model_name: Some("Qwythos-9B-v2"),
@@ -8196,7 +9519,7 @@ mod tests {
                 < 1e-5
         );
 
-        // ResearchAndWeb prompt with creative wording MUST NOT collapse into pure casual chat
+        // ResearchAndWeb prompt gets calibrated factual precision sampling (temp 0.30, top_p 0.88, presence 0.15)
         let prepared_research = prepare_agent_turn(&make_test_turn_input(
             "Придумай концепцию стартапа и найди похожие примеры",
         ));
@@ -8206,12 +9529,33 @@ mod tests {
             EngineeringWorkflowMode::ResearchAndWeb
         );
         assert!(
+            (prepared_research.sampling_json["temperature"]
+                .as_f64()
+                .unwrap_or(1.0)
+                - 0.30)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (prepared_research.sampling_json["top_p"]
+                .as_f64()
+                .unwrap_or(0.0)
+                - 0.88)
+                .abs()
+                < 1e-5
+        );
+        assert!(
             (prepared_research.sampling_json["presence_penalty"]
                 .as_f64()
                 .unwrap_or(0.0)
-                - 0.45)
+                - 0.15)
                 .abs()
                 < 1e-5
+        );
+        assert_eq!(prepared_research.sampling_json["max_tokens"], 3072);
+        assert_eq!(
+            prepared_research.sampling_json["enable_thinking"],
+            serde_json::Value::Null
         );
 
         // Turn with ssh_context MUST stay in tool-capable coding mode with <ssh_exec>
@@ -8228,5 +9572,789 @@ mod tests {
                 .abs()
                 < 1e-5
         );
+    }
+
+    #[test]
+    fn test_wave1_delete_and_code_mutation_triggers_and_false_delete_claims() {
+        // Explicit delete verbs allow file mutations, while unrelated words ("удалённый") do NOT
+        assert!(should_allow_file_mutations(
+            "Удали из корня kakashka.md",
+            &[]
+        ));
+        assert!(should_allow_file_mutations(
+            "Пожалуйста, удалите temp.txt",
+            &[]
+        ));
+        assert!(should_allow_file_mutations("Убери файл old.md", &[]));
+        assert!(should_allow_file_mutations("delete file scratch.txt", &[]));
+        assert!(!should_allow_file_mutations(
+            "Подключись к удалённому серверу",
+            &[]
+        ));
+
+        // Explicit code/project creation prompts allow file mutations (when not held by Deep Discovery)
+        for code_prompt in [
+            "Создай код калькулятора на Rust, делай сразу",
+            "Создай инженерный калькулятор на Rust, делай сразу",
+            "Создай файл test.txt с текстом Привет",
+            "Напиши код парсера",
+            "Создай проект на Rust, делай сразу",
+            "Сделай калькулятор с тестами, без вопросов",
+            "Создай приложение для заметок — сразу запиши",
+            "Напиши программу сортировки",
+            "write code for cli parser",
+            "create code module",
+        ] {
+            assert!(
+                should_allow_file_mutations(code_prompt, &[]),
+                "expected file mutations enabled for: {code_prompt}"
+            );
+        }
+        // Under-specified Turn-1 app/calculator/skill creation is held by Deep Discovery
+        for held_prompt in [
+            "Создай приложение для заметок",
+            "Сделай калькулятор с тестами",
+            "Создай инженерный калькулятор на Rust",
+            "Создай скилл для расчёта кафеля в ванной, назови kafel.md",
+        ] {
+            assert!(
+                !should_allow_file_mutations(held_prompt, &[]),
+                "expected Deep Discovery to hold Turn-1 writes for: {held_prompt}"
+            );
+        }
+
+        // False deletion claims trigger self-verification retry
+        assert!(claims_file_mutation_without_tool_call(
+            "Готово! Файл kakashka.md удалён из корня проекта."
+        ));
+        assert!(claims_file_mutation_without_tool_call(
+            "Я удалил kakashka.md."
+        ));
+        assert!(claims_file_mutation_without_tool_call(
+            "Команда удаления успешно выполнена."
+        ));
+    }
+
+    #[test]
+    fn test_wave1_explicit_new_filename_isolates_last_touched_file() {
+        assert_eq!(
+            extract_explicit_requested_filename("Создай скилл про QA, назови его kaka1.md"),
+            Some("kaka1.md".to_string())
+        );
+        assert_eq!(
+            extract_explicit_requested_filename("Создай скилл и назови kaka.1md!"),
+            Some("kaka.1md".to_string())
+        );
+        assert_eq!(
+            extract_explicit_requested_filename("Создай файл `src/calc.rs` с тестами"),
+            Some("src/calc.rs".to_string())
+        );
+        assert_eq!(
+            extract_explicit_requested_filename("Переведи его на русский"),
+            None
+        );
+
+        // When user asks to create a NEW file `kaka1.md`, `last_touched_file` (`kaka.md`) is NOT injected
+        let mut new_file_input =
+            make_test_turn_input("Создай скилл про проверку гипотез, назови его kaka1.md");
+        new_file_input.allow_file_mutations = true;
+        new_file_input.last_touched_file =
+            Some("[ПОСЛЕДНИЙ СОЗДАННЫЙ/ОТКРЫТЫЙ ФАЙЛ В ПРОЕКТЕ]\nПуть: `kaka.md`");
+        let prepared_new = prepare_agent_turn(&new_file_input);
+        assert!(
+            !prepared_new.user_prompt.contains("Путь: `kaka.md`"),
+            "last_touched_file must be suppressed for new filename: {}",
+            prepared_new.user_prompt
+        );
+        assert!(
+            prepared_new
+                .user_prompt
+                .contains("[ЦЕЛЕВОЕ ИМЯ НОВОГО ФАЙЛА]")
+                && prepared_new.user_prompt.contains("`kaka1.md`"),
+            "expected explicit target filename directive: {}",
+            prepared_new.user_prompt
+        );
+
+        // Follow-up without explicit new filename STILL injects `last_touched_file` (`kaka.md`)
+        let mut followup_input = make_test_turn_input("Переведи его на русский");
+        followup_input.allow_file_mutations = true;
+        followup_input.last_touched_file =
+            Some("[ПОСЛЕДНИЙ СОЗДАННЫЙ/ОТКРЫТЫЙ ФАЙЛ В ПРОЕКТЕ]\nПуть: `kaka.md`");
+        let prepared_followup = prepare_agent_turn(&followup_input);
+        assert!(prepared_followup.user_prompt.contains("Путь: `kaka.md`"));
+    }
+
+    #[test]
+    fn test_wave1_missing_code_file_write_retry_and_merge_tool_calls() {
+        let big_rust_block = "pub fn add(a: f64, b: f64) -> f64 { a + b }\n".repeat(6);
+        assert!(big_rust_block.chars().count() >= 250);
+
+        // Case 1: Empty `src/` created + code >= 150 chars dumped in chat prose
+        let empty_src_reply = format!(
+            "<create_dir path=\"src\" />\nВот код калькулятора:\n```rust\n{big_rust_block}\n```"
+        );
+        let calls_empty_src = parse_agent_tool_calls(&empty_src_reply);
+        assert!(needs_missing_code_file_write_retry(
+            &empty_src_reply,
+            &calls_empty_src
+        ));
+
+        // Case 2: Once `src/main.rs` is written via `<write_file>`, retry is NOT triggered
+        let written_reply = format!(
+            "<create_dir path=\"src\" />\n<write_file path=\"src/main.rs\">\n{big_rust_block}\n</write_file>\nГотово!"
+        );
+        let calls_written = parse_agent_tool_calls(&written_reply);
+        assert!(!needs_missing_code_file_write_retry(
+            &written_reply,
+            &calls_written
+        ));
+
+        // Case 3: No CreateDir, but code >= 250 chars in prose mentions `src/lib.rs` missing from calls
+        let prose_only_reply =
+            format!("Реализация в `src/lib.rs`:\n```rust\n{big_rust_block}\n```");
+        assert!(needs_missing_code_file_write_retry(&prose_only_reply, &[]));
+
+        // Merge preserves CreateDir + README.md, adds src/main.rs, and updates duplicates without duplication
+        let initial = vec![
+            AgentToolCall::CreateDir {
+                path: "src".to_string(),
+            },
+            AgentToolCall::WriteFile {
+                path: "README.md".to_string(),
+                content: "# Calc".to_string(),
+            },
+            AgentToolCall::WriteFile {
+                path: "src/main.rs".to_string(),
+                content: "fn old() {}".to_string(),
+            },
+        ];
+        let incoming = vec![
+            AgentToolCall::CreateDir {
+                path: "src".to_string(),
+            },
+            AgentToolCall::WriteFile {
+                path: "src/main.rs".to_string(),
+                content: "fn fixed() {}".to_string(),
+            },
+            AgentToolCall::WriteFile {
+                path: "src/tests.rs".to_string(),
+                content: "#[test] fn t() {}".to_string(),
+            },
+        ];
+        let merged = merge_agent_tool_calls(initial, incoming);
+        assert_eq!(merged.len(), 4, "got: {merged:?}");
+        assert!(merged.iter().any(|c| matches!(
+            c,
+            AgentToolCall::WriteFile { path, content } if path == "src/main.rs" && content == "fn fixed() {}"
+        )));
+        assert!(merged.iter().any(|c| matches!(
+            c,
+            AgentToolCall::WriteFile { path, .. } if path == "README.md"
+        )));
+        assert!(merged.iter().any(|c| matches!(
+            c,
+            AgentToolCall::WriteFile { path, .. } if path == "src/tests.rs"
+        )));
+    }
+
+    #[test]
+    fn test_wave1_reanchor_stale_tool_call_paths_covers_move_and_delete() {
+        let proj = tempfile::tempdir().expect("proj");
+        let stale = tempfile::tempdir().expect("stale");
+        let stale_old = stale.path().join("old.md").to_string_lossy().to_string();
+        let stale_new = stale.path().join("new.md").to_string_lossy().to_string();
+        let stale_del = stale.path().join("trash.md").to_string_lossy().to_string();
+
+        let mut calls = vec![
+            AgentToolCall::MoveFile {
+                from: stale_old,
+                to: stale_new,
+            },
+            AgentToolCall::DeleteFile { path: stale_del },
+            AgentToolCall::DeleteFile {
+                path: r"C:\Windows\System32\cmd.exe".to_string(),
+            },
+        ];
+        reanchor_stale_tool_call_paths(
+            &mut calls,
+            proj.path(),
+            "Переименуй old.md в new.md и удали trash.md",
+            &[stale.path().to_path_buf()],
+        );
+        assert_eq!(
+            calls[0],
+            AgentToolCall::MoveFile {
+                from: "old.md".to_string(),
+                to: "new.md".to_string(),
+            }
+        );
+        assert_eq!(
+            calls[1],
+            AgentToolCall::DeleteFile {
+                path: "trash.md".to_string(),
+            }
+        );
+        // Arbitrary system path is NEVER reanchored
+        assert_eq!(
+            calls[2],
+            AgentToolCall::DeleteFile {
+                path: r"C:\Windows\System32\cmd.exe".to_string(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn test_wave1_pipeline_test_report_never_fakes_4_of_4_passed() {
+        let empty_dir = tempfile::tempdir().expect("empty dir");
+        assert!(resolve_default_test_command(empty_dir.path()).is_err());
+
+        let cargo_dir = tempfile::tempdir().expect("cargo dir");
+        std::fs::write(cargo_dir.path().join("Cargo.toml"), "[package]\nname=\"x\"")
+            .expect("write Cargo.toml");
+        assert_eq!(
+            resolve_default_test_command(cargo_dir.path()).expect("cargo runner"),
+            "cargo test"
+        );
+
+        let npm_dir = tempfile::tempdir().expect("npm dir");
+        std::fs::write(npm_dir.path().join("package.json"), "{}").expect("write package.json");
+        assert_eq!(
+            resolve_default_test_command(npm_dir.path()).expect("npm runner"),
+            "npm test -- --run"
+        );
+
+        // Missing project_path -> honest failure (0 passed, 1 failed), NEVER fake 4/4!
+        let report_none = evaluate_pipeline_test_report(None).await;
+        assert_eq!(report_none.passed_tests, 0);
+        assert_eq!(report_none.failed_tests, 1);
+        assert!(report_none.error_stack_summary.is_some());
+
+        // Empty folder without test runner -> honest failure (0 passed, 1 failed)
+        let report_empty =
+            evaluate_pipeline_test_report(Some(&empty_dir.path().to_string_lossy())).await;
+        assert_eq!(report_empty.passed_tests, 0);
+        assert_eq!(report_empty.failed_tests, 1);
+        assert!(report_empty
+            .error_stack_summary
+            .as_deref()
+            .unwrap_or("")
+            .contains("test runner"));
+    }
+
+    #[test]
+    fn test_wave2_deep_discovery_turn1_hold_and_turn2_expert_decision_unlock() {
+        let adaptive_with_few_shot = "[АДАПТИВНАЯ ПАМЯТЬ, ПРАВИЛА И FEW-SHOT ЭТАЛОНЫ]\n\
+            Активные правила Базы знаний:\n\
+            - [STRICT] Чистый код: Пиши без any\n\n\
+            Эталонные примеры поведения (Few-Shot — следуй этому стилю):\n\
+            - Пример 1: сразу выводит `<move_file path=\"README.md\" to_path=\"Stack.md\" />` и `<write_file path=\"Stack.md\">...</write_file>`";
+
+        // Turn 1: Under-specified skill creation holds writes, injects Deep Discovery, strips mutation Few-Shot
+        let t1_prompt = "Создай скилл для проверки гипотез, назови его hypothesis.md";
+        assert!(!should_allow_file_mutations(t1_prompt, &[]));
+        let mut t1_input = make_test_turn_input(t1_prompt);
+        t1_input.allow_file_mutations = true; // even if caller passed true, Deep Discovery holds Turn 1
+        t1_input.adaptive_memory = Some(adaptive_with_few_shot);
+        let prepared_t1 = prepare_agent_turn(&t1_input);
+        assert!(prepared_t1.deep_discovery_active);
+        assert!(!prepared_t1.effective_allow_file_mutations);
+        assert!(!prepared_t1.use_two_pass_deep);
+        assert!(prepared_t1.user_prompt.contains("[РЕЖИМ DEEP DISCOVERY"));
+        assert!(prepared_t1.user_prompt.contains("hypothesis.md"));
+        assert!(prepared_t1.system_prompt.contains("защита диска активна"));
+        assert!(prepared_t1.system_prompt.contains("Чистый код"));
+        assert!(!prepared_t1
+            .system_prompt
+            .contains("Эталонные примеры поведения (Few-Shot"));
+
+        // Turn 2: User delegates ("Не знаю, выбери на твоё усмотрение") -> Expert Decision Mode + unlock writes!
+        let history_after_t1 = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: t1_prompt.to_string(),
+            },
+            ChatHistoryMessage {
+                role: "assistant".to_string(),
+                content: "Уточню 3 момента: 1. Целевая аудитория? 2. Формат отчёта? Если не уверен — напиши «на твоё усмотрение».".to_string(),
+            },
+        ];
+        let t2_prompt = "Не знаю, выбери на твоё усмотрение";
+        assert!(should_allow_file_mutations(t2_prompt, &history_after_t1));
+        assert!(!should_allow_file_mutations(
+            "Отмена, не надо",
+            &history_after_t1
+        ));
+
+        let mut t2_input = make_test_turn_input(t2_prompt);
+        t2_input.history = &history_after_t1;
+        t2_input.allow_file_mutations = true;
+        t2_input.adaptive_memory = Some(adaptive_with_few_shot);
+        let prepared_t2 = prepare_agent_turn(&t2_input);
+        assert!(!prepared_t2.deep_discovery_active);
+        assert!(prepared_t2.effective_allow_file_mutations);
+        assert!(prepared_t2.is_skill_task);
+        assert!(prepared_t2.use_two_pass_deep);
+        assert!(!prepared_t2.is_pure_casual_chat);
+        assert!(prepared_t2
+            .user_prompt
+            .contains("[РЕЖИМ EXPERT DECISION MODE"));
+        assert!(prepared_t2
+            .user_prompt
+            .contains("[КОНТЕКСТ ИСХОДНОЙ ЗАДАЧИ ДО УТОЧНЕНИЙ]"));
+        assert!(prepared_t2.user_prompt.contains("hypothesis.md"));
+        assert!(prepared_t2
+            .system_prompt
+            .contains("Эталонные примеры поведения (Few-Shot"));
+        // Turn 2a: Concrete answers ALSO inject original task context & target filename (BLOCKER-3)
+        let kafel_history = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: "Создай скилл для расчёта кафеля в ванной, назови kafel.md".to_string(),
+            },
+            ChatHistoryMessage {
+                role: "assistant".to_string(),
+                content: "Уточню 3 вопроса:\n1. Платформа?\n2. Хранение?\n3. Запас на подрезку?"
+                    .to_string(),
+            },
+        ];
+        let concrete_reply = "1. Kotlin + Jetpack Compose 2. Офлайн Room 3. Запас 12%";
+        assert!(should_allow_file_mutations(concrete_reply, &kafel_history));
+        let mut t2_concrete = make_test_turn_input(concrete_reply);
+        t2_concrete.history = &kafel_history;
+        t2_concrete.allow_file_mutations = true;
+        let prepared_concrete = prepare_agent_turn(&t2_concrete);
+        assert!(!prepared_concrete.deep_discovery_active);
+        assert!(prepared_concrete.effective_allow_file_mutations);
+        assert!(prepared_concrete.is_skill_task);
+        assert!(prepared_concrete
+            .user_prompt
+            .contains("[КОНТЕКСТ ИСХОДНОЙ ЗАДАЧИ ДО УТОЧНЕНИЙ]"));
+        assert!(prepared_concrete.user_prompt.contains("kafel.md"));
+        assert!(!prepared_concrete
+            .user_prompt
+            .contains("[РЕЖИМ EXPERT DECISION MODE"));
+
+        // Weather history with '?' tail must NOT unlock file mutations on "А на завтра?" (BLOCKER-2)
+        let weather_history = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: "Какая сегодня погода в Новосибирске?".to_string(),
+            },
+            ChatHistoryMessage {
+                role: "assistant".to_string(),
+                content: "В Новосибирске сегодня -12°C, ясно. Нужен прогноз на завтра?".to_string(),
+            },
+        ];
+        assert!(!should_allow_file_mutations(
+            "А на завтра?",
+            &weather_history
+        ));
+        assert!(!should_allow_file_mutations(
+            "Создай инженерный калькулятор на Rust",
+            &weather_history
+        ));
+
+        // MAJOR-3: filter_adaptive_memory_for_turn peels header before split & strips custom/create_skill Few-Shot
+        let only_custom_few_shot = "[АДАПТИВНАЯ ПАМЯТЬ, ПРАВИЛА И FEW-SHOT ЭТАЛОНЫ]\n\
+            Пользовательские эталоны поведения (Few-Shot):\n\
+            - EXAMPLE: создай через `<create_skill name=\"x\" description=\"d\" scope=\"workspace\">body</create_skill>`";
+        assert!(filter_adaptive_memory_for_turn(Some(only_custom_few_shot), false).is_none());
+        assert!(filter_adaptive_memory_for_turn(Some(only_custom_few_shot), true).is_some());
+
+        let with_rule_and_create_dir = "[АДАПТИВНАЯ ПАМЯТЬ, ПРАВИЛА И FEW-SHOT ЭТАЛОНЫ]\n\
+            Активные правила Базы знаний:\n\
+            - [STRICT] Типы: без any\n\n\
+            Пользовательские эталоны поведения (Few-Shot):\n\
+            - EXAMPLE: сделай `<create_dir path=\"src\" />`";
+        let filtered = filter_adaptive_memory_for_turn(Some(with_rule_and_create_dir), false)
+            .expect("rule section must be preserved");
+        assert!(filtered.starts_with("[АДАПТИВНАЯ ПАМЯТЬ, ПРАВИЛА И FEW-SHOT ЭТАЛОНЫ]\n"));
+        assert!(filtered.contains("Типы: без any"));
+        assert!(!filtered.contains("Пользовательские эталоны"));
+        assert!(!filtered.contains("<create_dir"));
+    }
+
+    #[test]
+    fn test_wave2_prompt_unification_kv_cache_and_internal_critic_memory() {
+        // 1. kernel_prompt.txt has no hardcoded Tauri v2 / SQLite BEGIN IMMEDIATE, and has all tool tags + Deep Discovery
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("repo root");
+        let kernel = std::fs::read_to_string(
+            repo_root
+                .join(".agents")
+                .join("qwen-runtime")
+                .join("kernel_prompt.txt"),
+        )
+        .expect("read kernel_prompt.txt");
+        assert!(kernel.len() <= 5200);
+        assert!(!kernel.contains("Tauri v2"));
+        assert!(!kernel.contains("@tauri-apps"));
+        assert!(!kernel.contains("BEGIN IMMEDIATE"));
+        assert!(kernel.contains("<read_file_lines"));
+        assert!(kernel.contains("<grep_search"));
+        assert!(kernel.contains("<create_dir"));
+        assert!(kernel.contains("<move_file"));
+        assert!(kernel.contains("Deep Discovery"));
+        assert!(kernel.contains("[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ]"));
+
+        // 2. workspace_snapshot is NOT duplicated in system_prompt when present in user_prompt
+        let proj = tempfile::tempdir().expect("proj");
+        std::fs::write(proj.path().join("unique_marker_file.rs"), "fn f() {}")
+            .expect("write marker file");
+        let snap = build_workspace_context_snapshot(proj.path().to_str()).expect("snapshot");
+        let mut snap_input = make_test_turn_input("Покажи структуру проекта");
+        snap_input.project_path = proj.path().to_str();
+        snap_input.include_workspace_now = true;
+        snap_input.workspace_snapshot = Some(&snap);
+        let prepared_snap = prepare_agent_turn(&snap_input);
+        assert!(prepared_snap.user_prompt.contains("unique_marker_file.rs"));
+        assert!(
+            !prepared_snap
+                .system_prompt
+                .contains("unique_marker_file.rs"),
+            "workspace file listing must NOT be duplicated in system_prompt"
+        );
+        assert!(
+            !prepared_snap
+                .system_prompt
+                .contains("ОТКРЫТАЯ ПАПКА НА ЛОКАЛЬНОМ ДИСКЕ"),
+            "workspace_snapshot must NOT be embedded in system_prompt"
+        );
+
+        // 3. Internal static critic helper persists a minor anti_pattern into SQLite
+        let db_dir = tempfile::tempdir().expect("db_dir");
+        let db = DatabaseManager::init(db_dir.path().to_path_buf()).expect("init db");
+        record_internal_static_critic_penalty(
+            &db,
+            "code_quality_static_audit",
+            "Напиши функцию на TypeScript",
+            "export function f(x: any) {}",
+            vec!["В TypeScript найден запрещённый тип any".to_string()],
+            "Используй строгие типы без any",
+        );
+        let recalled = retrieve_relevant_global_memories(&db, "Напиши код на TypeScript без any");
+        assert!(recalled.iter().any(|m| m.kind == "anti_pattern"));
+        let block = format_global_memory_block(&recalled);
+        assert!(block.contains("[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ"));
+        assert!(block.contains("minor"));
+    }
+
+    #[test]
+    fn test_trim_and_compact_preserve_user_zero_and_architect_blueprint() {
+        let mut two_pass_msgs = vec![
+            serde_json::json!({
+                "role": "system",
+                "content": "Системный промпт IDE. ".repeat(120)
+            }),
+            serde_json::json!({
+                "role": "user",
+                "content": "Старый вопрос из истории ".repeat(80)
+            }),
+            serde_json::json!({
+                "role": "assistant",
+                "content": "Старый ответ из истории ".repeat(80)
+            }),
+            serde_json::json!({
+                "role": "user",
+                "content": "Создай скилл code-review.md для проверки PR на Rust"
+            }),
+            serde_json::json!({
+                "role": "assistant",
+                "content": format!("[ЧЕРТЁЖ АРХИТЕКТОРА]\n1. Имя файла: code-review.md\n{}", "Подробный пункт чертежа. ".repeat(40))
+            }),
+            serde_json::json!({
+                "role": "user",
+                "content": build_two_pass_writer_prompt(true)
+            }),
+        ];
+
+        // 1. trim_messages_to_token_budget drops old history first and keeps system, user_0, blueprint, writer
+        let mut trimmed = two_pass_msgs.clone();
+        trim_messages_to_token_budget(&mut trimmed, 2200);
+        assert!(estimate_messages_tokens(&trimmed) <= 2200);
+        assert_eq!(trimmed.len(), 4);
+        assert_eq!(message_role(&trimmed[0]), "system");
+        assert!(message_content(&trimmed[1]).contains("Создай скилл code-review.md"));
+        assert!(message_content(&trimmed[2]).contains("[ЧЕРТЁЖ АРХИТЕКТОРА]"));
+        assert!(message_content(&trimmed[3]).starts_with("ШАГ 2 ("));
+
+        // 2. compact_messages_for_context_retry on 2-Pass preserves all 4 anchors safely within budget
+        let compacted = compact_messages_for_context_retry(&two_pass_msgs, 900);
+        assert!(estimate_messages_tokens(&compacted) <= 900);
+        assert_eq!(compacted.len(), 4);
+        assert_eq!(message_role(&compacted[0]), "system");
+        assert!(message_content(&compacted[1]).contains("Создай скилл code-review.md"));
+        assert!(message_content(&compacted[2]).contains("[ЧЕРТЁЖ АРХИТЕКТОРА]"));
+        assert!(message_content(&compacted[3]).starts_with("ШАГ 2 ("));
+
+        // 3. ReAct multi-step without blueprint preserves [system, user_0, last_observation]
+        two_pass_msgs.truncate(4);
+        two_pass_msgs.push(serde_json::json!({
+            "role": "assistant",
+            "content": "<read_file path=\"src/lib.rs\" />"
+        }));
+        two_pass_msgs.push(serde_json::json!({
+            "role": "user",
+            "content": "[СОДЕРЖИМОЕ ФАЙЛА src/lib.rs]\nfn main() {}\n\nИспользуй полученные данные выше."
+        }));
+        two_pass_msgs.push(serde_json::json!({
+            "role": "assistant",
+            "content": "<grep_search pattern=\"fn\" />"
+        }));
+        two_pass_msgs.push(serde_json::json!({
+            "role": "user",
+            "content": "[СОВПАДЕНИЯ ПОИСКА]\nlib.rs:1\n\nЭто был последний шаг чтения."
+        }));
+        let react_compacted = compact_messages_for_context_retry(&two_pass_msgs, 1000);
+        assert!(estimate_messages_tokens(&react_compacted) <= 1000);
+        assert_eq!(react_compacted.len(), 3);
+        assert_eq!(message_role(&react_compacted[0]), "system");
+        assert!(message_content(&react_compacted[1]).contains("Создай скилл code-review.md"));
+        assert!(message_content(&react_compacted[2]).contains("Это был последний шаг чтения."));
+    }
+
+    #[test]
+    fn test_web_search_grounding_forbids_hallucinated_landmarks_and_misspellings() {
+        let items = vec![crate::model_hub::WebSearchResultItem {
+            title: "Погода в Новосибирске".to_string(),
+            url: "https://example.com/nsk-weather".to_string(),
+            snippet: "Сегодня в Новосибирске +8°C, облачно.".to_string(),
+            published_date: Some("2026-04-15".to_string()),
+            provider: Some("tavily".to_string()),
+            is_answer: Some(false),
+        }];
+        let formatted = format_web_search_results_for_llm("погода в Новосибирске", &items, false);
+        assert!(formatted.contains("местные парки, улицы, достопримечательности"));
+        assert!(formatted.contains("грамотность каждого русского слова без искажений"));
+        assert!(formatted.contains("СТРОГО ЗАПРЕЩЕНО писать ЛЮБЫЕ ссылки"));
+
+        let empty_notice = format_empty_web_search_notice("погода Новосибирск");
+        assert!(empty_notice.contains("СТРОГО ЗАПРЕЩЕНО писать ЛЮБЫЕ ссылки"));
+        assert!(empty_notice.contains("Яндекс.Погода"));
+    }
+
+    #[test]
+    fn test_fix1_present_file_creation_claims_and_missing_requested_file_retry() {
+        for announcement in [
+            "Теперь создаю файл:",
+            "Записываю документ kafel-android.md",
+            "Создаю файл с готовым скиллом",
+            "Пишу файл Cargo.toml",
+            "Записываю файл src/lib.rs",
+            "Сейчас создам файл и проверю",
+        ] {
+            assert!(
+                claims_file_mutation_without_tool_call(announcement),
+                "expected claim detection for: {announcement}"
+            );
+        }
+
+        let discovery_history = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: "Создай скилл для Android-кафеля, назови его kafel-android.md".to_string(),
+            },
+            ChatHistoryMessage {
+                role: "assistant".to_string(),
+                content: "1. Нужен ли офлайн-режим? 2. Нужен ли экспорт сметы?".to_string(),
+            },
+        ];
+
+        // Retry triggers when user requested kafel-android.md (directly or before Discovery) and calls are empty
+        assert!(should_retry_missing_requested_file(
+            &MissingFileRetryCheck {
+                prompt: "Выбери на твоё усмотрение лучший стек и сделай",
+                history: &discovery_history,
+                full_reply: "Выбран Kotlin + Jetpack Compose + Room.",
+                calls: &[],
+                allow_file_mutations: true,
+            }
+        ));
+        assert_eq!(
+            extract_requested_target_file(
+                "Выбери на твоё усмотрение лучший стек и сделай",
+                &discovery_history
+            )
+            .as_deref(),
+            Some("kafel-android.md")
+        );
+
+        // Non-Discovery regular history must NOT leak a stale filename from an earlier unrelated turn
+        let non_discovery_history = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: "Создай файл old_notes.md с планом".to_string(),
+            },
+            ChatHistoryMessage {
+                role: "assistant".to_string(),
+                content: "Готово, записал old_notes.md.".to_string(),
+            },
+        ];
+        assert!(extract_requested_target_file(
+            "А теперь подумаем про архитектуру",
+            &non_discovery_history
+        )
+        .is_none());
+        assert!(!should_retry_missing_requested_file(
+            &MissingFileRetryCheck {
+                prompt: "А теперь подумаем про архитектуру",
+                history: &non_discovery_history,
+                full_reply: "Вот сравнение архитектурных вариантов.",
+                calls: &[],
+                allow_file_mutations: true,
+            }
+        ));
+
+        assert_eq!(
+            extract_requested_target_file("Создай библиотеку (Cargo.toml и src/lib.rs)", &[])
+                .as_deref(),
+            Some("Cargo.toml")
+        );
+        assert!(!should_retry_missing_requested_file(
+            &MissingFileRetryCheck {
+                prompt: "Создай файл kafel-android.md",
+                history: &[],
+                full_reply: "Теперь создаю файл:",
+                calls: &[],
+                allow_file_mutations: false,
+            }
+        ));
+        assert!(!should_retry_missing_requested_file(
+            &MissingFileRetryCheck {
+                prompt: "Создай файл kafel-android.md",
+                history: &[],
+                full_reply: "Теперь создаю файл:",
+                calls: &[AgentToolCall::WriteFile {
+                    path: "kafel-android.md".to_string(),
+                    content: "ok".to_string(),
+                }],
+                allow_file_mutations: true,
+            }
+        ));
+        let retry_prompt = build_missing_file_mutation_retry_prompt(Some("kafel-android.md"));
+        assert!(retry_prompt.contains("<write_file path=\"kafel-android.md\">"));
+    }
+
+    #[test]
+    fn test_fix2_strip_web_search_filler_cleans_formatting_tails() {
+        let raw = "Найди в интернете актуальный прогноз погоды в Новосибирске на сегодня, оформи в виде Markdown-таблицы и отдели подтверждённые факты от гипотез";
+        let cleaned = strip_web_search_filler(&raw.to_lowercase());
+        assert_eq!(cleaned, "прогноз погоды в новосибирске на сегодня");
+        assert!(!cleaned.contains("оформи"));
+        assert!(!cleaned.contains("markdown"));
+        assert!(!cleaned.contains("таблиц"));
+        assert!(!cleaned.contains("актуальный"));
+
+        let extracted = extract_explicit_web_search_query(raw).expect("explicit web query");
+        assert_eq!(extracted, "прогноз погоды в новосибирске на сегодня");
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).expect("valid date");
+        let enriched = enrich_web_query_with_memories_and_history(&extracted, &[], &[], date);
+        assert!(
+            enriched.contains("новосибирске") && enriched.contains("31 декабря 2026"),
+            "unexpected enriched query: {enriched}"
+        );
+        assert!(!enriched.contains("оформи"), "tail leaked: {enriched}");
+    }
+
+    #[test]
+    fn test_fix4_critic_antipattern_injected_into_user_prompt_and_absent_on_casual() {
+        let jwt_memory_block = concat!(
+            "[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ (НАКАЗАНИЯ КРИТИКА) — НЕ ПОВТОРЯЙ!]\n",
+            "- [python fastapi jwt auth]: Загружать JWT_SECRET из переменной окружения (>= 32 байт), verify_exp=True и HttpOnly Secure SameSite cookie\n",
+            "\n",
+            "[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ (ИЗ ВСЕХ ЧАТОВ) — СТРОГО СОБЛЮДАЙ!]\n",
+            "- [погода]: г. Новосибирск"
+        );
+        let mut jwt_input = make_test_turn_input(
+            "Спроектируй безопасную JWT-авторизацию на Python FastAPI, делай сразу.",
+        );
+        jwt_input.global_memory_block = jwt_memory_block;
+        let prepared_jwt = prepare_agent_turn(&jwt_input);
+        let workflow_idx = prepared_jwt
+            .user_prompt
+            .find("[ИНЖЕНЕРНЫЙ ЦИКЛ:")
+            .expect("workflow directive must be present before critic block");
+        let critic_idx = prepared_jwt
+            .user_prompt
+            .find("[КРИТИЧЕСКИЕ ЗАПРЕТЫ КРИТИКА")
+            .expect("critic prohibition block must be in user_prompt");
+        let user_req_idx = prepared_jwt
+            .user_prompt
+            .find("Запрос пользователя:")
+            .expect("user request marker");
+        assert!(workflow_idx < critic_idx && critic_idx < user_req_idx);
+        assert!(prepared_jwt.user_prompt.contains("verify_exp=True"));
+        assert!(prepared_jwt
+            .user_prompt
+            .contains("HttpOnly Secure SameSite cookie"));
+        assert!(!prepared_jwt.user_prompt.contains("Новосибирск"));
+
+        // Domain-agnostic regression guard: critic template must NOT hardcode Bearer/cookie for unrelated domains
+        let sqlite_anti_block = concat!(
+            "[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ (НАКАЗАНИЯ КРИТИКА) — НЕ ПОВТОРЯЙ!]\n",
+            "- [sqlite]: Не используй SELECT FOR UPDATE — применяй BEGIN IMMEDIATE"
+        );
+        let generic_block =
+            build_critic_prohibitions_block(sqlite_anti_block).expect("sqlite critic block");
+        assert!(generic_block.contains("BEGIN IMMEDIATE"));
+        assert!(!generic_block.contains("Bearer"));
+        assert!(!generic_block.contains("HttpOnly"));
+
+        // Casual greeting with empty global_memory_block has zero leakage
+        let casual_input = make_test_turn_input("Привет, бро!");
+        let prepared_casual = prepare_agent_turn(&casual_input);
+        assert!(!prepared_casual
+            .user_prompt
+            .contains("[КРИТИЧЕСКИЕ ЗАПРЕТЫ КРИТИКА"));
+        assert!(!prepared_casual.user_prompt.contains("АНТИ-ПАТТЕРНЫ"));
+    }
+
+    #[test]
+    fn test_normalize_explicit_root_file_calls_rewrites_stray_create_skill_to_write_file() {
+        let history = vec![
+            ChatHistoryMessage {
+                role: "user".to_string(),
+                content: "Создай в корне скилл kafel-android.md для расчёта кафеля".to_string(),
+            },
+            ChatHistoryMessage {
+                role: "assistant".to_string(),
+                content: "Уточни 2 вопроса:\n1. Нужен ли офлайн?\n2. Целевой Android SDK?"
+                    .to_string(),
+            },
+        ];
+        let mut calls = vec![AgentToolCall::CreateSkill {
+            name: "kafel-android".to_string(),
+            description: "Android tile calculator".to_string(),
+            scope: "global".to_string(),
+            content: "# Stack\nKotlin + Jetpack Compose".to_string(),
+        }];
+        normalize_explicit_root_file_calls("Не знаю, выбери сам", &history, &mut calls);
+        match &calls[0] {
+            AgentToolCall::WriteFile { path, content } => {
+                assert_eq!(path, "kafel-android.md");
+                assert!(content.starts_with("---\nname: kafel-android\n"));
+                assert!(content.contains("Kotlin + Jetpack Compose"));
+            }
+            other => panic!("expected WriteFile, got {other:?}"),
+        }
+
+        // Without an explicit .md target file, CreateSkill stays untouched
+        let mut regular_calls = vec![AgentToolCall::CreateSkill {
+            name: "my-skill".to_string(),
+            description: "Regular skill".to_string(),
+            scope: "project".to_string(),
+            content: "# Body".to_string(),
+        }];
+        normalize_explicit_root_file_calls(
+            "Создай новый скилл для тестов",
+            &[],
+            &mut regular_calls,
+        );
+        assert!(matches!(
+            regular_calls[0],
+            AgentToolCall::CreateSkill { .. }
+        ));
     }
 }

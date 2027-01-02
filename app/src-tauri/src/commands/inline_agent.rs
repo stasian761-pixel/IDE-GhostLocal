@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use parking_lot::Mutex;
@@ -17,7 +17,13 @@ use crate::inference::sidecar::LlamaSidecarSupervisor;
 static INLINE_CANCELLATIONS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-static INLINE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+static INLINE_HTTP_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("Ошибка инициализации HTTP-клиента inline-агента: {e}"))
+});
 
 const MAX_CONTEXT_CHARS: usize = 1500;
 const MAX_FILE_SNIPPET_BYTES: u64 = 64 * 1024; // 64 KB
@@ -224,6 +230,86 @@ pub async fn cmd_inline_abort_generation(session_id: String) -> Result<bool, Str
     }
 }
 
+fn parse_single_sse_line(line: &str) -> Option<Result<String, ()>> {
+    let data = line.trim().strip_prefix("data:").map(str::trim)?;
+    if data == "[DONE]" {
+        return Some(Err(()));
+    }
+    let json = serde_json::from_str::<serde_json::Value>(data).ok()?;
+    let delta = json
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c0| c0.get("delta"))
+        .and_then(|d| d.get("content"))
+        .and_then(|cnt| cnt.as_str())?;
+    Some(Ok(delta.to_string()))
+}
+
+/// Extracts completed SSE `data:` lines from raw TCP byte buffer `raw_buf`, keeping incomplete
+/// trailing bytes (including split multi-byte UTF-8 sequences like Cyrillic) intact until the next chunk.
+/// Supports both `data: {...}` and `data:{...}`. Returns `(content_deltas, saw_done)`.
+pub fn parse_inline_sse_bytes(raw_buf: &mut Vec<u8>) -> (Vec<String>, bool) {
+    let mut deltas = Vec::new();
+    while let Some(nl) = raw_buf.iter().position(|&b| b == b'\n') {
+        let line_bytes: Vec<u8> = raw_buf.drain(..=nl).collect();
+        let line = String::from_utf8_lossy(&line_bytes);
+        match parse_single_sse_line(&line) {
+            Some(Err(())) => return (deltas, true),
+            Some(Ok(delta)) => deltas.push(delta),
+            None => {}
+        }
+    }
+    (deltas, false)
+}
+
+/// Extracts completed SSE `data:` lines from `line_buf`, keeping any incomplete trailing line
+/// intact for the next chunk. Supports both `data: {...}` and `data:{...}`.
+/// Returns `(content_deltas, saw_done)`.
+pub fn parse_inline_sse_lines(line_buf: &mut String) -> (Vec<String>, bool) {
+    let mut deltas = Vec::new();
+    while let Some(nl) = line_buf.find('\n') {
+        let line = line_buf[..nl].to_string();
+        line_buf.drain(..=nl);
+        match parse_single_sse_line(&line) {
+            Some(Err(())) => return (deltas, true),
+            Some(Ok(delta)) => deltas.push(delta),
+            None => {}
+        }
+    }
+    (deltas, false)
+}
+
+/// Sends an inline chat completion request to `llama-server` and returns honest `Err(...)`
+/// on network failures or non-2xx HTTP statuses (no silent fake emulator fallback).
+pub async fn send_inline_completion_request(
+    client: &reqwest::Client,
+    endpoint_url: &str,
+    body: &serde_json::Value,
+) -> Result<reqwest::Response, String> {
+    let resp = client
+        .post(endpoint_url)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| format!("Не удалось подключиться к llama-server ({endpoint_url}): {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = resp.text().await.unwrap_or_default();
+        let snippet: String = err_body.trim().chars().take(240).collect();
+        let detail = if snippet.is_empty() {
+            status.canonical_reason().unwrap_or("").to_string()
+        } else {
+            snippet
+        };
+        return Err(format!(
+            "llama-server вернул ошибку HTTP {status}: {detail}"
+        ));
+    }
+
+    Ok(resp)
+}
+
 #[tauri::command]
 pub async fn cmd_inline_start_generation(
     app_handle: tauri::AppHandle,
@@ -231,44 +317,11 @@ pub async fn cmd_inline_start_generation(
     payload: InlinePromptRequest,
     channel: Channel<InlineStreamChunk>,
 ) -> Result<String, String> {
-    let session_id = Uuid::new_v4().to_string();
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-
-    {
-        let mut map = INLINE_CANCELLATIONS.lock();
-        map.insert(session_id.clone(), cancel_flag.clone());
-    }
-
+    let client = INLINE_HTTP_CLIENT.as_ref().map_err(Clone::clone)?;
     let (host, port) = supervisor.resolve_live_host_port().await;
     let endpoint_url = format!("http://{host}:{port}/v1/chat/completions");
     let project_root = resolve_path_buf(payload.project_id.clone(), Some(&app_handle));
 
-    let sid = session_id.clone();
-
-    tokio::spawn(async move {
-        run_generation_loop(
-            sid.clone(),
-            endpoint_url,
-            project_root,
-            payload,
-            cancel_flag,
-            channel,
-        )
-        .await;
-        INLINE_CANCELLATIONS.lock().remove(&sid);
-    });
-
-    Ok(session_id)
-}
-
-async fn run_generation_loop(
-    _session_id: String,
-    endpoint_url: String,
-    project_root: PathBuf,
-    payload: InlinePromptRequest,
-    cancel_flag: Arc<AtomicBool>,
-    channel: Channel<InlineStreamChunk>,
-) {
     let mut context_snippets = Vec::new();
     for mention in &payload.mentioned_files {
         if let Ok(Some(snippet)) = resolve_single_context_file(&project_root, mention) {
@@ -278,21 +331,60 @@ async fn run_generation_loop(
 
     let formatted_prompt = format_inline_prompt(&payload, &context_snippets);
     let body = build_inline_request_body(&formatted_prompt, &payload);
+    let resp = send_inline_completion_request(client, &endpoint_url, &body).await?;
 
-    let resp_res = INLINE_HTTP_CLIENT
-        .post(&endpoint_url)
-        .json(&body)
-        .send()
-        .await;
+    let session_id = Uuid::new_v4().to_string();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    INLINE_CANCELLATIONS
+        .lock()
+        .insert(session_id.clone(), cancel_flag.clone());
 
-    match resp_res {
-        Ok(resp) if resp.status().is_success() => {
-            stream_server_response(resp, cancel_flag, &channel).await;
-        }
-        _ => {
-            // Offline / Test fallback emulator when sidecar is not running
-            stream_emulator_response(&payload, cancel_flag, &channel).await;
-        }
+    let sid = session_id.clone();
+    tokio::spawn(async move {
+        stream_server_response(resp, cancel_flag, &channel).await;
+        INLINE_CANCELLATIONS.lock().remove(&sid);
+    });
+
+    Ok(session_id)
+}
+
+fn emit_finished_chunk(
+    channel: &Channel<InlineStreamChunk>,
+    token_count: u32,
+    start_time: Instant,
+    reason: &str,
+) {
+    let elapsed = start_time.elapsed().as_secs_f32().max(0.001);
+    let tps = if reason == "aborted" {
+        0.0
+    } else {
+        (token_count as f32) / elapsed
+    };
+    let _ = channel.send(InlineStreamChunk {
+        delta_text: String::new(),
+        tokens_generated: token_count,
+        tokens_per_second: tps,
+        is_finished: true,
+        finish_reason: Some(reason.to_string()),
+    });
+}
+
+fn emit_parsed_deltas(
+    deltas: Vec<String>,
+    token_count: &mut u32,
+    start_time: Instant,
+    channel: &Channel<InlineStreamChunk>,
+) {
+    for delta in deltas {
+        *token_count += 1;
+        let elapsed = start_time.elapsed().as_secs_f32().max(0.001);
+        let _ = channel.send(InlineStreamChunk {
+            delta_text: delta,
+            tokens_generated: *token_count,
+            tokens_per_second: (*token_count as f32) / elapsed,
+            is_finished: false,
+            finish_reason: None,
+        });
     }
 }
 
@@ -304,207 +396,41 @@ async fn stream_server_response(
     let mut stream = resp.bytes_stream();
     let start_time = Instant::now();
     let mut token_count: u32 = 0;
+    let mut raw_buf: Vec<u8> = Vec::new();
 
     while let Some(chunk_res) = stream.next().await {
         if cancel_flag.load(Ordering::Relaxed) {
-            let _ = channel.send(InlineStreamChunk {
-                delta_text: String::new(),
-                tokens_generated: token_count,
-                tokens_per_second: 0.0,
-                is_finished: true,
-                finish_reason: Some("aborted".to_string()),
-            });
+            emit_finished_chunk(channel, token_count, start_time, "aborted");
             return;
         }
-
-        if let Ok(bytes) = chunk_res {
-            let text = String::from_utf8_lossy(&bytes);
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if let Some(data) = trimmed.strip_prefix("data: ") {
-                    let data = data.trim();
-                    if data == "[DONE]" {
-                        let elapsed = start_time.elapsed().as_secs_f32().max(0.001);
-                        let _ = channel.send(InlineStreamChunk {
-                            delta_text: String::new(),
-                            tokens_generated: token_count,
-                            tokens_per_second: (token_count as f32) / elapsed,
-                            is_finished: true,
-                            finish_reason: Some("stop".to_string()),
-                        });
-                        return;
-                    }
-
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
-                        if let Some(delta) = json
-                            .get("choices")
-                            .and_then(|c| c.get(0))
-                            .and_then(|c0| c0.get("delta"))
-                            .and_then(|d| d.get("content"))
-                            .and_then(|cnt| cnt.as_str())
-                        {
-                            token_count += 1;
-                            let elapsed = start_time.elapsed().as_secs_f32().max(0.001);
-                            let tps = (token_count as f32) / elapsed;
-
-                            let _ = channel.send(InlineStreamChunk {
-                                delta_text: delta.to_string(),
-                                tokens_generated: token_count,
-                                tokens_per_second: tps,
-                                is_finished: false,
-                                finish_reason: None,
-                            });
-                        }
-                    }
-                }
+        let bytes = match chunk_res {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!(
+                    target: "localghost::commands::inline_agent",
+                    error = %err,
+                    "Ошибка чтения SSE-потока inline-агента"
+                );
+                emit_finished_chunk(channel, token_count, start_time, &format!("error: {err}"));
+                return;
             }
-        }
-    }
-
-    let elapsed = start_time.elapsed().as_secs_f32().max(0.001);
-    let _ = channel.send(InlineStreamChunk {
-        delta_text: String::new(),
-        tokens_generated: token_count,
-        tokens_per_second: (token_count as f32) / elapsed,
-        is_finished: true,
-        finish_reason: Some("stop".to_string()),
-    });
-}
-
-async fn stream_emulator_response(
-    req: &InlinePromptRequest,
-    cancel_flag: Arc<AtomicBool>,
-    channel: &Channel<InlineStreamChunk>,
-) {
-    let mock_lines = generate_fallback_code(req);
-    let start_time = Instant::now();
-    let mut token_count: u32 = 0;
-
-    for line in mock_lines {
-        if cancel_flag.load(Ordering::Relaxed) {
-            let _ = channel.send(InlineStreamChunk {
-                delta_text: String::new(),
-                tokens_generated: token_count,
-                tokens_per_second: 0.0,
-                is_finished: true,
-                finish_reason: Some("aborted".to_string()),
-            });
+        };
+        raw_buf.extend_from_slice(&bytes);
+        let (deltas, saw_done) = parse_inline_sse_bytes(&mut raw_buf);
+        emit_parsed_deltas(deltas, &mut token_count, start_time, channel);
+        if saw_done {
+            emit_finished_chunk(channel, token_count, start_time, "stop");
             return;
         }
-
-        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
-
-        token_count += 3;
-        let elapsed = start_time.elapsed().as_secs_f32().max(0.001);
-        let tps = (token_count as f32) / elapsed;
-
-        let _ = channel.send(InlineStreamChunk {
-            delta_text: format!("{}\n", line),
-            tokens_generated: token_count,
-            tokens_per_second: tps.max(28.0),
-            is_finished: false,
-            finish_reason: None,
-        });
     }
 
-    let elapsed = start_time.elapsed().as_secs_f32().max(0.001);
-    let _ = channel.send(InlineStreamChunk {
-        delta_text: String::new(),
-        tokens_generated: token_count,
-        tokens_per_second: ((token_count as f32) / elapsed).max(31.8),
-        is_finished: true,
-        finish_reason: Some("stop".to_string()),
-    });
-}
-
-pub fn generate_fallback_code(req: &InlinePromptRequest) -> Vec<String> {
-    let p = req.user_prompt.to_lowercase();
-    if p.contains("умнож") || p.contains("multiply") {
-        vec![
-            "export function multiply(a: number, b: number): number {".to_string(),
-            "  return a * b;".to_string(),
-            "}".to_string(),
-        ]
-    } else if p.contains("сложен")
-        || p.contains("слож")
-        || p.contains("sum")
-        || p.contains("add")
-        || p.contains("плюс")
-    {
-        vec![
-            "export function sum(a: number, b: number): number {".to_string(),
-            "  if (typeof a !== 'number' || typeof b !== 'number') {".to_string(),
-            "    throw new TypeError('Оба аргумента должны быть числами');".to_string(),
-            "  }".to_string(),
-            "  return a + b;".to_string(),
-            "}".to_string(),
-        ]
-    } else if p.contains("делен") || p.contains("divide") {
-        vec![
-            "export function divide(a: number, b: number): number {".to_string(),
-            "  if (b === 0) {".to_string(),
-            "    throw new Error('Деление на ноль невозможно');".to_string(),
-            "  }".to_string(),
-            "  return a / b;".to_string(),
-            "}".to_string(),
-        ]
-    } else if p.contains("вычитан")
-        || p.contains("subtract")
-        || p.contains("разност")
-        || p.contains("минус")
-    {
-        vec![
-            "export function subtract(a: number, b: number): number {".to_string(),
-            "  return a - b;".to_string(),
-            "}".to_string(),
-        ]
-    } else if p.contains("калькулятор") || p.contains("calc") {
-        vec![
-            "export class Calculator {".to_string(),
-            "  add(a: number, b: number): number { return a + b; }".to_string(),
-            "  subtract(a: number, b: number): number { return a - b; }".to_string(),
-            "  multiply(a: number, b: number): number { return a * b; }".to_string(),
-            "  divide(a: number, b: number): number {".to_string(),
-            "    if (b === 0) throw new Error('Деление на ноль невозможно');".to_string(),
-            "    return a / b;".to_string(),
-            "  }".to_string(),
-            "}".to_string(),
-        ]
-    } else if p.contains("валидац") || p.contains("validate") || p.contains("email") {
-        vec![
-            "export function validateEmail(email: string): boolean {".to_string(),
-            "  const pattern = /^[\\w-\\.]+@([\\w-]+\\.)+[\\w-]{2,4}$/;".to_string(),
-            "  return pattern.test(email);".to_string(),
-            "}".to_string(),
-        ]
-    } else if p.contains("binary") || p.contains("поиск") {
-        vec![
-            "pub fn binary_search(arr: &[i32], target: i32) -> Option<usize> {".to_string(),
-            "    arr.binary_search(&target).ok()".to_string(),
-            "}".to_string(),
-        ]
-    } else if p.contains("функци") || p.contains("function") {
-        vec![
-            "export function processData(input: string, count: number): { success: boolean; data: string } {".to_string(),
-            "  if (!input || count < 0) {".to_string(),
-            "    return { success: false, data: '' };".to_string(),
-            "  }".to_string(),
-            "  return { success: true, data: input.repeat(count) };".to_string(),
-            "}".to_string(),
-        ]
-    } else if !req.selected_code.trim().is_empty() {
-        vec![
-            format!("// Модифицировано inline-агентом: {}", req.user_prompt),
-            req.selected_code.clone(),
-        ]
-    } else {
-        vec![
-            format!("// Сгенерировано для: {}", req.user_prompt),
-            "export function handleAction(): boolean {".to_string(),
-            "  return true;".to_string(),
-            "}".to_string(),
-        ]
+    if raw_buf.iter().any(|b| !b.is_ascii_whitespace()) {
+        raw_buf.push(b'\n');
+        let (deltas, _) = parse_inline_sse_bytes(&mut raw_buf);
+        emit_parsed_deltas(deltas, &mut token_count, start_time, channel);
     }
+
+    emit_finished_chunk(channel, token_count, start_time, "stop");
 }
 
 #[cfg(test)]
@@ -548,5 +474,81 @@ mod tests {
         assert_eq!(body["stream"], true);
         let temp = body["temperature"].as_f64().unwrap_or(1.0);
         assert!((temp - 0.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_inline_sse_lines_handles_split_tcp_chunks_and_no_space_data_prefix() {
+        let mut line_buf = String::new();
+
+        // Chunk 1 breaks JSON right in the middle of a token line
+        line_buf.push_str("data: {\"choices\":[{\"delta\":{\"content\":\"fn \"}}]}\n");
+        line_buf.push_str("data:{\"choices\":[{\"del");
+        let (deltas1, done1) = parse_inline_sse_lines(&mut line_buf);
+        assert_eq!(deltas1, vec!["fn ".to_string()]);
+        assert!(!done1);
+        assert_eq!(line_buf, "data:{\"choices\":[{\"del");
+
+        // Chunk 2 completes the split JSON (without space after `data:`) and sends `[DONE]`
+        line_buf.push_str("ta\":{\"content\":\"main()\"}}]}\ndata:[DONE]\n");
+        let (deltas2, done2) = parse_inline_sse_lines(&mut line_buf);
+        assert_eq!(deltas2, vec!["main()".to_string()]);
+        assert!(done2);
+    }
+
+    #[test]
+    fn test_parse_inline_sse_bytes_preserves_split_multibyte_cyrillic_utf8() {
+        let full_line = "data: {\"choices\":[{\"delta\":{\"content\":\"Привет, мир!\"}}]}\n";
+        let full_bytes = full_line.as_bytes();
+        // Find the first byte of 2-byte UTF-8 Cyrillic 'П' (0xD0 0x9F) and split right between its 2 bytes
+        let split_pos = full_bytes
+            .iter()
+            .position(|&b| b == 0xD0)
+            .expect("must find Cyrillic leading byte")
+            + 1;
+        assert_eq!(full_bytes[split_pos], 0x9F);
+
+        let mut raw_buf = Vec::new();
+        raw_buf.extend_from_slice(&full_bytes[..split_pos]);
+        let (d1, done1) = parse_inline_sse_bytes(&mut raw_buf);
+        assert!(d1.is_empty());
+        assert!(!done1);
+
+        raw_buf.extend_from_slice(&full_bytes[split_pos..]);
+        raw_buf.extend_from_slice(b"data:[DONE]\n");
+        let (d2, done2) = parse_inline_sse_bytes(&mut raw_buf);
+        assert_eq!(d2, vec!["Привет, мир!".to_string()]);
+        assert!(!d2[0].contains('\u{FFFD}'));
+        assert!(done2);
+    }
+
+    #[tokio::test]
+    async fn test_send_inline_completion_request_returns_honest_error_on_http_500() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let resp =
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 17\r\n\r\nmodel not loaded!";
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let client = INLINE_HTTP_CLIENT
+            .as_ref()
+            .expect("inline http client must build");
+        let req = sample_request();
+        let body = build_inline_request_body("test", &req);
+        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+
+        let err = send_inline_completion_request(client, &url, &body)
+            .await
+            .expect_err("HTTP 500 must fail honestly instead of running fake emulator");
+        assert!(err.contains("500"));
+        assert!(err.contains("model not loaded!"));
+        server.await.expect("server join");
     }
 }

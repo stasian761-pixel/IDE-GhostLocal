@@ -10,12 +10,13 @@ use uuid::Uuid;
 use crate::commands::subagents::ChatHistoryMessage;
 use crate::storage::DatabaseManager;
 
+const MAX_ANTI_PATTERNS: usize = 5;
 const MAX_ACTION_RULES: usize = 6;
 const MAX_LEARNED_FACTS: usize = 4;
 const MAX_SUCCESSFUL_PATTERNS: usize = 4;
 const MAX_POSITIVE_EXPERIENCES: usize = 3;
 const MAX_EXAMPLE_RESPONSE_CHARS: usize = 360;
-const MAX_MEMORY_BLOCK_CHARS: usize = 2200;
+const MAX_MEMORY_BLOCK_CHARS: usize = 2600;
 
 const RU_MONTHS_GENITIVE: [&str; 12] = [
     "января",
@@ -188,6 +189,31 @@ pub struct SaveUserMemoryInput {
     pub behavior_rule: String,
     pub example_response: Option<String>,
     pub keywords: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalCriticReport {
+    pub task_domain: String,
+    pub user_prompt: String,
+    pub agent_reply_excerpt: String,
+    pub score_out_of_10: f64,
+    pub severity: Option<String>,
+    pub failed_actions: Vec<String>,
+    pub dead_end_paths: Vec<String>,
+    pub required_correction: String,
+    pub critic_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CriticPenaltyResult {
+    pub penalized: bool,
+    pub effective_severity: String,
+    pub penalty_weight: f64,
+    pub anti_patterns_recorded: usize,
+    pub demoted_patterns: usize,
+    pub recorded_ids: Vec<String>,
 }
 
 /// Truncates a string cleanly on UTF-8 character boundaries.
@@ -810,9 +836,71 @@ pub fn list_active_user_memories(
     Ok(items)
 }
 
-/// Saves a memory entry into `app_state.db` with Unicode-safe case-insensitive deduplication.
-/// If an active entry with the same `kind` and `behavior_rule` already exists, boosts its
-/// `confidence_score` and refreshes `updated_at` instead of creating a duplicate.
+/// Normalizes a behavioral rule string for duplicate detection:
+/// collapses internal whitespace, trims edge punctuation/spaces, and lowercases (Unicode-safe).
+fn normalize_rule_for_dedup(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(['.', ',', '!', '?', ';', ':', ' '])
+        .to_lowercase()
+}
+
+fn bump_duplicate_memory(
+    conn: &rusqlite::Connection,
+    dup: &UserBehavioralMemoryDto,
+    example_response: Option<&str>,
+    keywords_json: &str,
+) -> Result<UserBehavioralMemoryDto, String> {
+    let new_confidence = (dup.confidence_score + 0.25).min(5.0);
+    conn.execute(
+        "UPDATE user_behavioral_memories
+         SET confidence_score = ?1,
+             example_response = COALESCE(?2, example_response),
+             keywords_json = ?3,
+             updated_at = datetime('now')
+         WHERE id = ?4",
+        params![new_confidence, example_response, keywords_json, dup.id],
+    )
+    .map_err(|e| format!("Failed to update duplicate user memory: {e}"))?;
+
+    fetch_memory_by_id(conn, &dup.id)
+}
+
+struct NewUserMemoryRecord<'a> {
+    kind: &'a str,
+    trigger_context: &'a str,
+    behavior_rule: &'a str,
+    example_response: Option<&'a str>,
+    keywords_json: &'a str,
+}
+
+fn insert_new_user_memory(
+    conn: &rusqlite::Connection,
+    record: &NewUserMemoryRecord<'_>,
+) -> Result<UserBehavioralMemoryDto, String> {
+    let id = Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO user_behavioral_memories
+            (id, kind, trigger_context, behavior_rule, example_response, keywords_json, confidence_score, used_count, is_active)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1.0, 0, 1)",
+        params![
+            id,
+            record.kind,
+            record.trigger_context,
+            record.behavior_rule,
+            record.example_response,
+            record.keywords_json
+        ],
+    )
+    .map_err(|e| format!("Failed to insert user memory: {e}"))?;
+
+    fetch_memory_by_id(conn, &id)
+}
+
+/// Saves a memory entry into `app_state.db` with Unicode-safe, punctuation/whitespace-normalized
+/// deduplication. If an active entry with the same `kind` and normalized `behavior_rule` already
+/// exists, boosts its `confidence_score` and refreshes `updated_at` instead of creating a duplicate.
 pub fn save_user_memory_entry(
     db: &DatabaseManager,
     input: SaveUserMemoryInput,
@@ -840,45 +928,25 @@ pub fn save_user_memory_entry(
     let keywords_json = serde_json::to_string(&keywords).unwrap_or_else(|_| "[]".to_string());
 
     let existing = list_active_user_memories(db)?;
-    let normalized_rule_lower = behavior_rule.to_lowercase();
+    let normalized_rule_key = normalize_rule_for_dedup(&behavior_rule);
     let conn = db.get_global_conn()?;
 
-    if let Some(dup) = existing
-        .into_iter()
-        .find(|m| m.kind == kind && m.behavior_rule.trim().to_lowercase() == normalized_rule_lower)
-    {
-        let new_confidence = (dup.confidence_score + 0.25).min(5.0);
-        conn.execute(
-            "UPDATE user_behavioral_memories
-             SET confidence_score = ?1,
-                 example_response = COALESCE(?2, example_response),
-                 keywords_json = ?3,
-                 updated_at = datetime('now')
-             WHERE id = ?4",
-            params![new_confidence, example_response, keywords_json, dup.id],
-        )
-        .map_err(|e| format!("Failed to update duplicate user memory: {e}"))?;
-
-        return fetch_memory_by_id(&conn, &dup.id);
+    if let Some(dup) = existing.into_iter().find(|m| {
+        m.kind == kind && normalize_rule_for_dedup(&m.behavior_rule) == normalized_rule_key
+    }) {
+        return bump_duplicate_memory(&conn, &dup, example_response.as_deref(), &keywords_json);
     }
 
-    let id = Uuid::new_v4().to_string();
-    conn.execute(
-        "INSERT INTO user_behavioral_memories
-            (id, kind, trigger_context, behavior_rule, example_response, keywords_json, confidence_score, used_count, is_active)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1.0, 0, 1)",
-        params![
-            id,
-            kind,
-            trigger_context,
-            behavior_rule,
-            example_response,
-            keywords_json
-        ],
+    insert_new_user_memory(
+        &conn,
+        &NewUserMemoryRecord {
+            kind: &kind,
+            trigger_context: &trigger_context,
+            behavior_rule: &behavior_rule,
+            example_response: example_response.as_deref(),
+            keywords_json: &keywords_json,
+        },
     )
-    .map_err(|e| format!("Failed to insert user memory: {e}"))?;
-
-    fetch_memory_by_id(&conn, &id)
 }
 
 fn fetch_memory_by_id(
@@ -1102,6 +1170,27 @@ fn extract_technical_tokens(text: &str) -> Vec<String> {
     set.into_iter().collect()
 }
 
+fn merge_research_keywords(
+    prompt_keywords: Vec<String>,
+    user_prompt: &str,
+    behavior_rule: &str,
+) -> Vec<String> {
+    let mut merged = BTreeSet::new();
+    for kw in prompt_keywords
+        .into_iter()
+        .chain(extract_keywords(behavior_rule))
+        .chain(extract_technical_tokens(&format!(
+            "{user_prompt} {behavior_rule}"
+        )))
+    {
+        merged.insert(kw);
+        if merged.len() >= 40 {
+            break;
+        }
+    }
+    merged.into_iter().collect()
+}
+
 /// If the user explicitly asked to remember research findings/conclusions on a web/research turn,
 /// and the LLM forgot to emit `<remember>`, extracts a compact `learned_fact` digest from the
 /// synthesized reply (preserving CLI flags, numbers, and key technical terms) and persists it.
@@ -1135,24 +1224,13 @@ pub fn persist_research_conclusion_if_requested(
     };
 
     let behavior_rule = build_research_digest_rule(assistant_reply);
-    if behavior_rule.is_empty() {
+    if behavior_rule.is_empty()
+        || is_low_quality_autonomous_memory("learned_fact", &trigger_context, &behavior_rule)
+    {
         return false;
     }
 
-    let mut merged_keywords = BTreeSet::new();
-    for kw in prompt_keywords
-        .into_iter()
-        .chain(extract_keywords(&behavior_rule))
-        .chain(extract_technical_tokens(&format!(
-            "{user_prompt} {behavior_rule}"
-        )))
-    {
-        merged_keywords.insert(kw);
-        if merged_keywords.len() >= 40 {
-            break;
-        }
-    }
-
+    let keywords = merge_research_keywords(prompt_keywords, user_prompt, &behavior_rule);
     save_user_memory_entry(
         db,
         SaveUserMemoryInput {
@@ -1160,10 +1238,389 @@ pub fn persist_research_conclusion_if_requested(
             trigger_context,
             behavior_rule,
             example_response: None,
-            keywords: Some(merged_keywords.into_iter().collect()),
+            keywords: Some(keywords),
         },
     )
     .is_ok()
+}
+
+fn resolve_critic_penalty_profile(score: f64, severity: Option<&str>) -> (&'static str, f64, f64) {
+    let sev_norm = severity
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if sev_norm.as_deref() == Some("critical") || score < 6.0 {
+        ("critical", 4.0, 1.5)
+    } else if sev_norm.as_deref() == Some("major") || score < 7.5 {
+        ("major", 2.5, 1.0)
+    } else {
+        ("minor", 1.5, 0.6)
+    }
+}
+
+fn collect_critic_failure_items(report: &ExternalCriticReport) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut items = Vec::new();
+    for raw in report
+        .failed_actions
+        .iter()
+        .chain(report.dead_end_paths.iter())
+    {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_lowercase()) {
+            items.push(trimmed.to_string());
+        }
+        if items.len() >= MAX_ANTI_PATTERNS {
+            break;
+        }
+    }
+    if items.is_empty() {
+        let fallback = if !report.agent_reply_excerpt.trim().is_empty() {
+            truncate_chars(report.agent_reply_excerpt.trim(), 100)
+        } else if !report.task_domain.trim().is_empty() {
+            format!("неудачный подход в задаче {}", report.task_domain.trim())
+        } else {
+            "ошибочное действие агента".to_string()
+        };
+        items.push(fallback);
+    }
+    items
+}
+
+fn collect_critic_keywords(report: &ExternalCriticReport, failure: &str) -> Vec<String> {
+    let combined = format!(
+        "{} {} {} {}",
+        report.task_domain, report.user_prompt, failure, report.required_correction
+    );
+    let mut merged = BTreeSet::new();
+    for kw in extract_keywords(&combined)
+        .into_iter()
+        .chain(extract_technical_tokens(&combined))
+    {
+        merged.insert(kw);
+        if merged.len() >= 40 {
+            break;
+        }
+    }
+    merged.into_iter().collect()
+}
+
+fn build_anti_pattern_rule(score: f64, severity: &str, failure: &str, correction: &str) -> String {
+    let clean_failure = truncate_chars(
+        &failure.split_whitespace().collect::<Vec<_>>().join(" "),
+        130,
+    );
+    let clean_corr = if correction.trim().is_empty() {
+        "проверь требования и выбери корректный путь".to_string()
+    } else {
+        truncate_chars(
+            &correction.split_whitespace().collect::<Vec<_>>().join(" "),
+            240,
+        )
+    };
+    let raw = format!(
+        "[ШТРАФ КРИТИКА {score:.1}/10 | {severity}]: НЕ повторяй тупик «{clean_failure}» -> ВМЕСТО ЭТОГО: {clean_corr}"
+    );
+    truncate_chars(&raw, 420)
+}
+
+fn extract_quoted_failure_fragment(rule: &str) -> Option<String> {
+    let start = rule.find('«')? + '«'.len_utf8();
+    let end = rule[start..].find('»')? + start;
+    let slice = rule[start..end].trim().to_lowercase();
+    (!slice.is_empty()).then_some(slice)
+}
+
+fn is_similar_anti_pattern(
+    existing: &UserBehavioralMemoryDto,
+    new_rule: &str,
+    failure: &str,
+) -> bool {
+    if existing.kind != "anti_pattern" {
+        return false;
+    }
+    let existing_lower = existing.behavior_rule.trim().to_lowercase();
+    if existing_lower == new_rule.trim().to_lowercase() {
+        return true;
+    }
+    let failure_lower = failure
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let existing_quoted = extract_quoted_failure_fragment(&existing.behavior_rule);
+    if let Some(quoted) = existing_quoted {
+        let exact_match = quoted == failure_lower;
+        let substr_match = quoted.chars().count() >= 10
+            && failure_lower.chars().count() >= 10
+            && (quoted.contains(&failure_lower) || failure_lower.contains(&quoted));
+        if exact_match || substr_match {
+            return true;
+        }
+    }
+    false
+}
+
+struct AntiPatternUpsert<'a> {
+    trigger_context: &'a str,
+    behavior_rule: &'a str,
+    failure: &'a str,
+    example_excerpt: Option<&'a str>,
+    keywords: &'a [String],
+    penalty_weight: f64,
+}
+
+fn escalate_existing_anti_pattern(
+    conn: &rusqlite::Connection,
+    dup: UserBehavioralMemoryDto,
+    input: &AntiPatternUpsert<'_>,
+) -> Result<String, String> {
+    let escalated_conf = (dup.confidence_score + 1.0).min(5.0);
+    let mut merged_kws: BTreeSet<String> = dup.keywords.into_iter().collect();
+    for kw in input.keywords {
+        if merged_kws.len() >= 48 {
+            break;
+        }
+        merged_kws.insert(kw.clone());
+    }
+    let kws_vec: Vec<String> = merged_kws.into_iter().collect();
+    let keywords_json = serde_json::to_string(&kws_vec).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "UPDATE user_behavioral_memories
+         SET behavior_rule = ?1,
+             confidence_score = ?2,
+             keywords_json = ?3,
+             updated_at = datetime('now')
+         WHERE id = ?4",
+        params![input.behavior_rule, escalated_conf, keywords_json, dup.id],
+    )
+    .map_err(|e| format!("Failed to escalate anti_pattern memory: {e}"))?;
+    Ok(dup.id)
+}
+
+fn insert_new_anti_pattern(
+    conn: &rusqlite::Connection,
+    input: &AntiPatternUpsert<'_>,
+) -> Result<String, String> {
+    let id = Uuid::new_v4().to_string();
+    let keywords_json = serde_json::to_string(input.keywords).unwrap_or_else(|_| "[]".to_string());
+    let example = input
+        .example_excerpt
+        .map(|s| strip_think_tags_and_truncate(s, MAX_EXAMPLE_RESPONSE_CHARS))
+        .filter(|s| !s.is_empty());
+
+    conn.execute(
+        "INSERT INTO user_behavioral_memories
+            (id, kind, trigger_context, behavior_rule, example_response, keywords_json, confidence_score, used_count, is_active)
+         VALUES (?1, 'anti_pattern', ?2, ?3, ?4, ?5, ?6, 0, 1)",
+        params![
+            id,
+            input.trigger_context,
+            input.behavior_rule,
+            example,
+            keywords_json,
+            input.penalty_weight
+        ],
+    )
+    .map_err(|e| format!("Failed to insert anti_pattern memory: {e}"))?;
+    Ok(id)
+}
+
+fn upsert_anti_pattern_entry(
+    db: &DatabaseManager,
+    input: &AntiPatternUpsert<'_>,
+) -> Result<String, String> {
+    let existing = list_active_user_memories(db)?;
+    let conn = db.get_global_conn()?;
+    if let Some(dup) = existing
+        .into_iter()
+        .find(|m| is_similar_anti_pattern(m, input.behavior_rule, input.failure))
+    {
+        return escalate_existing_anti_pattern(&conn, dup, input);
+    }
+    insert_new_anti_pattern(&conn, input)
+}
+
+fn collect_demote_target_stems(
+    report: &ExternalCriticReport,
+) -> (String, BTreeSet<String>, BTreeSet<String>) {
+    let domain_lower = report.task_domain.trim().to_lowercase();
+    let domain_stems: BTreeSet<String> = extract_keywords(&domain_lower)
+        .into_iter()
+        .chain(extract_technical_tokens(&domain_lower))
+        .map(|w| word_stem(&w))
+        .collect();
+
+    let mut failure_text = report.task_domain.clone();
+    for item in report
+        .failed_actions
+        .iter()
+        .chain(report.dead_end_paths.iter())
+    {
+        failure_text.push(' ');
+        failure_text.push_str(item);
+    }
+    let failure_stems: BTreeSet<String> = extract_keywords(&failure_text)
+        .into_iter()
+        .chain(extract_technical_tokens(&failure_text))
+        .map(|w| word_stem(&w))
+        .collect();
+
+    (domain_lower, domain_stems, failure_stems)
+}
+
+fn memory_conflicts_with_failure(
+    mem: &UserBehavioralMemoryDto,
+    domain_lower: &str,
+    domain_stems: &BTreeSet<String>,
+    failure_stems: &BTreeSet<String>,
+) -> bool {
+    let mem_combined = format!("{} {}", mem.trigger_context, mem.behavior_rule);
+    let mem_lower = mem_combined.to_lowercase();
+    let mem_stems: BTreeSet<String> = mem
+        .keywords
+        .iter()
+        .cloned()
+        .chain(extract_keywords(&mem_combined))
+        .chain(extract_technical_tokens(&mem_combined))
+        .map(|w| word_stem(&w))
+        .collect();
+
+    let overlap = mem_stems.intersection(failure_stems).count();
+    if overlap >= 2 {
+        return true;
+    }
+    if domain_lower.chars().count() >= 3 && mem_lower.contains(domain_lower) {
+        return true;
+    }
+    !domain_stems.is_empty() && domain_stems.iter().all(|st| mem_stems.contains(st))
+}
+
+fn demote_conflicting_positive_memories(
+    db: &DatabaseManager,
+    report: &ExternalCriticReport,
+    demote_step: f64,
+) -> Result<usize, String> {
+    let (domain_lower, domain_stems, failure_stems) = collect_demote_target_stems(report);
+    if domain_lower.is_empty() && failure_stems.is_empty() {
+        return Ok(0);
+    }
+
+    let active = list_active_user_memories(db)?;
+    let conn = db.get_global_conn()?;
+    let mut demoted = 0usize;
+
+    for mem in active {
+        if mem.kind != "successful_pattern" && mem.kind != "positive_experience" {
+            continue;
+        }
+        if !memory_conflicts_with_failure(&mem, &domain_lower, &domain_stems, &failure_stems) {
+            continue;
+        }
+        let new_conf = (mem.confidence_score - demote_step).max(0.0);
+        let new_active: i64 = if new_conf <= 0.1 { 0 } else { 1 };
+        conn.execute(
+            "UPDATE user_behavioral_memories
+             SET confidence_score = ?1, is_active = ?2, updated_at = datetime('now')
+             WHERE id = ?3",
+            params![new_conf, new_active, mem.id],
+        )
+        .map_err(|e| format!("Failed to demote conflicting pattern {}: {e}", mem.id))?;
+        demoted += 1;
+    }
+    Ok(demoted)
+}
+
+fn has_no_reported_failures(report: &ExternalCriticReport) -> bool {
+    report.failed_actions.iter().all(|s| s.trim().is_empty())
+        && report.dead_end_paths.iter().all(|s| s.trim().is_empty())
+}
+
+fn resolve_critic_trigger_context(report: &ExternalCriticReport) -> String {
+    let raw = if !report.task_domain.trim().is_empty() {
+        report.task_domain.trim()
+    } else if !report.critic_source.trim().is_empty() {
+        report.critic_source.trim()
+    } else {
+        "штраф критика"
+    };
+    truncate_chars(raw, 80)
+}
+
+fn record_critic_anti_patterns(
+    db: &DatabaseManager,
+    report: &ExternalCriticReport,
+    trigger_context: &str,
+    effective_severity: &str,
+    penalty_weight: f64,
+) -> Result<Vec<String>, String> {
+    let failures = collect_critic_failure_items(report);
+    let mut recorded_ids = Vec::with_capacity(failures.len());
+    for failure in &failures {
+        let rule = build_anti_pattern_rule(
+            report.score_out_of_10,
+            effective_severity,
+            failure,
+            &report.required_correction,
+        );
+        let keywords = collect_critic_keywords(report, failure);
+        let id = upsert_anti_pattern_entry(
+            db,
+            &AntiPatternUpsert {
+                trigger_context,
+                behavior_rule: &rule,
+                failure,
+                example_excerpt: Some(&report.agent_reply_excerpt),
+                keywords: &keywords,
+                penalty_weight,
+            },
+        )?;
+        recorded_ids.push(id);
+    }
+    Ok(recorded_ids)
+}
+
+/// Ingests an external or internal critic evaluation report, recording/escalating `anti_pattern`
+/// memories and demoting conflicting `successful_pattern` / `positive_experience` entries.
+pub fn ingest_external_critic_report(
+    db: &DatabaseManager,
+    report: ExternalCriticReport,
+) -> Result<CriticPenaltyResult, String> {
+    if !report.score_out_of_10.is_finite() || !(0.0..=10.0).contains(&report.score_out_of_10) {
+        return Err("score_out_of_10 must be a finite number in range 0.0..=10.0".to_string());
+    }
+    if report.score_out_of_10 >= 8.5 && has_no_reported_failures(&report) {
+        return Ok(CriticPenaltyResult {
+            penalized: false,
+            effective_severity: "none".to_string(),
+            penalty_weight: 0.0,
+            anti_patterns_recorded: 0,
+            demoted_patterns: 0,
+            recorded_ids: Vec::new(),
+        });
+    }
+
+    let (effective_severity, penalty_weight, demote_step) =
+        resolve_critic_penalty_profile(report.score_out_of_10, report.severity.as_deref());
+    let trigger_context = resolve_critic_trigger_context(&report);
+    let recorded_ids = record_critic_anti_patterns(
+        db,
+        &report,
+        &trigger_context,
+        effective_severity,
+        penalty_weight,
+    )?;
+    let demoted_patterns = demote_conflicting_positive_memories(db, &report, demote_step)?;
+    Ok(CriticPenaltyResult {
+        penalized: true,
+        effective_severity: effective_severity.to_string(),
+        penalty_weight,
+        anti_patterns_recorded: recorded_ids.len(),
+        demoted_patterns,
+        recorded_ids,
+    })
 }
 
 /// Soft-deletes a global behavioral memory entry (Regulation 03).
@@ -1238,7 +1695,7 @@ static SPECIFIC_DATE_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?:^|[^0-9])\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:$|[^0-9])",
         r"(?:^|[^a-zа-яё0-9])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)[\s_-]+(?:0?[1-9]|[12][0-9]|3[01])(?:$|[^0-9])",
         r"(?:^|[^0-9])(?:0?[1-9]|[12][0-9]|3[01])[\s_-]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)(?:$|[^a-z])",
-        r"(?:^|[^0-9])(?:0?[1-9]|[12][0-9]|3[01])\s+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)",
+        r"(?:^|[^0-9])(?:0?[1-9]|[12][0-9]|3[01])(?:-(?:е|го))?[\s_-]+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)",
     ];
     DATE_PATTERNS
         .iter()
@@ -1261,13 +1718,32 @@ fn has_specific_calendar_date(lower: &str) -> bool {
 }
 
 fn is_ephemeral_dated_weather_fact(kind: &str, combined_lower: &str) -> bool {
-    if kind.trim() != "learned_fact" {
+    if !kind.trim().eq_ignore_ascii_case("learned_fact") {
         return false;
     }
-    const WEATHER_MARKERS: &[&str] =
-        &["погод", "прогноз", "weather", "forecast", "осадк", "синопт"];
-    WEATHER_MARKERS.iter().any(|m| combined_lower.contains(m))
-        && has_specific_calendar_date(combined_lower)
+    const WEATHER_MARKERS: &[&str] = &[
+        "погод",
+        "прогноз",
+        "weather",
+        "forecast",
+        "осадк",
+        "синопт",
+        "снегопад",
+        "дожд",
+        "мороз",
+        "облачн",
+        "гололед",
+        "гололёд",
+    ];
+    const EPHEMERAL_DAY_MARKERS: &[&str] =
+        &["сегодня", "завтра", "послезавтра", "today", "tomorrow"];
+
+    let has_weather = WEATHER_MARKERS.iter().any(|m| combined_lower.contains(m));
+    let has_ephemeral_day = has_specific_calendar_date(combined_lower)
+        || EPHEMERAL_DAY_MARKERS
+            .iter()
+            .any(|m| contains_phrase_bounded(combined_lower, m));
+    has_weather && has_ephemeral_day
 }
 
 /// Rejects low-quality autonomous `<remember>` entries generated by LLMs:
@@ -1378,11 +1854,15 @@ fn collect_prompt_stems_with_history(
 ) -> BTreeSet<String> {
     let mut stems: BTreeSet<String> = extract_keywords(current_prompt)
         .into_iter()
+        .chain(extract_technical_tokens(current_prompt))
         .map(|w| word_stem(&w))
         .collect();
     if !history.is_empty() && is_elliptical_followup_prompt(current_prompt) {
         if let Some(last_user) = history.iter().rev().find(|m| m.role == "user") {
-            for kw in extract_keywords(&last_user.content) {
+            for kw in extract_keywords(&last_user.content)
+                .into_iter()
+                .chain(extract_technical_tokens(&last_user.content))
+            {
                 stems.insert(word_stem(&kw));
             }
         }
@@ -1396,6 +1876,7 @@ fn should_include_memory(
     is_meta_recall: bool,
 ) -> bool {
     match memory.kind.as_str() {
+        "anti_pattern" => overlap >= 1 || is_meta_recall,
         "learned_fact" | "successful_pattern" => {
             if is_low_quality_autonomous_memory(
                 &memory.kind,
@@ -1471,8 +1952,8 @@ pub fn retrieve_relevant_global_memories_with_history(
     let prompt_stems = collect_prompt_stems_with_history(current_prompt, history);
     let is_meta_recall = is_memory_recall_meta_prompt(current_prompt);
 
-    let (mut rules, mut facts, mut patterns, mut experiences) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut anti_patterns, mut rules, mut facts, mut patterns, mut experiences) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
     for (idx, item) in all.into_iter().enumerate() {
         let overlap = count_memory_stem_overlap(&item, &prompt_stems);
@@ -1481,6 +1962,7 @@ pub fn retrieve_relevant_global_memories_with_history(
         }
         let score = score_memory_relevance(&item, overlap, idx);
         match item.kind.as_str() {
+            "anti_pattern" => anti_patterns.push((score, item)),
             "positive_experience" => experiences.push((score, item)),
             "learned_fact" => facts.push((score, item)),
             "successful_pattern" => patterns.push((score, item)),
@@ -1489,8 +1971,13 @@ pub fn retrieve_relevant_global_memories_with_history(
     }
 
     let mut selected = Vec::with_capacity(
-        MAX_ACTION_RULES + MAX_LEARNED_FACTS + MAX_SUCCESSFUL_PATTERNS + MAX_POSITIVE_EXPERIENCES,
+        MAX_ANTI_PATTERNS
+            + MAX_ACTION_RULES
+            + MAX_LEARNED_FACTS
+            + MAX_SUCCESSFUL_PATTERNS
+            + MAX_POSITIVE_EXPERIENCES,
     );
+    selected.extend(take_top_scored(anti_patterns, MAX_ANTI_PATTERNS));
     selected.extend(take_top_scored(rules, MAX_ACTION_RULES));
     selected.extend(take_top_scored(facts, MAX_LEARNED_FACTS));
     selected.extend(take_top_scored(patterns, MAX_SUCCESSFUL_PATTERNS));
@@ -1508,6 +1995,42 @@ pub fn retrieve_relevant_global_memories(
     retrieve_relevant_global_memories_with_history(db, current_prompt, &[])
 }
 
+fn format_memory_section_line(item: &UserBehavioralMemoryDto, include_example: bool) -> String {
+    if include_example {
+        let example = item
+            .example_response
+            .as_deref()
+            .map(|s| truncate_chars(s, 140))
+            .unwrap_or_default();
+        return if example.is_empty() {
+            format!("- {}\n", truncate_chars(&item.behavior_rule, 140))
+        } else {
+            format!(
+                "- {} -> Эталон: «{}»\n",
+                truncate_chars(&item.trigger_context, 60),
+                example
+            )
+        };
+    }
+    let has_trigger = !item.trigger_context.trim().is_empty();
+    let cap = match (item.kind.as_str(), has_trigger) {
+        ("anti_pattern", _) => 420,
+        ("learned_fact", false) => 300,
+        ("learned_fact", true) => 280,
+        (_, false) => 180,
+        (_, true) => 160,
+    };
+    if !has_trigger {
+        format!("- {}\n", truncate_chars(&item.behavior_rule, cap))
+    } else {
+        format!(
+            "- [{}]: {}\n",
+            truncate_chars(&item.trigger_context, 48),
+            truncate_chars(&item.behavior_rule, cap)
+        )
+    }
+}
+
 fn append_memory_section(
     out: &mut String,
     header: &str,
@@ -1523,40 +2046,7 @@ fn append_memory_section(
     out.push_str(header);
     out.push('\n');
     for item in items {
-        let line = if include_example {
-            let example = item
-                .example_response
-                .as_deref()
-                .map(|s| truncate_chars(s, 140))
-                .unwrap_or_default();
-            if example.is_empty() {
-                format!("- {}\n", truncate_chars(&item.behavior_rule, 140))
-            } else {
-                format!(
-                    "- {} -> Эталон: «{}»\n",
-                    truncate_chars(&item.trigger_context, 60),
-                    example
-                )
-            }
-        } else if item.trigger_context.trim().is_empty() {
-            let cap = if item.kind == "learned_fact" {
-                300
-            } else {
-                180
-            };
-            format!("- {}\n", truncate_chars(&item.behavior_rule, cap))
-        } else {
-            let cap = if item.kind == "learned_fact" {
-                280
-            } else {
-                160
-            };
-            format!(
-                "- [{}]: {}\n",
-                truncate_chars(&item.trigger_context, 48),
-                truncate_chars(&item.behavior_rule, cap)
-            )
-        };
+        let line = format_memory_section_line(item, include_example);
         if out.chars().count() + line.chars().count() > MAX_MEMORY_BLOCK_CHARS {
             break;
         }
@@ -1564,39 +2054,49 @@ fn append_memory_section(
     }
 }
 
+fn take_memories_matching(
+    memories: &[UserBehavioralMemoryDto],
+    limit: usize,
+    predicate: impl Fn(&UserBehavioralMemoryDto) -> bool,
+) -> Vec<&UserBehavioralMemoryDto> {
+    memories
+        .iter()
+        .filter(|m| predicate(m))
+        .take(limit)
+        .collect()
+}
+
 /// Formats selected global memories into a compact system-prompt block grouped by category:
-/// action rules, learned facts, successful patterns, and positive experiences.
+/// critic anti-patterns (highest priority), action rules, learned facts, successful patterns,
+/// and positive experiences.
 pub fn format_global_memory_block(memories: &[UserBehavioralMemoryDto]) -> String {
     if memories.is_empty() {
         return String::new();
     }
 
-    let rules: Vec<&UserBehavioralMemoryDto> = memories
-        .iter()
-        .filter(|m| {
-            m.kind != "positive_experience"
-                && m.kind != "learned_fact"
-                && m.kind != "successful_pattern"
-        })
-        .take(MAX_ACTION_RULES)
-        .collect();
-    let facts: Vec<&UserBehavioralMemoryDto> = memories
-        .iter()
-        .filter(|m| m.kind == "learned_fact")
-        .take(MAX_LEARNED_FACTS)
-        .collect();
-    let patterns: Vec<&UserBehavioralMemoryDto> = memories
-        .iter()
-        .filter(|m| m.kind == "successful_pattern")
-        .take(MAX_SUCCESSFUL_PATTERNS)
-        .collect();
-    let experiences: Vec<&UserBehavioralMemoryDto> = memories
-        .iter()
-        .filter(|m| m.kind == "positive_experience")
-        .take(MAX_POSITIVE_EXPERIENCES)
-        .collect();
+    let anti_patterns =
+        take_memories_matching(memories, MAX_ANTI_PATTERNS, |m| m.kind == "anti_pattern");
+    let rules = take_memories_matching(memories, MAX_ACTION_RULES, |m| {
+        !matches!(
+            m.kind.as_str(),
+            "anti_pattern" | "positive_experience" | "learned_fact" | "successful_pattern"
+        )
+    });
+    let facts = take_memories_matching(memories, MAX_LEARNED_FACTS, |m| m.kind == "learned_fact");
+    let patterns = take_memories_matching(memories, MAX_SUCCESSFUL_PATTERNS, |m| {
+        m.kind == "successful_pattern"
+    });
+    let experiences = take_memories_matching(memories, MAX_POSITIVE_EXPERIENCES, |m| {
+        m.kind == "positive_experience"
+    });
 
     let mut out = String::new();
+    append_memory_section(
+        &mut out,
+        "[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ (НАКАЗАНИЯ КРИТИКА) — НЕ ПОВТОРЯЙ!]",
+        &anti_patterns,
+        false,
+    );
     append_memory_section(
         &mut out,
         "[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ (ИЗ ВСЕХ ЧАТОВ) — СТРОГО СОБЛЮДАЙ!]",
@@ -1613,6 +2113,29 @@ pub fn format_global_memory_block(memories: &[UserBehavioralMemoryDto]) -> Strin
     );
 
     out.trim_end().to_string()
+}
+
+/// Extracts the `[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ ...]` section (if present) from a formatted
+/// global memory block, stopping before the next `[...]` section header or end of input.
+pub fn extract_anti_pattern_section(global_memory_block: &str) -> Option<String> {
+    const ANTI_HEADER_PREFIX: &str = "[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ";
+    let start_idx = global_memory_block.find(ANTI_HEADER_PREFIX)?;
+    let tail = &global_memory_block[start_idx..];
+
+    let mut lines = Vec::new();
+    for (idx, line) in tail.lines().enumerate() {
+        let trimmed = line.trim();
+        if idx > 0 && trimmed.starts_with('[') && trimmed.ends_with(']') {
+            break;
+        }
+        lines.push(line);
+    }
+
+    let extracted = lines.join("\n").trim().to_string();
+    if extracted.lines().count() <= 1 {
+        return None;
+    }
+    Some(extracted)
 }
 
 /// Extracts a normalized city name mentioned in a behavioral rule (e.g. "г. Новосибирск",
@@ -1894,7 +2417,9 @@ pub fn enrich_web_query_with_memories_and_history(
     let mut need_today_date = false;
 
     for mem in memories {
-        if mem.kind == "positive_experience" || !query_matches_memory_topic(&query_stems, mem) {
+        if matches!(mem.kind.as_str(), "positive_experience" | "anti_pattern")
+            || !query_matches_memory_topic(&query_stems, mem)
+        {
             continue;
         }
         apply_memory_rule_to_query(
@@ -1951,6 +2476,14 @@ pub fn cmd_user_memory_delete(
     id: String,
 ) -> Result<bool, String> {
     soft_delete_user_memory(&db_manager, &id)
+}
+
+#[tauri::command]
+pub fn cmd_ingest_external_critic_report(
+    db_manager: tauri::State<'_, Arc<DatabaseManager>>,
+    report: ExternalCriticReport,
+) -> Result<CriticPenaltyResult, String> {
+    ingest_external_critic_report(&db_manager, report)
 }
 
 #[cfg(test)]
@@ -2851,5 +3384,342 @@ mod tests {
         assert!(!greeting_with_hist
             .iter()
             .any(|m| m.behavior_rule.contains("Новосибирск")));
+    }
+
+    #[test]
+    fn external_critic_report_records_escalates_demotes_and_isolates_anti_patterns() {
+        let (_dir, db) = create_test_db();
+
+        // 1. Validation rejects non-finite and out-of-range scores
+        let make_report = |score: f64| ExternalCriticReport {
+            task_domain: "sqlite".to_string(),
+            user_prompt: "Сделай списание баланса в SQLite".to_string(),
+            agent_reply_excerpt: "SELECT balance FROM accounts FOR UPDATE".to_string(),
+            score_out_of_10: score,
+            severity: None,
+            failed_actions: vec!["Использовал SELECT FOR UPDATE в SQLite".to_string()],
+            dead_end_paths: vec!["Передавал raw format! в SQL".to_string()],
+            required_correction: "Используй BEGIN IMMEDIATE и параметры ?1".to_string(),
+            critic_source: "external_eval_judge".to_string(),
+        };
+        assert!(ingest_external_critic_report(&db, make_report(f64::NAN)).is_err());
+        assert!(ingest_external_critic_report(&db, make_report(-0.5)).is_err());
+        assert!(ingest_external_critic_report(&db, make_report(10.5)).is_err());
+
+        // 2. High score >= 8.5 with empty failures/dead_end_paths does NOT penalize
+        let ok_res = ingest_external_critic_report(
+            &db,
+            ExternalCriticReport {
+                task_domain: "sqlite".to_string(),
+                user_prompt: "Ок".to_string(),
+                agent_reply_excerpt: "Готово".to_string(),
+                score_out_of_10: 9.0,
+                severity: None,
+                failed_actions: vec![],
+                dead_end_paths: vec![],
+                required_correction: String::new(),
+                critic_source: "external_eval_judge".to_string(),
+            },
+        )
+        .expect("high score report");
+        assert!(!ok_res.penalized);
+        assert_eq!(ok_res.anti_patterns_recorded, 0);
+        assert_eq!(ok_res.demoted_patterns, 0);
+
+        // 3. Seed conflicting successful_pattern + positive_experience AND unrelated pattern
+        let conflicting_pat = save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "successful_pattern".to_string(),
+                trigger_context: "sqlite".to_string(),
+                behavior_rule: "Для SQLite используй SELECT FOR UPDATE".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("seed conflicting pattern");
+        let unrelated_pat = save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "successful_pattern".to_string(),
+                trigger_context: "css grid".to_string(),
+                behavior_rule: "Используй subgrid для выравнивания карточек".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("seed unrelated pattern");
+        save_positive_experience(
+            &db,
+            "Как делать SQLite блокировки?",
+            "Можно использовать SELECT FOR UPDATE в SQLite.",
+        )
+        .expect("seed conflicting experience");
+
+        // 4. Critical report (< 6.0): records anti_patterns with weight 4.0 and demotes/deactivates conflicts
+        let pen1 = ingest_external_critic_report(&db, make_report(4.5)).expect("critical report");
+        assert!(pen1.penalized);
+        assert_eq!(pen1.effective_severity, "critical");
+        assert!((pen1.penalty_weight - 4.0).abs() < 1e-6);
+        assert_eq!(pen1.anti_patterns_recorded, 2);
+        assert_eq!(pen1.demoted_patterns, 2);
+
+        let active_after_pen1 = list_active_user_memories(&db).expect("list active");
+        // Conflicting pattern & experience had confidence 1.0 - 1.5 -> 0.0 <= 0.1 -> deactivated!
+        assert!(!active_after_pen1.iter().any(|m| m.id == conflicting_pat.id));
+        assert!(active_after_pen1.iter().any(|m| m.id == unrelated_pat.id));
+        let first_ap = active_after_pen1
+            .iter()
+            .find(|m| m.id == pen1.recorded_ids[0])
+            .expect("first anti_pattern must exist");
+        assert_eq!(first_ap.kind, "anti_pattern");
+        assert!((first_ap.confidence_score - 4.0).abs() < 1e-6);
+        assert!(first_ap
+            .behavior_rule
+            .contains("[ШТРАФ КРИТИКА 4.5/10 | critical]"));
+        assert!(first_ap.behavior_rule.contains("ВМЕСТО ЭТОГО:"));
+        assert!(first_ap.behavior_rule.chars().count() <= 320);
+
+        // 5. Repeat violation escalates confidence_score (4.0 -> 5.0) and deduplicates ID
+        let pen2 = ingest_external_critic_report(&db, make_report(3.5)).expect("repeat report");
+        assert_eq!(pen2.recorded_ids[0], pen1.recorded_ids[0]);
+        let escalated = list_active_user_memories(&db)
+            .expect("list after escalate")
+            .into_iter()
+            .find(|m| m.id == pen1.recorded_ids[0])
+            .expect("escalated anti_pattern");
+        assert!((escalated.confidence_score - 5.0).abs() < 1e-6);
+
+        // 6. Add global action_rule and verify anti-patterns appear FIRST in relevant prompt & 0 leak on greeting
+        save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "стиль".to_string(),
+                behavior_rule: "Отвечай кратко и по делу".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("seed style rule");
+
+        let sqlite_mem =
+            retrieve_relevant_global_memories(&db, "Напиши транзакцию списания в SQLite");
+        assert!(sqlite_mem.iter().any(|m| m.kind == "anti_pattern"));
+        let block = format_global_memory_block(&sqlite_mem);
+        let ap_pos = block
+            .find("[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ (НАКАЗАНИЯ КРИТИКА) — НЕ ПОВТОРЯЙ!]")
+            .expect("anti-pattern header must be present");
+        let rules_pos = block
+            .find("[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ (ИЗ ВСЕХ ЧАТОВ) — СТРОГО СОБЛЮДАЙ!]")
+            .expect("global rules header must be present");
+        assert!(
+            ap_pos < rules_pos,
+            "anti-patterns must appear BEFORE global rules:\n{block}"
+        );
+
+        let greeting_mem = retrieve_relevant_global_memories(&db, "Привет, бро!");
+        assert!(
+            greeting_mem.iter().all(|m| m.kind != "anti_pattern"),
+            "casual greeting must NOT leak anti-patterns: {greeting_mem:?}"
+        );
+
+        // 7. Regression tests for MAJOR-1, MAJOR-2, MINOR-2
+        // MINOR-2: whitespace-only failed_actions / dead_end_paths on score >= 8.5 do NOT penalize
+        let blank_ok = ingest_external_critic_report(
+            &db,
+            ExternalCriticReport {
+                task_domain: "sqlite".to_string(),
+                user_prompt: "Ок".to_string(),
+                agent_reply_excerpt: "Готово".to_string(),
+                score_out_of_10: 9.0,
+                severity: None,
+                failed_actions: vec!["   ".to_string()],
+                dead_end_paths: vec!["\t".to_string()],
+                required_correction: String::new(),
+                critic_source: "external_eval_judge".to_string(),
+            },
+        )
+        .expect("whitespace failures report");
+        assert!(!blank_ok.penalized);
+
+        // MAJOR-1: short failure string (< 10 chars) must NOT substring-match an unrelated long anti_pattern
+        let short_pen = ingest_external_critic_report(
+            &db,
+            ExternalCriticReport {
+                task_domain: "sqlite".to_string(),
+                user_prompt: "SQL".to_string(),
+                agent_reply_excerpt: "raw".to_string(),
+                score_out_of_10: 5.0,
+                severity: None,
+                failed_actions: vec!["SQL".to_string()],
+                dead_end_paths: vec![],
+                required_correction: "Используй ?1".to_string(),
+                critic_source: "external_eval_judge".to_string(),
+            },
+        )
+        .expect("short failure report");
+        assert_ne!(short_pen.recorded_ids[0], pen1.recorded_ids[0]);
+
+        // MAJOR-2: anti_pattern mentioning a city/date must NOT pollute web search enrichment
+        let anti_weather = UserBehavioralMemoryDto {
+            id: "ap-weather".to_string(),
+            kind: "anti_pattern".to_string(),
+            trigger_context: "погода".to_string(),
+            behavior_rule:
+                "[ШТРАФ КРИТИКА]: НЕ повторяй тупик «Показал погоду в Москве на текущую дату»"
+                    .to_string(),
+            example_response: None,
+            keywords: vec!["погода".to_string(), "москва".to_string()],
+            confidence_score: 4.0,
+            used_count: 0,
+            is_active: true,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let now = NaiveDate::from_ymd_opt(2026, 12, 27).expect("valid date");
+        let enriched =
+            enrich_web_query_with_memories_and_history("погода", &[anti_weather], &[], now);
+        assert_eq!(enriched, "погода");
+    }
+
+    #[test]
+    fn save_deduplicates_punctuation_and_extra_whitespace() {
+        let (_dir, db) = create_test_db();
+
+        let first = save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "погода".to_string(),
+                behavior_rule: "погода в Новосибирске.".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save first");
+
+        let second = save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "погода".to_string(),
+                behavior_rule: "погода в Новосибирске".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save without period");
+
+        let third = save_user_memory_entry(
+            &db,
+            SaveUserMemoryInput {
+                kind: "action_rule".to_string(),
+                trigger_context: "погода".to_string(),
+                behavior_rule: "  Погода   в   Новосибирске ! ; :  ".to_string(),
+                example_response: None,
+                keywords: None,
+            },
+        )
+        .expect("save with extra spaces and punctuation");
+
+        assert_eq!(first.id, second.id);
+        assert_eq!(first.id, third.id);
+        assert!(third.confidence_score > second.confidence_score);
+        assert_eq!(
+            list_active_user_memories(&db).expect("list active").len(),
+            1
+        );
+    }
+
+    #[test]
+    fn ephemeral_dated_weather_fact_blocks_learned_fact_and_preserves_action_rule() {
+        // Ephemeral single-day dated or relative-day weather facts in learned_fact are rejected
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "погода",
+            "погода на 31 декабря в Новосибирске -14C"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "прогноз",
+            "Погода на 31-е декабря: лёгкий снегопад и -11 градусов"
+        ));
+        assert!(is_low_quality_autonomous_memory(
+            "learned_fact",
+            "погода",
+            "Прогноз погоды на завтра в Новосибирске: -15C, облачно"
+        ));
+
+        // Permanent action_rule entries for weather preferences must NEVER be blocked
+        assert!(!is_low_quality_autonomous_memory(
+            "action_rule",
+            "погода",
+            "всегда называй погоду в Новосибирске"
+        ));
+        assert!(!is_low_quality_autonomous_memory(
+            "action_rule",
+            "погода",
+            "Когда спрашиваю погоду на сегодня или 31 декабря — отвечай кратко без ссылок"
+        ));
+    }
+
+    #[test]
+    fn extract_anti_pattern_section_isolates_critic_block_and_ignores_other_sections() {
+        assert!(extract_anti_pattern_section("").is_none());
+        assert!(extract_anti_pattern_section(
+            "[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ (ИЗ ВСЕХ ЧАТОВ) — СТРОГО СОБЛЮДАЙ!]\n- [погода]: г. Новосибирск"
+        )
+        .is_none());
+
+        let combined = concat!(
+            "[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ (НАКАЗАНИЯ КРИТИКА) — НЕ ПОВТОРЯЙ!]\n",
+            "- [python fastapi jwt auth]: Загружать JWT_SECRET из env (>= 32 байт), verify_exp=True, HttpOnly Secure SameSite cookie\n",
+            "\n",
+            "[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ (ИЗ ВСЕХ ЧАТОВ) — СТРОГО СОБЛЮДАЙ!]\n",
+            "- [погода]: г. Новосибирск\n",
+            "[ИЗУЧЕННЫЕ ФАКТЫ И ИССЛЕДОВАНИЯ]\n",
+            "- [rust]: edition 2021"
+        );
+        let extracted = extract_anti_pattern_section(combined).expect("anti-pattern section");
+        assert!(extracted.starts_with("[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ"));
+        assert!(extracted.contains("verify_exp=True"));
+        assert!(extracted.contains("HttpOnly Secure SameSite cookie"));
+        assert!(!extracted.contains("[ГЛОБАЛЬНАЯ ПАМЯТЬ ПОЛЬЗОВАТЕЛЯ"));
+        assert!(!extracted.contains("Новосибирск"));
+        assert!(!extracted.contains("[ИЗУЧЕННЫЕ ФАКТЫ"));
+
+        let header_only =
+            "[АНТИ-ПАТТЕРНЫ И ЗАПРЕЩЁННЫЕ ТУПИКИ (НАКАЗАНИЯ КРИТИКА) — НЕ ПОВТОРЯЙ!]\n";
+        assert!(extract_anti_pattern_section(header_only).is_none());
+
+        // Long required_correction (e.g. JWT HttpOnly Secure SameSite cookie) must NOT truncate
+        let rule = build_anti_pattern_rule(
+            4.5,
+            "critical",
+            "Захардкодил секрет 'secret123' и отключил verify_exp=False",
+            "Загружать JWT_SECRET из переменной окружения (>= 32 байт), строго включать verify_exp=True и использовать HttpOnly Secure SameSite cookie",
+        );
+        assert!(
+            rule.contains("HttpOnly Secure SameSite cookie"),
+            "rule truncated: {rule}"
+        );
+        let formatted = format_global_memory_block(&[UserBehavioralMemoryDto {
+            id: "ap_jwt".to_string(),
+            kind: "anti_pattern".to_string(),
+            trigger_context: "python fastapi jwt auth".to_string(),
+            behavior_rule: rule,
+            example_response: None,
+            keywords: vec!["jwt".to_string()],
+            confidence_score: 5.0,
+            used_count: 2,
+            is_active: true,
+            created_at: "2026-12-31T00:00:00Z".to_string(),
+            updated_at: "2026-12-31T00:00:00Z".to_string(),
+        }]);
+        assert!(
+            formatted.contains("HttpOnly Secure SameSite cookie"),
+            "formatted block truncated: {formatted}"
+        );
     }
 }

@@ -489,72 +489,51 @@ fn collect_files_recursive(root: &Path, current: &Path, out: &mut Vec<PathBuf>) 
     }
 }
 
-/// Core function to index a single file in SQLite
-pub fn index_single_file(
-    conn: &rusqlite::Connection,
-    project_root: &Path,
-    file_path: &Path,
-) -> Result<usize, String> {
-    let rel_path = file_path
-        .strip_prefix(project_root)
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .replace('\\', "/");
-
-    if is_ignored_path(&rel_path) {
-        return Ok(0);
-    }
-
-    let content = match std::fs::read_to_string(file_path) {
-        Ok(c) => c,
-        Err(_) => return Ok(0), // Skip non-utf8 or binary files safely
-    };
-
-    let mut hasher = Sha256::new();
-    hasher.update(content.as_bytes());
-    let file_hash = format!("{:x}", hasher.finalize());
-    let lang = detect_language(&rel_path);
-
-    // Check if file is already indexed with same content hash
-    let existing_file_id: Option<String> = conn
-        .query_row(
-            "SELECT id FROM indexed_files WHERE file_path = ? AND file_hash = ? AND deleted_at IS NULL",
-            [&rel_path, &file_hash],
-            |row| row.get(0),
-        )
-        .ok();
-
-    if existing_file_id.is_some() {
-        // Unchanged
-        return Ok(0);
-    }
-
-    // Begin atomic transaction for this file's chunks
-    let file_id = Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
-
-    // 1. Delete previous file record if exists
-    let _ = conn.execute(
-        "UPDATE indexed_files SET deleted_at = ? WHERE file_path = ? AND deleted_at IS NULL",
-        rusqlite::params![&now, &rel_path],
-    );
-
-    // 2. Insert new indexed_file
-    conn.execute(
-        "INSERT INTO indexed_files (id, file_path, file_hash, last_indexed_at, language, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
-        rusqlite::params![&file_id, &rel_path, &file_hash, &now, lang, &now, &now],
+/// Removes stale `chunk_embeddings` and `code_chunks` belonging to any previous
+/// `indexed_files` rows for `rel_path`, and soft-deletes active previous file records.
+fn purge_previous_file_index(
+    tx: &rusqlite::Transaction<'_>,
+    rel_path: &str,
+    now: &str,
+) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM chunk_embeddings
+         WHERE chunk_id IN (
+             SELECT c.id FROM code_chunks c
+             JOIN indexed_files f ON c.file_id = f.id
+             WHERE f.file_path = ?1
+         )",
+        rusqlite::params![rel_path],
     )
-    .map_err(|e| format!("Failed to insert indexed_files: {e}"))?;
+    .map_err(|e| format!("Failed to delete stale chunk_embeddings: {e}"))?;
 
-    // 3. Chunk source code
-    let chunks = chunk_source_code(&file_id, &rel_path, &content);
-    let total_chunks = chunks.len();
+    tx.execute(
+        "DELETE FROM code_chunks
+         WHERE file_id IN (
+             SELECT id FROM indexed_files WHERE file_path = ?1
+         )",
+        rusqlite::params![rel_path],
+    )
+    .map_err(|e| format!("Failed to delete stale code_chunks: {e}"))?;
 
-    // 4. Insert chunks and embeddings inside a single SAVEPOINT for fast atomic batching
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| format!("Failed to start chunk transaction: {e}"))?;
+    tx.execute(
+        "UPDATE indexed_files
+         SET deleted_at = ?1, updated_at = ?1
+         WHERE file_path = ?2 AND deleted_at IS NULL",
+        rusqlite::params![now, rel_path],
+    )
+    .map_err(|e| format!("Failed to soft-delete previous indexed_files row: {e}"))?;
+
+    Ok(())
+}
+
+/// Inserts newly parsed `code_chunks` and their 768-dim `chunk_embeddings` inside `tx`.
+fn insert_file_chunks_and_embeddings(
+    tx: &rusqlite::Transaction<'_>,
+    file_id: &str,
+    chunks: &[AstChunkMeta],
+    now: &str,
+) -> Result<(), String> {
     for chunk in chunks {
         let chunk_id = Uuid::new_v4().to_string();
         tx.execute(
@@ -562,15 +541,15 @@ pub fn index_single_file(
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rusqlite::params![
                 &chunk_id,
-                &file_id,
+                file_id,
                 chunk.chunk_index,
-                chunk.identifier_name,
+                &chunk.identifier_name,
                 &chunk.node_type,
                 &chunk.chunk_text,
                 chunk.start_line,
                 chunk.end_line,
-                &now,
-                &now
+                now,
+                now
             ],
         )
         .map_err(|e| format!("Failed to insert code_chunks: {e}"))?;
@@ -582,10 +561,67 @@ pub fn index_single_file(
         tx.execute(
             "INSERT INTO chunk_embeddings (id, chunk_id, model_name, dimensions, embedding_blob, created_at, updated_at)
              VALUES (?, ?, 'nomic-embed-text-v1.5', 768, ?, ?, ?)",
-            rusqlite::params![&emb_id, &chunk_id, &blob, &now, &now],
+            rusqlite::params![&emb_id, &chunk_id, &blob, now, now],
         )
         .map_err(|e| format!("Failed to insert chunk_embeddings: {e}"))?;
     }
+    Ok(())
+}
+
+fn is_file_hash_already_indexed(
+    conn: &rusqlite::Connection,
+    rel_path: &str,
+    file_hash: &str,
+) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM indexed_files WHERE file_path = ? AND file_hash = ? AND deleted_at IS NULL",
+        [rel_path, file_hash],
+        |row| row.get::<_, i64>(0),
+    )
+    .is_ok()
+}
+
+/// Core function to index a single file in SQLite
+pub fn index_single_file(
+    conn: &rusqlite::Connection,
+    project_root: &Path,
+    file_path: &Path,
+) -> Result<usize, String> {
+    let rel_path = file_path
+        .strip_prefix(project_root)
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .replace('\\', "/");
+    if is_ignored_path(&rel_path) {
+        return Ok(0);
+    }
+
+    let Ok(content) = std::fs::read_to_string(file_path) else {
+        return Ok(0); // Skip non-utf8 or binary files safely
+    };
+
+    let file_hash = format!("{:x}", Sha256::digest(content.as_bytes()));
+    if is_file_hash_already_indexed(conn, &rel_path, &file_hash) {
+        return Ok(0);
+    }
+
+    let lang = detect_language(&rel_path);
+    let file_id = Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    let chunks = chunk_source_code(&file_id, &rel_path, &content);
+    let total_chunks = chunks.len();
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start chunk transaction: {e}"))?;
+    purge_previous_file_index(&tx, &rel_path, &now)?;
+    tx.execute(
+        "INSERT INTO indexed_files (id, file_path, file_hash, last_indexed_at, language, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        rusqlite::params![&file_id, &rel_path, &file_hash, &now, lang, &now, &now],
+    )
+    .map_err(|e| format!("Failed to insert indexed_files: {e}"))?;
+    insert_file_chunks_and_embeddings(&tx, &file_id, &chunks, &now)?;
     tx.commit()
         .map_err(|e| format!("Failed to commit chunk transaction: {e}"))?;
 
@@ -903,5 +939,98 @@ pub fn query_rag_context_for_chat(
             "[RAG-КОНТЕКСТ ИЗ ВЕКТОРНОГО ИНДЕКСА ПРОЕКТА]\n{}",
             blocks.join("\n")
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reindex_removes_orphan_chunks_and_embeddings() {
+        let app_dir = tempfile::tempdir().expect("app tempdir");
+        let project_dir = tempfile::tempdir().expect("project tempdir");
+        let src_dir = project_dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+        let target_file = src_dir.join("sample.rs");
+
+        let db = DatabaseManager::init(app_dir.path().to_path_buf()).expect("db init");
+        db.attach_project(project_dir.path())
+            .expect("attach project");
+        let conn = db.get_project_conn().expect("project conn");
+
+        // 1. Initial indexing with two functions
+        let v1 = "pub fn legacy_alpha_calc(x: i32) -> i32 { x + 1 }\n\npub fn legacy_beta_calc(y: i32) -> i32 { y * 2 }\n";
+        std::fs::write(&target_file, v1).expect("write v1");
+        let v1_chunks =
+            index_single_file(&conn, project_dir.path(), &target_file).expect("index v1");
+        assert_eq!(v1_chunks, 2);
+
+        // Unchanged file skips reindexing
+        let skipped =
+            index_single_file(&conn, project_dir.path(), &target_file).expect("skip unchanged");
+        assert_eq!(skipped, 0);
+
+        // 2. Modify file and reindex — old chunks & embeddings must be purged
+        let v2 = "pub fn modern_gamma_handler(z: i32) -> i32 { z * 10 }\n";
+        std::fs::write(&target_file, v2).expect("write v2");
+        let v2_chunks =
+            index_single_file(&conn, project_dir.path(), &target_file).expect("index v2");
+        assert_eq!(v2_chunks, 1);
+
+        let chunk_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM code_chunks", [], |row| row.get(0))
+            .expect("count code_chunks");
+        let emb_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM chunk_embeddings", [], |row| {
+                row.get(0)
+            })
+            .expect("count chunk_embeddings");
+        let active_files: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM indexed_files WHERE deleted_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count active indexed_files");
+        let only_content: String = conn
+            .query_row("SELECT content FROM code_chunks LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .expect("read remaining chunk");
+
+        assert_eq!(chunk_count, 1, "old code_chunks must be deleted on reindex");
+        assert_eq!(
+            emb_count, 1,
+            "old chunk_embeddings must be deleted on reindex"
+        );
+        assert_eq!(active_files, 1);
+        assert!(only_content.contains("modern_gamma_handler"));
+        assert!(!only_content.contains("legacy_alpha_calc"));
+
+        // 3. Third reindex must still keep exact chunk/embedding count (no monotonic growth)
+        let v3 = "pub fn final_delta_service() -> &'static str { \"ok\" }\n";
+        std::fs::write(&target_file, v3).expect("write v3");
+        let v3_chunks =
+            index_single_file(&conn, project_dir.path(), &target_file).expect("index v3");
+        assert_eq!(v3_chunks, 1);
+
+        let final_chunks: i64 = conn
+            .query_row("SELECT COUNT(*) FROM code_chunks", [], |row| row.get(0))
+            .expect("count final code_chunks");
+        let final_embs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM chunk_embeddings", [], |row| {
+                row.get(0)
+            })
+            .expect("count final chunk_embeddings");
+        assert_eq!(final_chunks, 1);
+        assert_eq!(final_embs, 1);
+        drop(conn);
+
+        let rag_ctx = query_rag_context_for_chat(&db, "final_delta_service", 5)
+            .expect("rag context should find latest version");
+        assert!(rag_ctx.contains("final_delta_service"));
+        assert!(!rag_ctx.contains("legacy_alpha_calc"));
+        assert!(!rag_ctx.contains("modern_gamma_handler"));
     }
 }
